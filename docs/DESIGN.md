@@ -33197,3 +33197,81 @@ Thirteen mutations, all caught. Three survived at first and each became a
 test: the share at load, the search's 1 Pa tolerance, and the column with no
 loop of its own (the two unit tests). The four refusals' branches were each
 turned off once.
+
+### 86.2 M89.2 — the condenser on its cooling water (2026-11-30)
+
+The plan's 1b.2. The condenser's capacity comes from its water's inlet
+temperature and flow, not from a fixed coolant. **Two ratings, switchable
+(the user's decision, 2026-11-30, "both — changeable by toggle")**: the
+one-line law below, and the plan's zone analysis (Kern; §67.13's method) on
+the overhead's condensing curve, which lands as M89.2b. **Water that would
+boil is capped and said so** (the user's decision, 2026-11-30): the
+condenser takes only what heats its water to 100 °C, and the run goes on.
+The product coolers halt instead (§67.13): a pump trip on a condenser is a
+story, not an end.
+
+**The key.** `condenser_limit.water_flow_kg_per_s` [kg/s], optional, above
+zero. `coolant_c` is then the water's inlet. Absent, the coolant is M75's
+sink at one temperature, and every byte is as before: the branch is a
+separate one, not the new law at a great flow. `ColumnCondenser::water_flow`
+(`Option<KgPerSec>`, off the wire at `None`).
+
+**The law (`"one_temperature"`).** The condensate at one temperature, its
+bubble point `T_b` (as M75 takes it), against water heating along the tubes:
+a counter-flow exchanger whose hot side has no capacity rate to spend,
+`C_r = 0`, so `ε = 1 − e^(−NTU)`, `NTU = UA/C_w`, `C_w = ṁ_w·cp_w` (Incropera
+& DeWitt, 6th ed., Table 11.3 — the table the water cooler's liquid branch
+cites). The capacity, all tubes free, is `ε·C_w·(T_b − T_in)`, which tends to
+M75's `UA·(T_b − T_in)` as `C_w → ∞` (a test: 1e9 kg/s within a millionth of
+the plant without the key, tick by tick, its water 30 K warmer). Capped at
+`C_w·(100 °C − T_in)`, and then the faceplate's `water.boiling`.
+
+**Flooded tubes scale the whole exchanger.** The free share multiplies the
+capacity, as in §86.1: `C = min(u, 1 − f)·min(ε·C_w·ΔT, C_w·(100 °C − T_in))`.
+A flooded tube condenses nothing and the water through it takes nothing, so
+the free tubes are a smaller exchanger with the same `NTU` and a share of the
+water. The flooded tubes' water mixing at the outlet is not modelled. The
+floor of §86.1 is unchanged: the capacity is zero where `T_b = T_in`, for any
+flow.
+
+**Sized on the first tick** on its water: `Q_d = Q₀·(1 + margin) =
+ε·C_w·ΔT`, so `UA = −C_w·ln(1 − Q_d/(C_w·ΔT))` (`ln_1p`, exact at great
+flows). Refused there, naming the numbers: `Q_d ≥ C_w·ΔT` (no area carries
+it: the water would have to pass the condensate's temperature), and `Q_d >
+C_w·(100 °C − T_in)` (the design boils its water). On the overfill plant
+(margin 0.25, 1 000 kg/s from 35 °C): `Q_d` 56.4 MW, `UA` 0.755 MW/K against
+the constant sink's 0.691: water warming 13.5 K along the tubes needs more
+area.
+
+**Published** (`CondenserOperation::water`, off the wire without a flow, and
+on a column whose pressure is held, whose condenser is unread): the heat the
+water took — what was condensed, the column's condenser duty or the capacity,
+whichever is less; its outlet, `T_in + duty/C_w` (the inlet with no water);
+and `boiling`. Lost cooling (`SetCondenserCooling`) condenses nothing and
+boils nothing; the flow is kept, so restored the condenser is the one it was.
+
+**Commands.** `SetCoolingWaterFlow` now also takes a column: refused where its
+condenser declares no water flow (it would change nothing, the user's rule
+that a control must act), and on a column whose pressure is held. A flow of 0
+is taken, as on a water cooler: nothing condensed, the water's outlet its
+inlet. `SetCoolingWaterInlet { node, temperature }` is new (wire
+`set_cooling_water_inlet`), on a water cooler or a column's condenser, liquid
+water only, (0, 100) °C. On a condenser with no flow it moves M75's coolant.
+The bridge's rows take it (27 variants).
+
+**What it reads** (no loop, `"limit"`; 30 s after the cut): a quarter of the
+water, 1.816 bar; a twentieth, capped at boiling, 2.385 bar. The books close
+every tick (≤ 2e-10 kg/s, ≤ 3 W). Under the loop, **winter water at 1 °C**
+(the roadmap's cold-end check, brought here with the command that makes it):
+the floor, the condensate's bubble pressure at 1 °C, is read every tick
+without a refusal; the pressure dips to 1.777 bar and the loop floods tubes
+(0.80 → 0.56 free in 60 s).
+
+**Checked.** Every plant byte-identical, 76 of 76 on both solvers. Six tests
+in `column_cooling_water.rs`: the sizing and the capacity by hand every tick
+at rest, the water side `ṁ_w·cp_w·(T_out − T_in)` against the column's
+condenser duty; the great flow against the constant sink; the refusals at
+load and on the first tick; the commands and their refusals; the water cut,
+then capped at boiling, the outlet never past 100 °C, then lost; winter water
+under the loop. Fifteen mutations, all caught. One survived at first, the
+water shown on a held column past its first tick, and it became a check.

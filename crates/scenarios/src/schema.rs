@@ -844,6 +844,12 @@ pub struct CondenserDef {
     pub margin: f64,
     pub coolant_c: f64,
     pub overhead_m3: f64,
+    /// Its cooling water's flow [kg/s] (M89.2, docs/DESIGN.md §86.2), the
+    /// water entering at `coolant_c`: the condenser then rated on its water,
+    /// which heats along the tubes. Absent, the coolant is a sink at one
+    /// temperature (M75's law).
+    #[serde(default)]
+    pub water_flow_kg_per_s: Option<f64>,
     /// A relief valve on the column's top before the condenser (M75.3,
     /// docs/DESIGN.md §80.5, §80.6): `relief = { valve = "column_psv" }`,
     /// naming a `relief_valve` node on the map. Absent, the pressure is held

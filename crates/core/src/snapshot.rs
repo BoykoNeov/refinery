@@ -56,10 +56,21 @@ pub enum Command {
     },
     /// A water cooler's cooling-water flow [kg/s] (M62.4b, docs/DESIGN.md
     /// §67.13): its duty is a result of the flow, so this is its handle, where
-    /// a duty cooler's is `SetCoolerDuty`. Finite and `>= 0`.
+    /// a duty cooler's is `SetCoolerDuty`. Finite and `>= 0`. Also a column's
+    /// condenser's (M89.2, §86.2), where it declares a water flow
+    /// (`water_flow_kg_per_s`) and its pressure is not held; its consequence
+    /// is `holdup.condenser.water_flow` on the column's `kind`.
     SetCoolingWaterFlow {
         node: NodeId,
         flow: KgPerSec,
+    },
+    /// A cooling water's inlet temperature [K] (M89.2, docs/DESIGN.md
+    /// §86.2): summer or winter water. On a water cooler (its
+    /// `water_inlet`) or a column's condenser declared as a limit (its
+    /// `coolant`), whose pressure is not held. Liquid water: in (0, 100) °C.
+    SetCoolingWaterInlet {
+        node: NodeId,
+        temperature: Kelvin,
     },
     /// Put one control loop in `Auto` (it drives its actuator) or `Manual` (a
     /// human does). See [`crate::graph::ControlMode`].
@@ -941,6 +952,24 @@ pub struct CondenserOperation {
     /// keys it no longer reads, said so. Absent, not serialized, at its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<crate::traits::ColumnPressureLevel>,
+    /// Its cooling water (M89.2, docs/DESIGN.md §86.2). Absent, not
+    /// serialized, on a condenser that declares no water flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water: Option<CondenserWaterOperation>,
+}
+
+/// A column's condenser's cooling water's faceplate (M89.2, docs/DESIGN.md
+/// §86.2) — see `CondenserOperation::water`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CondenserWaterOperation {
+    /// The heat the water took [W]: what the condenser condensed.
+    pub duty_w: f64,
+    /// The water's outlet temperature [K].
+    pub outlet_k: f64,
+    /// The water capped at boiling: the condenser takes only what heats it
+    /// to 100 °C — "cooling water boiling". Absent, not serialized, while off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub boiling: bool,
 }
 
 /// Whether a flag is off — what keeps `HoldupOperation::total_reflux` off

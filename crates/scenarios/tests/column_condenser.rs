@@ -77,6 +77,7 @@ fn the_condenser_limit_is_read_as_written() {
             coolant_lost: false,
             free_share: 1.0,
             declared: refinery_core::traits::ColumnPressureLevel::Limit,
+            water_flow: None,
         })
     );
     // Absent, nothing.

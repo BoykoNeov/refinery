@@ -547,6 +547,21 @@ impl Engine {
                     )));
                 }
                 let name = self.graph.node(node).name.clone();
+                // A column's condenser on its water (M89.2, docs/DESIGN.md
+                // §86.2).
+                if matches!(self.graph.node(node).kind, NodeKind::Column { .. }) {
+                    let condenser = self.watered_condenser(node)?;
+                    let Some(water_flow) = condenser.water_flow.as_mut() else {
+                        return Err(SimError::InvalidCommand(format!(
+                            "'{name}''s condenser declares no water flow: its coolant is a sink \
+                             at one temperature, whatever flows, so a flow would change nothing \
+                             (docs/DESIGN.md §86.2) — declare \
+                             condenser_limit.water_flow_kg_per_s in its file"
+                        )));
+                    };
+                    *water_flow = flow;
+                    return Ok(());
+                }
                 match &mut self.graph.node_mut(node).kind {
                     NodeKind::WaterCooler { water_flow, .. } => {
                         *water_flow = flow;
@@ -554,6 +569,31 @@ impl Engine {
                     }
                     _ => Err(SimError::InvalidCommand(format!(
                         "'{name}' is not a water cooler, so it has no cooling water"
+                    ))),
+                }
+            }
+            // Summer or winter water (M89.2, docs/DESIGN.md §86.2): a water
+            // cooler's, or a column's condenser's.
+            Command::SetCoolingWaterInlet { node, temperature } => {
+                let t = temperature.value();
+                if !t.is_finite() || t <= 273.15 || t >= 373.15 {
+                    return Err(SimError::InvalidCommand(format!(
+                        "a cooling water's inlet is liquid water, between 0 and 100 °C. Got {t} K"
+                    )));
+                }
+                let name = self.graph.node(node).name.clone();
+                if matches!(self.graph.node(node).kind, NodeKind::Column { .. }) {
+                    self.watered_condenser(node)?.coolant = temperature;
+                    return Ok(());
+                }
+                match &mut self.graph.node_mut(node).kind {
+                    NodeKind::WaterCooler { water_inlet, .. } => {
+                        *water_inlet = temperature;
+                        Ok(())
+                    }
+                    _ => Err(SimError::InvalidCommand(format!(
+                        "'{name}' is neither a water cooler nor a column, so it has no cooling \
+                         water"
                     ))),
                 }
             }
@@ -4057,6 +4097,46 @@ impl Engine {
         Ok(())
     }
 
+    /// A column's condenser whose cooling water a command may move (M89.2,
+    /// docs/DESIGN.md §86.2): one declared as a limit, on a heat-balance
+    /// column that holds liquid, whose pressure is not held — a held column
+    /// reads no condenser, so its water would change nothing (§86).
+    fn watered_condenser(
+        &mut self,
+        node: NodeId,
+    ) -> Result<&mut crate::graph::ColumnCondenser, SimError> {
+        let model = self.separation.name();
+        let level = self.separation.column_pressure();
+        let name = self.graph.node(node).name.clone();
+        if let Some(level) = level.filter(|level| !level.reads_condenser()) {
+            return Err(SimError::InvalidCommand(format!(
+                "'{name}' runs its pressure {}: the column stands at its set pressure whatever \
+                 its condenser does, so its cooling water changes nothing (docs/DESIGN.md §86) — \
+                 run it at column_pressure = \"limit\" or above for the water to act",
+                level.name()
+            )));
+        }
+        let NodeKind::Column { cascade, .. } = &mut self.graph.node_mut(node).kind else {
+            return Err(SimError::InvalidCommand(format!(
+                "'{name}' is not a column"
+            )));
+        };
+        match cascade.as_mut().and_then(|spec| spec.holdup.as_mut()) {
+            Some(holdup) if model == "heat_balance" => holdup.condenser.as_mut().ok_or_else(|| {
+                SimError::InvalidCommand(format!(
+                    "'{name}' declares no condenser limit: its condenser condenses all it \
+                         is sent, whatever cools it, so its cooling water is no control \
+                         (docs/DESIGN.md §86.2) — declare condenser_limit in its file"
+                ))
+            }),
+            _ => Err(SimError::InvalidCommand(format!(
+                "'{name}' holds no liquid under separation \"heat_balance\": only a column that \
+                 holds liquid has a condenser its cooling water can run short (docs/DESIGN.md \
+                 §86.2)"
+            ))),
+        }
+    }
+
     /// Refuse a command whose node or edge id this plant does not hold.
     ///
     /// The match has no `_` arm on purpose — the bridge's `referent` does the
@@ -4072,6 +4152,7 @@ impl Engine {
             | Command::SetFurnaceDuty { node, .. }
             | Command::SetCoolerDuty { node, .. }
             | Command::SetCoolingWaterFlow { node, .. }
+            | Command::SetCoolingWaterInlet { node, .. }
             | Command::SetReservoirPressure { node, .. }
             | Command::SetSourceTemperature { node, .. }
             | Command::SetSourceComposition { node, .. }
@@ -4345,6 +4426,13 @@ impl Engine {
                                         flooded_share: condenser.flooded_share,
                                         at_ceiling: condenser.at_ceiling,
                                         level: condenser.level,
+                                        water: condenser.water.map(|water| {
+                                            crate::snapshot::CondenserWaterOperation {
+                                                duty_w: water.duty.value(),
+                                                outlet_k: water.outlet.value(),
+                                                boiling: water.boiling,
+                                            }
+                                        }),
                                     }
                                 }),
                             }),

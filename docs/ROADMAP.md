@@ -12013,7 +12013,15 @@ controller that can run out of reach either way.
 - [ ] **M89.2** — the cooling water (plan 1b.2): the condenser's capacity
   from the water's inlet temperature and flow on the water cooler's
   condensing-side rating (§67.13); commands for the water's temperature and
-  flow; the duty checked by hand on the water side.
+  flow; the duty checked by hand on the water side. **Two ratings, a
+  toggle** (the user, 2026-11-30): **M89.2a landed 2026-11-30** (DESIGN
+  §86.2) — `water_flow_kg_per_s` on the condenser, the one-line law (the
+  condensate at one temperature, `ε = 1 − e^(−UA/C_w)`, Incropera Table
+  11.3), `SetCoolingWaterFlow` on a column and `SetCoolingWaterInlet` new,
+  water that would boil capped at 100 °C and said so (the user's choice);
+  76 of 76 plants byte-identical, six tests, fifteen mutations caught.
+  **M89.2b next**: the zone rating on the overhead's condensing curve (dew
+  to bubble), and the `[fidelity]` switch between the two with a CLI cap.
 - [ ] **M89.3** — the plant (plan 1b.3): a NEW `scenarios/crude_unit_pressure.toml`
   copied from `crude_unit_overfill.toml` with the controller and the cooling
   water declared; stories on both solvers (water lost and restored, winter
@@ -12025,4 +12033,5 @@ controller that can run out of reach either way.
   **Test the cold end of the water** (M89.2's winter story): `"controlled"`
   reads the floor every tick, so a coolant where the vapour-pressure
   correlation refuses would refuse every tick; if it does, read the floor
-  only when the search heads down.
+  only when the search heads down. *(Checked in M89.2a: water at 1 °C
+  under the loop runs, the floor read every tick without a refusal.)*

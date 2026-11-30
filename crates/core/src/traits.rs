@@ -939,6 +939,24 @@ pub struct CondenserReading {
     /// declarations support (M89.0, docs/DESIGN.md §86): its condenser's
     /// keys then unread, and said so. `None` at its own.
     pub level: Option<ColumnPressureLevel>,
+    /// Its cooling water this pass (M89.2, docs/DESIGN.md §86.2), where the
+    /// condenser declares a water flow.
+    pub water: Option<CondenserWater>,
+}
+
+/// A column's condenser's cooling water as it ran a pass (M89.2,
+/// docs/DESIGN.md §86.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CondenserWater {
+    /// The heat the water took [W]: what the condenser condensed, the
+    /// column's condenser duty or its capacity, whichever is less.
+    pub duty: Watt,
+    /// The water's outlet temperature [K], `T_in + duty/(ṁ_w·cp_w)`; its
+    /// inlet where no water flows.
+    pub outlet: Kelvin,
+    /// The water capped at boiling: the condenser could heat it past 100 °C,
+    /// so its capacity is what heats it to 100 °C exactly — the alarm.
+    pub boiling: bool,
 }
 
 /// How much of a column's pressure is physics (M89.0, docs/DESIGN.md §86;

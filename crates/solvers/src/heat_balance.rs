@@ -27,16 +27,16 @@
 //! drops across the trays above fed back (M73.2, §78.9, `fractionate`).
 
 use refinery_core::components::{Composition, Slate};
-use refinery_core::energy::T_REF;
+use refinery_core::energy::{COOLING_WATER_BOILING, COOLING_WATER_CP, T_REF};
 use refinery_core::error::SimError;
 use refinery_core::graph::{
     CascadeSpec, ColumnCondenser, ColumnHoldup, ColumnRelief, HoldupState, Pumparound,
 };
 use refinery_core::traits::{
     CascadeProfile, ColumnPass, ColumnPressureLevel, ColumnPressureModel, CondenserReading,
-    CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun, PressureBalance,
-    PressureTrials, ReliefVent, Separation, SeparationModel, ShortDraw, SlopFlow, SlopVessel,
-    ThermoModel, STOPPED_DRAW_SHARE,
+    CondenserWater, CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun,
+    PressureBalance, PressureTrials, ReliefVent, Separation, SeparationModel, ShortDraw, SlopFlow,
+    SlopVessel, ThermoModel, STOPPED_DRAW_SHARE,
 };
 use refinery_core::units::{
     CubicMeter, Kelvin, Kg, KgPerSec, Pascal, Seconds, Watt, WattPerKelvin, WattPerPascal, R_GAS,
@@ -1153,6 +1153,20 @@ impl HeatBalanceCascade {
                         flooded_share: 0.0,
                         at_ceiling: false,
                         level: below_declared(self.column_pressure.level(), condenser.declared),
+                        // Its water unread where its pressure is held (§86).
+                        water: self
+                            .column_pressure
+                            .level()
+                            .reads_condenser()
+                            .then(|| {
+                                water_reading(
+                                    condenser,
+                                    condenser_duty,
+                                    condenser_duty.value() * (1.0 + condenser.margin),
+                                    false,
+                                )
+                            })
+                            .flatten(),
                     })
                 }
                 None => None,
@@ -1321,9 +1335,101 @@ fn condenser_ua(
             condenser.coolant.value() - 273.15,
         )));
     }
+    let Some(flow) = condenser.water_flow else {
+        return Ok(WattPerKelvin(
+            settled_duty.value() * (1.0 + condenser.margin) / difference,
+        ));
+    };
+    // On its water (M89.2, docs/DESIGN.md §86.2): the design duty
+    // `Q_d = Q₀·(1 + margin)` is `ε·C_w·ΔT` with `ε = 1 − e^(−UA/C_w)` (the
+    // counter-flow effectiveness at `C_r = 0`, Incropera & DeWitt, 6th ed.,
+    // Table 11.3), so `UA = −C_w·ln(1 − Q_d/(C_w·ΔT))`. Water too little to
+    // carry `Q_d` whatever the area, or that would boil carrying it, cannot
+    // be the plant's design.
+    let design = settled_duty.value() * (1.0 + condenser.margin);
+    let water = flow.value() * COOLING_WATER_CP;
+    if design >= water * difference {
+        return Err(SimError::Numerical(format!(
+            "the column's condenser cannot carry its duty on its water: {:.3} MW with its margin \
+             into {:.1} kg/s of water from {:.1} °C would heat the water past the condensate's \
+             {:.1} °C, whatever its area (docs/DESIGN.md §86.2) — raise \
+             condenser_limit.water_flow_kg_per_s",
+            design / 1.0e6,
+            flow.value(),
+            condenser.coolant.value() - 273.15,
+            condensate.value() - 273.15,
+        )));
+    }
+    let room = water * (COOLING_WATER_BOILING.value() - condenser.coolant.value());
+    if design > room {
+        return Err(SimError::Numerical(format!(
+            "the column's condenser would boil its cooling water at its design duty: {:.3} MW \
+             with its margin into {:.1} kg/s of water from {:.1} °C heats it past 100 °C \
+             (docs/DESIGN.md §86.2) — raise condenser_limit.water_flow_kg_per_s",
+            design / 1.0e6,
+            flow.value(),
+            condenser.coolant.value() - 273.15,
+        )));
+    }
     Ok(WattPerKelvin(
-        settled_duty.value() * (1.0 + condenser.margin) / difference,
+        -water * (-design / (water * difference)).ln_1p(),
     ))
+}
+
+/// What a condenser's tubes, all free, condense at a condensate bubble
+/// point `bubble` [W], and whether its water is capped at boiling (M89.2,
+/// docs/DESIGN.md §86.2).
+///
+/// Without a water flow, M75's coolant at one temperature:
+/// `UA·(T_b − T_coolant)` (§80.1). On its water, the condensate at one
+/// temperature `T_b` against water heating along the tubes — a counter-flow
+/// exchanger whose hot side has no capacity rate to spend, `C_r = 0`:
+/// `ε·C_w·(T_b − T_in)`, `ε = 1 − e^(−UA/C_w)`, `C_w = ṁ_w·cp_w` (Incropera &
+/// DeWitt, 6th ed., Table 11.3), which tends to M75's as `C_w → ∞`. Capped at
+/// `C_w·(100 °C − T_in)`: the water is a liquid utility at a constant heat
+/// capacity (§67.13), so the condenser takes no more than heats it to
+/// boiling (the user's choice, 2026-11-30: capped and said so, the run goes
+/// on).
+fn tube_capacity(condenser: &ColumnCondenser, ua: WattPerKelvin, bubble: Kelvin) -> (f64, bool) {
+    let difference = (bubble.value() - condenser.coolant.value()).max(0.0);
+    let Some(flow) = condenser.water_flow else {
+        return (ua.value() * difference, false);
+    };
+    let water = flow.value() * COOLING_WATER_CP;
+    if water <= 0.0 {
+        return (0.0, false);
+    }
+    let rated = -(-ua.value() / water).exp_m1() * water * difference;
+    let room = water * (COOLING_WATER_BOILING.value() - condenser.coolant.value());
+    if rated > room {
+        (room, true)
+    } else {
+        (rated, false)
+    }
+}
+
+/// The condenser's cooling water as a pass ran (M89.2, docs/DESIGN.md
+/// §86.2): the heat it took, what was condensed — the column's duty, or its
+/// capacity where that is less — and its outlet; `None` without a water flow.
+fn water_reading(
+    condenser: &ColumnCondenser,
+    duty: Watt,
+    capacity: f64,
+    boiling: bool,
+) -> Option<CondenserWater> {
+    let flow = condenser.water_flow?;
+    let water = flow.value() * COOLING_WATER_CP;
+    let taken = duty.value().min(capacity).max(0.0);
+    let outlet = if water > 0.0 {
+        condenser.coolant.value() + taken / water
+    } else {
+        condenser.coolant.value()
+    };
+    Some(CondenserWater {
+        duty: Watt(taken),
+        outlet: Kelvin(outlet),
+        boiling,
+    })
 }
 
 /// A condenser's overall heat-transfer coefficient for sizing its area
@@ -1370,6 +1476,8 @@ struct Balance {
     /// `V·λ/(R·T·dt)` [W/Pa], the overhead's store: the residual's least
     /// slope in `P`.
     store: f64,
+    /// Its cooling water capped at boiling (M89.2, docs/DESIGN.md §86.2).
+    boiling: bool,
 }
 
 /// The balance of a step at `pressure` (see [`Balance`]).
@@ -1411,11 +1519,12 @@ fn condenser_balance(
     };
     let x = MoleFractions::from_mass(&next.drum_composition, slate)?;
     let bubble = bubble_temperature(slate, thermo, &x, pressure, "the column's condensate")?;
-    let mut capacity = ua.value() * (bubble.value() - condenser.coolant.value()).max(0.0);
+    let (mut capacity, mut boiling) = tube_capacity(condenser, ua, bubble);
     if condenser.coolant_lost {
         // No cooling water, nothing condensed (M75.4, docs/DESIGN.md §80.7;
         // Kister, *Distillation Operation*, §9.3).
         capacity = 0.0;
+        boiling = false;
     }
     if condenser.free_share < 1.0 {
         // The tubes its pressure loop keeps flooded condense nothing either
@@ -1453,6 +1562,7 @@ fn condenser_balance(
         residual,
         capacity,
         store,
+        boiling,
     })
 }
 
@@ -1593,6 +1703,19 @@ fn stepped_pass(
             .holdup_reading
             .map_or(0.0, |reading| reading.condenser_flooded),
         level: below_declared(pressure.level(), condenser.declared),
+        // Its water unread where its pressure is held (§86).
+        water: pressure
+            .level()
+            .reads_condenser()
+            .then(|| {
+                water_reading(
+                    condenser,
+                    separation.condenser_duty.unwrap_or(Watt(0.0)),
+                    balance.capacity,
+                    balance.boiling,
+                )
+            })
+            .flatten(),
     };
     separation.holdup_reading = separation.holdup_reading.map(|before| HoldupReading {
         condenser: Some(reading),

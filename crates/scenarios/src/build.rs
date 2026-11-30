@@ -4941,6 +4941,16 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                                 condenser.overhead_m3
                             )));
                         }
+                        if let Some(flow) = condenser.water_flow_kg_per_s {
+                            if !flow.is_finite() || flow <= 0.0 {
+                                return Err(SimError::Scenario(format!(
+                                    "column '{name}' declares \
+                                     condenser_limit.water_flow_kg_per_s = {flow}: its cooling \
+                                     water's flow, finite and above zero — a condenser sized \
+                                     on no water condenses nothing (docs/DESIGN.md §86.2)."
+                                )));
+                            }
+                        }
                         let set_pressure = bar_to_pa(*pressure_bar);
                         // GAME VALUE: the larger of 110 % of the operating
                         // pressure and it plus 25 psi (1.72 bar), the common
@@ -4964,6 +4974,7 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                             // one on it, and declares it (M89.1).
                             free_share: 1.0,
                             declared: refinery_core::traits::ColumnPressureLevel::Limit,
+                            water_flow: condenser.water_flow_kg_per_s.map(KgPerSec),
                         })
                     }
                 };

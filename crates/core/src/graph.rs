@@ -1065,6 +1065,14 @@ pub struct ColumnCondenser {
     /// at `Limit`.
     #[serde(default = "limit_level", skip_serializing_if = "is_limit_level")]
     pub declared: crate::traits::ColumnPressureLevel,
+    /// Its cooling water's flow [kg/s] (M89.2, docs/DESIGN.md §86.2), the
+    /// water entering at `coolant`: the condenser rated as an exchanger whose
+    /// water heats along its tubes, capped where the water would boil.
+    /// `None`, and not serialized, on a condenser that declares none — its
+    /// coolant a sink at one temperature, M75's law to the bit.
+    /// `Command::SetCoolingWaterFlow` moves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_flow: Option<KgPerSec>,
 }
 
 /// A condenser's tubes all free (M89.1): `ColumnCondenser::free_share`'s

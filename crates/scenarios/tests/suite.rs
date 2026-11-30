@@ -37,6 +37,8 @@ mod coil_cell_reference;
 mod coil_trip_reference;
 #[path = "column_condenser.rs"]
 mod column_condenser;
+#[path = "column_cooling_water.rs"]
+mod column_cooling_water;
 #[path = "column_drain.rs"]
 mod column_drain;
 #[path = "column_empty.rs"]
