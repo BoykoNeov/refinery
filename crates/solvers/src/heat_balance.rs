@@ -33,16 +33,18 @@ use refinery_core::graph::{
     CascadeSpec, ColumnCondenser, ColumnHoldup, ColumnRelief, HoldupState, Pumparound,
 };
 use refinery_core::traits::{
-    CascadeProfile, ColumnPass, ColumnPressureLevel, ColumnPressureModel, CondenserReading,
-    CondenserWater, CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun,
-    PressureBalance, PressureTrials, ReliefVent, Separation, SeparationModel, ShortDraw, SlopFlow,
-    SlopVessel, ThermoModel, STOPPED_DRAW_SHARE,
+    CascadeProfile, ColumnPass, ColumnPressureLevel, ColumnPressureModel, CondenserRating,
+    CondenserRatingModel, CondenserReading, CondenserWater, CondensingSide, CoolingWater,
+    CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun, PressureBalance,
+    PressureTrials, ReliefVent, Separation, SeparationModel, ShortDraw, SlopFlow, SlopVessel,
+    ThermoModel, STOPPED_DRAW_SHARE,
 };
 use refinery_core::units::{
     CubicMeter, Kelvin, Kg, KgPerSec, Pascal, Seconds, Watt, WattPerKelvin, WattPerPascal, R_GAS,
     T_AMBIENT,
 };
 
+use crate::bubble::dew_temperature;
 use crate::bubble::{bubble_temperature, bubble_temperature_unnormalized};
 use crate::cascade::{
     bubble_profile, column_duties, max_abs_difference, mixture_dh_vap, mixture_molar_cp,
@@ -52,6 +54,7 @@ use crate::cascade::{
 use crate::column_newton::{ColumnEquations, Solved, Specification, Start, Unsolved};
 use crate::column_pressure::CondenserLimitPressure;
 use crate::column_step::{ColumnStep, StepStart};
+use crate::condenser_rating::OneTemperatureRating;
 use crate::flash::{flash_isothermal, FlashResult};
 use crate::line_flash::flash_on_the_line;
 use crate::molar::MoleFractions;
@@ -258,6 +261,10 @@ pub struct HeatBalanceCascade {
     /// (M89.0, docs/DESIGN.md §86): `[fidelity] column_pressure`, the
     /// condenser a limit unless the loader selects lower.
     column_pressure: Box<dyn ColumnPressureModel>,
+    /// How a column's condenser on its water is rated (M89.2,
+    /// docs/DESIGN.md §86.2): `[fidelity] condenser_rating`, the
+    /// one-temperature law unless the loader selects the zones.
+    condenser_rating: Box<dyn CondenserRatingModel>,
 }
 
 impl HeatBalanceCascade {
@@ -272,6 +279,7 @@ impl HeatBalanceCascade {
             method: Method::Newton,
             seed_retry: true,
             column_pressure: Box::new(CondenserLimitPressure),
+            condenser_rating: Box::new(OneTemperatureRating),
         }
     }
 
@@ -281,6 +289,15 @@ impl HeatBalanceCascade {
         Self {
             column_pressure,
             ..Self::new()
+        }
+    }
+
+    /// The cascade with its condensers on their water rated by
+    /// `condenser_rating` (M89.2, docs/DESIGN.md §86.2).
+    pub fn rated_by(self, condenser_rating: Box<dyn CondenserRatingModel>) -> Self {
+        Self {
+            condenser_rating,
+            ..self
         }
     }
 
@@ -314,6 +331,7 @@ impl HeatBalanceCascade {
             method: Method::FixedPoint,
             seed_retry: true,
             column_pressure: Box::new(CondenserLimitPressure),
+            condenser_rating: Box::new(OneTemperatureRating),
         }
     }
 
@@ -764,7 +782,14 @@ impl HeatBalanceCascade {
                     pressures,
                     plan,
                 };
-                return stepped_pass(self.column_pressure.as_ref(), &setup, holdup, state, 0.0);
+                return stepped_pass(
+                    self.column_pressure.as_ref(),
+                    self.condenser_rating.as_ref(),
+                    &setup,
+                    holdup,
+                    state,
+                    0.0,
+                );
             }
         }
         if feed_flow == 0.0 {
@@ -957,6 +982,7 @@ impl HeatBalanceCascade {
         {
             return stepped_pass(
                 self.column_pressure.as_ref(),
+                self.condenser_rating.as_ref(),
                 &setup,
                 holdup,
                 state,
@@ -1141,7 +1167,21 @@ impl HeatBalanceCascade {
         let condenser = match (spec.holdup.as_deref(), holdup.as_mut()) {
             (Some(declared), Some(state)) => match &declared.condenser {
                 Some(condenser) => {
-                    let ua = condenser_ua(condenser, condenser_duty, condenser_t)?;
+                    let x = MoleFractions::from_amounts(draws[0].moles.fractions())?;
+                    let side = DrumSide {
+                        slate,
+                        thermo: setup.thermo,
+                        x: &x,
+                        pressure: pass.pressure,
+                        bubble: condenser_t,
+                    };
+                    let ua = condenser_ua(
+                        condenser,
+                        condenser_duty,
+                        condenser_t,
+                        self.condenser_rating.as_ref(),
+                        &side,
+                    )?;
                     state.condenser_ua = Some(ua);
                     state.column_pressure = Some(pass.pressure);
                     Some(CondenserReading {
@@ -1164,6 +1204,7 @@ impl HeatBalanceCascade {
                                     condenser_duty,
                                     condenser_duty.value() * (1.0 + condenser.margin),
                                     false,
+                                    self.condenser_rating.rating(),
                                 )
                             })
                             .flatten(),
@@ -1323,6 +1364,8 @@ fn condenser_ua(
     condenser: &ColumnCondenser,
     settled_duty: Watt,
     condensate: Kelvin,
+    rating: &dyn CondenserRatingModel,
+    side: &dyn CondensingSide,
 ) -> Result<WattPerKelvin, SimError> {
     let difference = condensate.value() - condenser.coolant.value();
     if difference <= 0.0 || settled_duty.value() <= 0.0 {
@@ -1335,77 +1378,160 @@ fn condenser_ua(
             condenser.coolant.value() - 273.15,
         )));
     }
-    let Some(flow) = condenser.water_flow else {
+    let Some(water) = cooling_water(condenser) else {
         return Ok(WattPerKelvin(
             settled_duty.value() * (1.0 + condenser.margin) / difference,
         ));
     };
-    // On its water (M89.2, docs/DESIGN.md §86.2): the design duty
-    // `Q_d = Q₀·(1 + margin)` is `ε·C_w·ΔT` with `ε = 1 − e^(−UA/C_w)` (the
-    // counter-flow effectiveness at `C_r = 0`, Incropera & DeWitt, 6th ed.,
-    // Table 11.3), so `UA = −C_w·ln(1 − Q_d/(C_w·ΔT))`. Water too little to
-    // carry `Q_d` whatever the area, or that would boil carrying it, cannot
-    // be the plant's design.
+    // On its water (M89.2, docs/DESIGN.md §86.2): sized by its rating on the
+    // design duty `Q_d = Q₀·(1 + margin)`, which refuses water too little to
+    // carry it whatever the area; water that would boil carrying it cannot be
+    // the plant's design either.
     let design = settled_duty.value() * (1.0 + condenser.margin);
-    let water = flow.value() * COOLING_WATER_CP;
-    if design >= water * difference {
-        return Err(SimError::Numerical(format!(
-            "the column's condenser cannot carry its duty on its water: {:.3} MW with its margin \
-             into {:.1} kg/s of water from {:.1} °C would heat the water past the condensate's \
-             {:.1} °C, whatever its area (docs/DESIGN.md §86.2) — raise \
-             condenser_limit.water_flow_kg_per_s",
-            design / 1.0e6,
-            flow.value(),
-            condenser.coolant.value() - 273.15,
-            condensate.value() - 273.15,
-        )));
-    }
-    let room = water * (COOLING_WATER_BOILING.value() - condenser.coolant.value());
+    let ua = rating.size(side, water, Watt(design))?;
+    let room = water.capacity_rate.value() * (COOLING_WATER_BOILING.value() - water.inlet.value());
     if design > room {
         return Err(SimError::Numerical(format!(
-            "the column's condenser would boil its cooling water at its design duty: {:.3} MW \
-             with its margin into {:.1} kg/s of water from {:.1} °C heats it past 100 °C \
-             (docs/DESIGN.md §86.2) — raise condenser_limit.water_flow_kg_per_s",
+            "the column's condenser would boil its cooling water at its design duty: {:.3} MW              with its margin into {:.1} kg/s of water from {:.1} °C heats it past 100 °C              (docs/DESIGN.md §86.2) — raise condenser_limit.water_flow_kg_per_s",
             design / 1.0e6,
-            flow.value(),
+            water.capacity_rate.value() / COOLING_WATER_CP,
             condenser.coolant.value() - 273.15,
         )));
     }
-    Ok(WattPerKelvin(
-        -water * (-design / (water * difference)).ln_1p(),
-    ))
+    Ok(ua)
 }
 
-/// What a condenser's tubes, all free, condense at a condensate bubble
-/// point `bubble` [W], and whether its water is capped at boiling (M89.2,
+/// A condenser's cooling water, where it declares a flow (M89.2,
 /// docs/DESIGN.md §86.2).
+fn cooling_water(condenser: &ColumnCondenser) -> Option<CoolingWater> {
+    condenser.water_flow.map(|flow| CoolingWater {
+        inlet: condenser.coolant,
+        capacity_rate: WattPerKelvin(flow.value() * COOLING_WATER_CP),
+    })
+}
+
+/// The drum's condensate as its condenser's condensing side at one pressure
+/// (M89.2b, docs/DESIGN.md §86.2): a total condenser's vapour has the
+/// condensate's composition `x`, so it condenses from the dew point of `x`
+/// (the top stage's temperature at rest, a test) to its bubble point,
+/// `bubble`, which the caller has already found.
+pub struct DrumSide<'s> {
+    slate: &'s Slate,
+    thermo: &'s dyn ThermoModel,
+    x: &'s MoleFractions,
+    pressure: Pascal,
+    bubble: Kelvin,
+}
+
+impl<'s> DrumSide<'s> {
+    /// The condensate `x` (mole fractions) at `pressure` [Pa], its bubble
+    /// point there `bubble` [K] — for the zone-count probe and its gates.
+    pub fn new(
+        slate: &'s Slate,
+        thermo: &'s dyn ThermoModel,
+        x: &'s MoleFractions,
+        pressure: Pascal,
+        bubble: Kelvin,
+    ) -> Self {
+        Self {
+            slate,
+            thermo,
+            x,
+            pressure,
+            bubble,
+        }
+    }
+}
+
+impl CondensingSide for DrumSide<'_> {
+    fn bubble(&self) -> Result<Kelvin, SimError> {
+        Ok(self.bubble)
+    }
+
+    /// Each point's share of the heat given up from the dew point: the
+    /// stream's enthalpy per mole relative to all liquid at the bubble
+    /// point, `H(T) = c_p·(T − T_b) + β·Σ y_c·Δh_vap,c(T)` — the liquid's
+    /// heat capacity for both phases and the latent heat of what is still
+    /// vapour, the column's own energy model (an ideal solution, §5) — and
+    /// `q = (H(T_d) − H(T))/H(T_d)`. `β` and `y` from an isothermal flash of
+    /// `x` at each interior point; the ends are exact (all vapour of `x`, all
+    /// liquid).
+    fn curve(&self, zones: usize) -> Result<Vec<(f64, Kelvin)>, SimError> {
+        let dew = dew_temperature(
+            self.slate,
+            self.thermo,
+            self.x,
+            self.pressure,
+            "the column's condensate",
+        )?;
+        let (top, bottom) = (dew.value(), self.bubble.value());
+        let cp = mixture_molar_cp(self.slate, self.x.fractions());
+        let enthalpy = |t: f64, vapour: f64, y: &[f64]| -> Result<f64, SimError> {
+            Ok(cp * (t - bottom) + vapour * mixture_dh_vap(self.slate, self.thermo, y, Kelvin(t))?)
+        };
+        let at_dew = enthalpy(top, 1.0, self.x.fractions())?;
+        if !(at_dew.is_finite() && at_dew > 0.0 && top >= bottom) {
+            return Err(SimError::Numerical(format!(
+                "the column's condensing curve cannot be read: dew point {:.2} °C, bubble point                  {:.2} °C, {at_dew:.4e} J/mol to condense (docs/DESIGN.md §86.2)",
+                top - 273.15,
+                bottom - 273.15
+            )));
+        }
+        let mut curve = Vec::with_capacity(zones + 1);
+        let mut last = 0.0;
+        for j in 0..=zones {
+            let t = top - (top - bottom) * j as f64 / zones as f64;
+            let share = if j == 0 {
+                0.0
+            } else if j == zones {
+                1.0
+            } else {
+                let flash =
+                    flash_isothermal(self.x, self.slate, self.thermo, Kelvin(t), self.pressure)?;
+                (at_dew - enthalpy(t, flash.vapour_fraction, flash.vapour.fractions())?) / at_dew
+            };
+            if !(share.is_finite() && share >= last && share <= 1.0) {
+                return Err(SimError::Numerical(format!(
+                    "the column's condensing curve gives up {share} of its heat at {:.2} °C,                      after {last} above it (docs/DESIGN.md §86.2)",
+                    t - 273.15
+                )));
+            }
+            last = share;
+            curve.push((share, Kelvin(t)));
+        }
+        Ok(curve)
+    }
+}
+
+/// What a condenser's tubes, all free, condense [W] on `side`, and whether
+/// its water is capped at boiling (M89.2, docs/DESIGN.md §86.2).
 ///
 /// Without a water flow, M75's coolant at one temperature:
-/// `UA·(T_b − T_coolant)` (§80.1). On its water, the condensate at one
-/// temperature `T_b` against water heating along the tubes — a counter-flow
-/// exchanger whose hot side has no capacity rate to spend, `C_r = 0`:
-/// `ε·C_w·(T_b − T_in)`, `ε = 1 − e^(−UA/C_w)`, `C_w = ṁ_w·cp_w` (Incropera &
-/// DeWitt, 6th ed., Table 11.3), which tends to M75's as `C_w → ∞`. Capped at
-/// `C_w·(100 °C − T_in)`: the water is a liquid utility at a constant heat
-/// capacity (§67.13), so the condenser takes no more than heats it to
-/// boiling (the user's choice, 2026-11-30: capped and said so, the run goes
-/// on).
-fn tube_capacity(condenser: &ColumnCondenser, ua: WattPerKelvin, bubble: Kelvin) -> (f64, bool) {
-    let difference = (bubble.value() - condenser.coolant.value()).max(0.0);
-    let Some(flow) = condenser.water_flow else {
-        return (ua.value() * difference, false);
+/// `UA·(T_b − T_coolant)` (§80.1). On its water, what its rating says
+/// (`[fidelity] condenser_rating`), capped at `C_w·(100 °C − T_in)`: the
+/// water is a liquid utility at a constant heat capacity (§67.13), so the
+/// condenser takes no more than heats it to boiling (the user's choice,
+/// 2026-11-30: capped and said so, the run goes on).
+fn tube_capacity(
+    condenser: &ColumnCondenser,
+    ua: WattPerKelvin,
+    rating: &dyn CondenserRatingModel,
+    side: &DrumSide<'_>,
+) -> Result<(f64, bool), SimError> {
+    let Some(water) = cooling_water(condenser) else {
+        let difference = (side.bubble.value() - condenser.coolant.value()).max(0.0);
+        return Ok((ua.value() * difference, false));
     };
-    let water = flow.value() * COOLING_WATER_CP;
-    if water <= 0.0 {
-        return (0.0, false);
+    if water.capacity_rate.value() <= 0.0 {
+        return Ok((0.0, false));
     }
-    let rated = -(-ua.value() / water).exp_m1() * water * difference;
-    let room = water * (COOLING_WATER_BOILING.value() - condenser.coolant.value());
-    if rated > room {
+    let rated = rating.capacity(side, water, ua)?.value();
+    let room = water.capacity_rate.value() * (COOLING_WATER_BOILING.value() - water.inlet.value());
+    Ok(if rated > room {
         (room, true)
     } else {
         (rated, false)
-    }
+    })
 }
 
 /// The condenser's cooling water as a pass ran (M89.2, docs/DESIGN.md
@@ -1416,6 +1542,7 @@ fn water_reading(
     duty: Watt,
     capacity: f64,
     boiling: bool,
+    rating: CondenserRating,
 ) -> Option<CondenserWater> {
     let flow = condenser.water_flow?;
     let water = flow.value() * COOLING_WATER_CP;
@@ -1429,6 +1556,7 @@ fn water_reading(
         duty: Watt(taken),
         outlet: Kelvin(outlet),
         boiling,
+        rating,
     })
 }
 
@@ -1499,6 +1627,7 @@ fn condenser_balance(
     slate: &Slate,
     thermo: &dyn ThermoModel,
     condenser: &ColumnCondenser,
+    rating: &dyn CondenserRatingModel,
     ua: WattPerKelvin,
     flooded: f64,
     separation: &Separation,
@@ -1519,7 +1648,14 @@ fn condenser_balance(
     };
     let x = MoleFractions::from_mass(&next.drum_composition, slate)?;
     let bubble = bubble_temperature(slate, thermo, &x, pressure, "the column's condensate")?;
-    let (mut capacity, mut boiling) = tube_capacity(condenser, ua, bubble);
+    let side = DrumSide {
+        slate,
+        thermo,
+        x: &x,
+        pressure,
+        bubble,
+    };
+    let (mut capacity, mut boiling) = tube_capacity(condenser, ua, rating, &side)?;
     if condenser.coolant_lost {
         // No cooling water, nothing condensed (M75.4, docs/DESIGN.md §80.7;
         // Kister, *Distillation Operation*, §9.3).
@@ -1645,6 +1781,7 @@ fn limit_shares(
 /// one.
 fn stepped_pass(
     pressure: &dyn ColumnPressureModel,
+    rating: &dyn CondenserRatingModel,
     setup: &ColumnSetup<'_>,
     holdup: &ColumnHoldup,
     state: &HoldupState,
@@ -1673,6 +1810,7 @@ fn stepped_pass(
         state,
         feed_vapour_fraction,
         condenser,
+        rating,
         ua,
         relief,
         previous,
@@ -1713,6 +1851,7 @@ fn stepped_pass(
                     separation.condenser_duty.unwrap_or(Watt(0.0)),
                     balance.capacity,
                     balance.boiling,
+                    rating.rating(),
                 )
             })
             .flatten(),
@@ -1745,6 +1884,8 @@ struct ColumnTrials<'s, 'a> {
     state: &'s HoldupState,
     feed_vapour_fraction: f64,
     condenser: &'s ColumnCondenser,
+    /// How its condenser on its water is rated (M89.2, §86.2).
+    rating: &'s dyn CondenserRatingModel,
     ua: WattPerKelvin,
     /// The relief and the top vapour it vents, read once a tick.
     relief: Option<(&'s ColumnRelief, TopVapour)>,
@@ -1832,6 +1973,7 @@ impl PressureTrials for ColumnTrials<'_, '_> {
             self.setup.pass.slate,
             self.setup.thermo,
             self.condenser,
+            self.rating,
             self.ua,
             flooded,
             &separation,

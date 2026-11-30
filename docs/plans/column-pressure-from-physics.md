@@ -246,7 +246,7 @@ which CLAUDE.md requires anyway.
   override — a pure refactor, every plant byte-identical (M89.0; fork A
   carried in no slice above)
 - [x] 1b.1 the controller (M89.1, 2026-11-26; the share over the whole [0, 1], Kister giving no figures)
-- [ ] 1b.2 the cooling water
+- [x] 1b.2 the cooling water (M89.2, 2026-11-30: both ratings, a switch; boiling water capped)
 - [ ] 1b.3 the plant, the screen key, the measured table
 - [ ] 3 the overhead's own drops
 - [ ] 2.0 the light-ends probe, put to the user

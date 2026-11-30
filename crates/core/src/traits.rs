@@ -13,7 +13,7 @@ use crate::graph::{
 };
 use crate::units::{
     JPerKg, JPerKgK, JPerMol, Kelvin, Kg, KgPerM3, KgPerSec, Meter, Pascal, Seconds, Watt,
-    WattPerPascal,
+    WattPerKelvin, WattPerPascal,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -957,6 +957,8 @@ pub struct CondenserWater {
     /// The water capped at boiling: the condenser could heat it past 100 °C,
     /// so its capacity is what heats it to 100 °C exactly — the alarm.
     pub boiling: bool,
+    /// How the condenser was rated on it (`[fidelity] condenser_rating`).
+    pub rating: CondenserRating,
 }
 
 /// How much of a column's pressure is physics (M89.0, docs/DESIGN.md §86;
@@ -1070,6 +1072,95 @@ pub trait ColumnPressureModel: Send {
     /// # Errors
     /// No pressure settles the balance within the model's trials.
     fn top_pressure(&self, trials: &mut dyn PressureTrials) -> Result<Pascal, SimError>;
+}
+
+/// How a column's condenser on its cooling water is rated (M89.2,
+/// docs/DESIGN.md §86.2): the rating `[fidelity] condenser_rating` selects,
+/// lowest (cheapest) first. Read only where a condenser declares a water
+/// flow; without one its coolant is a sink at one temperature (M75).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CondenserRating {
+    /// The condensate at one temperature, its bubble point, against water
+    /// heating along the tubes: `ε·C_w·(T_b − T_in)`, `ε = 1 − e^(−UA/C_w)`
+    /// (M89.2a).
+    OneTemperature,
+    /// Zone analysis on the overhead's condensing curve, its dew point down
+    /// to its bubble point (Kern, *Process Heat Transfer*, 1950, ch. 12;
+    /// M89.2b).
+    Zones,
+}
+
+impl CondenserRating {
+    /// Every rating, lowest first.
+    pub const ALL: [CondenserRating; 2] = [CondenserRating::OneTemperature, CondenserRating::Zones];
+
+    /// The rating as `[fidelity] condenser_rating` writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            CondenserRating::OneTemperature => "one_temperature",
+            CondenserRating::Zones => "zones",
+        }
+    }
+
+    /// The rating `name` writes, or `None` for a name that is no rating.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|rating| rating.name() == name)
+    }
+}
+
+/// The condensing side of a column's condenser at one trial pressure
+/// (M89.2b, docs/DESIGN.md §86.2): the drum's liquid, which a total
+/// condenser's vapour matches in composition, at the trial's pressure.
+pub trait CondensingSide {
+    /// The condensate's bubble point [K]: where the last vapour condenses.
+    fn bubble(&self) -> Result<Kelvin, SimError>;
+
+    /// The condensing curve at `zones + 1` equal steps of temperature from
+    /// the dew point down to the bubble point: each point's share of the
+    /// heat given up from the dew point [-] (0 at the dew point, 1 at the
+    /// bubble point) and its temperature [K].
+    fn curve(&self, zones: usize) -> Result<Vec<(f64, Kelvin)>, SimError>;
+}
+
+/// A condenser's cooling water (M89.2, docs/DESIGN.md §86.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoolingWater {
+    /// Its inlet temperature [K].
+    pub inlet: Kelvin,
+    /// Its capacity rate `ṁ_w·cp_w` [W/K], > 0.
+    pub capacity_rate: WattPerKelvin,
+}
+
+/// A rating of a column's condenser on its water (M89.2, docs/DESIGN.md
+/// §86.2): what its area is, sized on a design duty, and what that area
+/// condenses at a trial pressure, all tubes free, before the water's cap at
+/// boiling (which the caller applies, as it applies the flooded share).
+pub trait CondenserRatingModel: Send {
+    /// The rating this model is.
+    fn rating(&self) -> CondenserRating;
+
+    /// The `UA` [W/K] that condenses `design` [W] onto `water`.
+    ///
+    /// # Errors
+    /// No area would: the water would have to pass the condensing side.
+    fn size(
+        &self,
+        side: &dyn CondensingSide,
+        water: CoolingWater,
+        design: Watt,
+    ) -> Result<WattPerKelvin, SimError>;
+
+    /// What an area `ua` [W/K] condenses onto `water` [W], ≥ 0.
+    ///
+    /// # Errors
+    /// The condensing side cannot be read at this pressure.
+    fn capacity(
+        &self,
+        side: &dyn CondensingSide,
+        water: CoolingWater,
+        ua: WattPerKelvin,
+    ) -> Result<Watt, SimError>;
 }
 
 /// A drum's or a base's excess past full, sent to the slop line this pass

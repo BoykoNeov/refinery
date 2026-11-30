@@ -95,7 +95,7 @@ fn wet_bubble_temperature(
         let oil_part = if oil > 0.0 { oil_sum / oil } else { 0.0 };
         Ok((oil_part + water_k).ln())
     };
-    bracketed_search(&ln_excess, pressure, thermo, what)
+    bracketed_search(&ln_excess, pressure, thermo, what, "bubble")
 }
 
 /// One K-value, refused unless finite and positive, naming the subject.
@@ -253,7 +253,42 @@ pub(crate) fn bubble_temperature_unnormalized(
         Ok(sum.ln())
     };
 
-    bracketed_search(&ln_excess, pressure, thermo, what)
+    bracketed_search(&ln_excess, pressure, thermo, what, "bubble")
+}
+
+/// The temperature at which a VAPOUR of mole-fraction composition `y` first
+/// condenses at `pressure`, its dew point (M89.2b, docs/DESIGN.md §86.2):
+/// `Σ_c y_c/K_c(T) = 1`, sought as the root of `−ln Σ y/K`, which rises with
+/// `T` as `ln Σ K·x` does — the bubble point's bracketed search, its bracket
+/// and its resolution. A total condenser's vapour has its condensate's
+/// composition, so the condensing curve runs from this point down to the
+/// bubble point of the same `y`. No free-water branch: a column that holds
+/// liquid is a dry one (§79.2).
+///
+/// # Errors
+/// As `bubble_temperature`: no root in the bracket, or a `K` the model cannot
+/// produce, naming `what`.
+pub fn dew_temperature(
+    slate: &Slate,
+    thermo: &dyn ThermoModel,
+    y: &MoleFractions,
+    pressure: Pascal,
+    what: &str,
+) -> Result<Kelvin, SimError> {
+    let y = y.fractions();
+    let ln_deficit = |t: f64| -> Result<f64, SimError> {
+        let mut sum = 0.0;
+        for (c, yc) in y.iter().enumerate() {
+            if *yc <= 0.0 {
+                continue;
+            }
+            sum += yc / checked_k(slate, thermo, c, t, pressure, what)?;
+        }
+        // Far below the root a K underflows and `y/K` overflows: `−ln` is then
+        // −∞, the right sign, and the search bisects past it.
+        Ok(-sum.ln())
+    };
+    bracketed_search(&ln_deficit, pressure, thermo, what, "dew")
 }
 
 /// The root of `ln_excess` on `[BUBBLE_POINT_LOW_K, BUBBLE_POINT_HIGH_K]`, closed
@@ -264,12 +299,13 @@ fn bracketed_search(
     pressure: Pascal,
     thermo: &dyn ThermoModel,
     what: &str,
+    point: &str,
 ) -> Result<Kelvin, SimError> {
     let low = ln_excess(BUBBLE_POINT_LOW_K)?;
     let high = ln_excess(BUBBLE_POINT_HIGH_K)?;
     if low > 0.0 || high < 0.0 {
         return Err(SimError::Numerical(format!(
-            "{what} has no bubble point between {BUBBLE_POINT_LOW_K} K and \
+            "{what} has no {point} point between {BUBBLE_POINT_LOW_K} K and \
              {BUBBLE_POINT_HIGH_K} K at {} Pa under thermo model '{}': ln Σ K·x is \
              {low:.4e} at the bottom of the bracket and {high:.4e} at the top, so Σ K·x \
              never crosses 1. A model whose K-values do not depend on temperature lands here by \

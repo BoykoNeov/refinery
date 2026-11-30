@@ -52,6 +52,10 @@ enum Cmd {
         /// M89.0): lowers a column that declares more, never refused.
         #[arg(long)]
         column_pressure: Option<String>,
+        /// Cap the scenario's condensers' rating on their water
+        /// ("one_temperature" | "zones", M89.2): lowers, never refused.
+        #[arg(long)]
+        condenser_rating: Option<String>,
         /// Emit a snapshot every N ticks (0 = only final).
         #[arg(long, default_value_t = 10)]
         snapshot_every: u64,
@@ -75,6 +79,10 @@ enum Cmd {
         /// M89.0): lowers a column that declares more, never refused.
         #[arg(long)]
         column_pressure: Option<String>,
+        /// Cap every scenario's condensers' rating on their water
+        /// ("one_temperature" | "zones", M89.2): lowers, never refused.
+        #[arg(long)]
+        condenser_rating: Option<String>,
         /// Write the rows as JSON here, for a later `--baseline`.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -98,6 +106,7 @@ fn main() -> Result<()> {
             ticks,
             solver,
             column_pressure,
+            condenser_rating,
             snapshot_every,
             out,
         } => run(
@@ -106,6 +115,7 @@ fn main() -> Result<()> {
             Overrides {
                 solver: solver.as_deref(),
                 column_pressure: column_pressure.as_deref(),
+                condenser_rating: condenser_rating.as_deref(),
             },
             snapshot_every,
             out,
@@ -115,6 +125,7 @@ fn main() -> Result<()> {
             ticks,
             solver,
             column_pressure,
+            condenser_rating,
             out,
             baseline,
             jobs,
@@ -124,6 +135,7 @@ fn main() -> Result<()> {
             Overrides {
                 solver: solver.as_deref(),
                 column_pressure: column_pressure.as_deref(),
+                condenser_rating: condenser_rating.as_deref(),
             },
             out,
             baseline,
@@ -139,6 +151,8 @@ struct Overrides<'a> {
     solver: Option<&'a str>,
     /// A cap on the columns' pressure level (M89.0, docs/DESIGN.md §86).
     column_pressure: Option<&'a str>,
+    /// A cap on the condensers' rating on their water (M89.2, §86.2).
+    condenser_rating: Option<&'a str>,
 }
 
 /// Load a scenario, apply the optional overrides, and build the
@@ -149,6 +163,7 @@ fn load(scenario: &Path, overrides: Overrides) -> Result<(refinery_core::engine:
         .with_context(|| format!("reading {}", scenario.display()))?;
     let mut file = refinery_scenarios::load_str(&src)?;
     file.fidelity.column_pressure_cap = overrides.column_pressure.map(str::to_string);
+    file.fidelity.condenser_rating_cap = overrides.condenser_rating.map(str::to_string);
     if let Some(s) = overrides.solver {
         file.fidelity.flow = s.to_string();
     }

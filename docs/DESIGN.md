@@ -33275,3 +33275,84 @@ load and on the first tick; the commands and their refusals; the water cut,
 then capped at boiling, the outlet never past 100 °C, then lost; winter water
 under the loop. Fifteen mutations, all caught. One survived at first, the
 water shown on a held column past its first tick, and it became a check.
+
+**M89.2b — the zone rating and its switch (2026-11-30).** The plan's
+"reuse the water cooler's rating", on the condenser's own problem.
+
+*The seam.* `CondenserRatingModel` in `core` (`rating`, `size`, `capacity`),
+read through a `CondensingSide` (the condensate's bubble point, and its
+condensing curve on demand) and a `CoolingWater` (inlet, `ṁ_w·cp_w`). The
+implementations are in `solvers::condenser_rating`: `OneTemperatureRating`
+(M89.2a's law, its arithmetic unchanged: the M89.2a tests, pinned to it, pass
+as they were) and `ZonesRating`. The model is carried by `HeatBalanceCascade`
+(`rated_by`), as the pressure model is. Neither rating applies the flooded
+share or the water's cap at boiling: the caller does, the same for both.
+
+*The switch, a ceiling as §86.0's.* `[fidelity] condenser_rating =
+"one_temperature" | "zones"`, lowest first. Absent, `"zones"` where a column's
+condenser declares `water_flow_kg_per_s`. `"zones"` written on a plant with no
+condenser on its water is refused, naming the key. `"one_temperature"`, the
+lowest, builds anywhere, as `"held"` does, though without a water flow
+nothing reads it. `--condenser-rating <rating>` on `run` and `corpus` caps
+every plant and is never refused. The faceplate's `water.rating` says which
+ran.
+
+*The condensing side.* A total condenser's vapour has its condensate's
+composition, so the curve runs from the dew point of the drum's liquid
+(`bubble::dew_temperature`, new: `Σ y/K = 1` by the bubble point's own
+bracketed search, on `−ln Σ y/K`) down to its bubble point, at the trial's
+pressure. **Checked against the column**: at rest the dew point is the top
+stage's temperature, 163.49 °C both, to the hundredth (the bubble point
+116.62 °C). So the vapour condenses over 47 K, which the one-line law takes
+all at its coldest end. Each point's share of the heat given up from the dew
+point: `H(T) = c_p·(T − T_b) + β·Σ y_c·Δh_c(T)` per mole, the column's own
+energy model (the liquid's heat capacity for both phases, an ideal
+solution's latent heat), `β, y` an isothermal flash at each interior point,
+the ends exact. Half way down in temperature, 51.5 % of the heat is given up.
+
+*The zones.* `zones + 1` points at equal steps of temperature; for a trial
+duty `Q` the water counter-current, `T_c(q) = T_in + Q·(1 − q)/C_w`; each
+zone's area `Q·Δq/ΔT_lm`; a zone whose approach is zero or less needs
+infinite area (`zone_duty`'s rule). The capacity is the root of `A(Q) = UA`
+on `(0, Q_pinch)`, `Q_pinch = min_k (T_k − T_in)·C_w/(1 − q_k)`, by Illinois
+regula falsi, bisecting where an end is infinite (`zone_duty`'s search). It
+is written apart from `energy.rs::zone_duty` (left as it is): a water
+cooler's curve is tied to its stream's absolute enthalpy, while a
+condenser's has a fixed shape that the trial duty scales. Sized on the first
+tick as `UA = A(Q_d)`, refused where a zone pinches.
+
+*The zone count* (§67.13's probe, repeated for equal steps of temperature):
+the capacity at rest against 640 zones (56.41 MW) at 2, 5, 10, 20, 40 and 80
+zones: +0.344, +0.069, +0.018, +0.0045, +0.0011, +0.0003 %.
+`CONDENSER_ZONES` = 10.
+
+*The two ratings agree at rest, by construction.* Each sizes the condenser
+on the first tick to hold `Q₀·(1 + margin)` at the set, so the first tick's
+capacity is the same under both and the loop rests at `1/(1 + margin)` free
+under both. The zones size a smaller area, 0.579 MW/K against 0.755: the
+vapour arrives at its dew point, hotter than the bubble point the one-line
+law takes. **Where they part** (no loop, 30 s): the water 30 K warmer gives
+1.930 bar under the one-line law and 1.875 under the zones; a quarter of the
+water, 1.816 bar and 1.800 (the set held). The zones' hot end makes the
+condenser less sensitive to its water.
+
+*Cost* (test profile, one test at a time, ms a tick, one-line / zones): at
+rest 0.74 / 0.76–0.91. The zones read the curve every trial, including the
+one trial at rest: a dew point and nine flashes. Water 30 K warmer: 8.3–8.8 /
+6.1. A quarter of the water: 3.5 / 0.75. Off the set the zones are the
+cheaper: their pressure moves less, so the search needs fewer trials.
+
+*Checked.* Every plant byte-identical, 76 of 76 on both solvers, and again
+with `--condenser-rating one_temperature`. Two unit tests at first: a flat curve is
+the one-line law to rounding at any zone count, and a hotter vapour needs
+less area (the zones' `UA` condenses the design duty back to 1e-12). Five
+tests in `column_cooling_water.rs`: the dew point against the top stage; the
+curve by hand; the zone count and the faceplate's capacity at rest; the two
+ratings at rest and where they part; the switch. Two more unit tests came
+from the mutation pass: one zone by hand (`Q/ΔT_lm`, counter-current), and a
+curve that pinches inside the exchanger (a design past the first pinching
+duty refused; a great area condensing just short of it). Fifteen mutations;
+three survived at first (the water run co-current, a pinching zone skipped,
+the zones' sizing refusal removed), each caught by those two. One survives as
+equivalent: the search's upper bound loosened past the pinch, where every
+duty needs infinite area and the search bisects back.

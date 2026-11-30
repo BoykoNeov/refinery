@@ -32,8 +32,19 @@ const GAIN: f64 = 8.0;
 const INTEGRAL_S: f64 = 30.0;
 
 /// The overfill plant, its condenser on `flow` kg/s of water, with a PI
-/// pressure loop on it in `mode`.
+/// pressure loop on it in `mode`, rated by the one-line law (M89.2a): every
+/// by-hand check of M89.2a's tests is its formula.
 pub(crate) fn watered(flow: f64, mode: &str) -> String {
+    zoned(flow, mode).replacen(
+        "[fidelity]",
+        "[fidelity]\ncondenser_rating = \"one_temperature\"",
+        1,
+    )
+}
+
+/// The same with the condenser's rating left to the plant: `"zones"`, the
+/// highest a condenser on its water supports (M89.2b).
+pub(crate) fn zoned(flow: f64, mode: &str) -> String {
     let src = controlled(MARGIN, GAIN, INTEGRAL_S, mode);
     let old = "coolant_c = 35.0,";
     assert!(src.contains(old), "the overfill plant's coolant");
@@ -45,11 +56,12 @@ pub(crate) fn watered(flow: f64, mode: &str) -> String {
 
 /// The same, with no pressure loop: the condenser a limit (M75).
 fn watered_limit(flow: f64) -> String {
-    watered(flow, "auto")
-        .split("[[controls]]")
-        .next()
-        .unwrap()
-        .to_string()
+    without_loop(&watered(flow, "auto"))
+}
+
+/// `src` without its pressure loop.
+fn without_loop(src: &str) -> String {
+    src.split("[[controls]]").next().unwrap().to_string()
 }
 
 /// `src` with `column_pressure = "<level>"` written into its `[fidelity]`.
@@ -365,4 +377,278 @@ fn slow_winter_water_under_the_loop() {
     println!("M89_2 winter: lowest {lowest:.0} Pa, output {rest:.4} -> {u:.4}");
     assert!(lowest < SET - 100.0, "{lowest}");
     assert!(u < rest, "{u} against {rest}");
+}
+
+/// **The condensing curve's top end is the column's top stage** (M89.2b,
+/// DESIGN §86.2): a total condenser's vapour has its condensate's
+/// composition, so the dew point of the drum's liquid at the column's
+/// pressure is where the top stage's vapour, in equilibrium with it, starts
+/// to condense — the top stage's temperature, at rest, within the drum's lag.
+#[test]
+fn the_dew_point_is_the_top_stages() {
+    let mut engine = engine_of(&watered(WATER, "auto")).unwrap();
+    run(&mut engine, 300);
+    let held = state(&engine);
+    let x =
+        refinery_solvers::MoleFractions::from_mass(&held.drum_composition, &engine.slate).unwrap();
+    // The plant's `thermo = "trouton"`.
+    let thermo = refinery_solvers::TroutonThermo::new();
+    let dew = refinery_solvers::dew_temperature(
+        &engine.slate,
+        &thermo,
+        &x,
+        refinery_core::units::Pascal(SET),
+        "the condensate",
+    )
+    .unwrap()
+    .value();
+    let bubble = held.drum_temperature.value();
+    let top = held.stage_temperature[0].value();
+    println!(
+        "M89_2b curve: bubble {:.2} °C, dew {:.2} °C, top stage {:.2} °C",
+        bubble - 273.15,
+        dew - 273.15,
+        top - 273.15
+    );
+    assert!(dew > bubble);
+    assert!((dew - top).abs() < 0.05, "dew {dew} against top {top}");
+}
+
+/// The column's condensate at rest as its condenser's condensing side, and
+/// what it needs: the drum's liquid in mole fractions and its bubble point.
+fn drum_side_of(engine: &Engine) -> (refinery_solvers::MoleFractions, Kelvin, f64) {
+    let held = state(engine);
+    let x =
+        refinery_solvers::MoleFractions::from_mass(&held.drum_composition, &engine.slate).unwrap();
+    (x, held.drum_temperature, held.condenser_ua.unwrap().value())
+}
+
+/// **The zone count** (M89.2b, DESIGN §86.2; §67.13's probe repeated for
+/// equal steps of temperature): the zones' capacity at rest, at 2 to 80
+/// zones, against 640 — the reference, the many-zone limit of the same
+/// curve. Each tick at rest the faceplate's capacity is the zones' at
+/// `CONDENSER_ZONES` on the condensate's own curve, times the loop's share.
+#[test]
+fn the_zone_count_and_the_capacity_at_rest() {
+    use refinery_core::traits::{CondenserRatingModel, CoolingWater};
+    use refinery_core::units::{Pascal, WattPerKelvin};
+    let mut engine = engine_of(&zoned(WATER, "auto")).unwrap();
+    run(&mut engine, 300);
+    let thermo = refinery_solvers::TroutonThermo::new();
+    let (x, bubble, ua) = drum_side_of(&engine);
+    let pressure = condenser(&engine).pressure_pa;
+    let side = refinery_solvers::heat_balance::DrumSide::new(
+        &engine.slate,
+        &thermo,
+        &x,
+        Pascal(pressure),
+        bubble,
+    );
+    let water = CoolingWater {
+        inlet: Kelvin(holdup(&engine).condenser.unwrap().coolant.value()),
+        capacity_rate: WattPerKelvin(WATER * CP),
+    };
+    let at = |zones: usize| {
+        refinery_solvers::ZonesRating::with_zones(zones)
+            .capacity(&side, water, WattPerKelvin(ua))
+            .unwrap()
+            .value()
+    };
+    let reference = at(640);
+    let mut line = String::new();
+    for zones in [2, 5, 10, 20, 40, 80] {
+        line += &format!(" {zones}: {:+.4} %", (at(zones) / reference - 1.0) * 100.0);
+    }
+    println!(
+        "M89_2b zones against 640 ({:.4} MW):{line}",
+        reference / 1e6
+    );
+    let ten = at(refinery_solvers::condenser_rating::CONDENSER_ZONES);
+    assert!(
+        (ten / reference - 1.0).abs() < 1e-3,
+        "{ten} against {reference}"
+    );
+    let share = holdup(&engine).condenser.unwrap().free_share;
+    let c = condenser(&engine);
+    assert!(
+        (c.capacity_w / (share * ten) - 1.0).abs() < 1e-12,
+        "{} against {}",
+        c.capacity_w,
+        share * ten
+    );
+    assert_eq!(
+        c.water.unwrap().rating,
+        refinery_core::traits::CondenserRating::Zones
+    );
+}
+
+/// **The two ratings agree at rest, by construction** (DESIGN §86.2): the
+/// condenser is sized on its first tick under whichever rating runs, so each
+/// condenses the settled duty with its margin there — the first tick's
+/// capacity the same — and the loop rests at `1/(1 + margin)` free under
+/// both. The zones size a smaller area (the vapour arrives at its dew point,
+/// hotter than the bubble point the one-line law takes). They part away from
+/// the design point: the water 30 K warmer, no loop, the pressure each
+/// rating gives after 30 s, printed with the cost of a tick under each.
+#[test]
+fn slow_the_two_ratings_agree_at_rest_and_part_off_it() {
+    let mut one = engine_of(&watered(WATER, "auto")).unwrap();
+    let mut zones = engine_of(&zoned(WATER, "auto")).unwrap();
+    run(&mut one, 1);
+    run(&mut zones, 1);
+    let (a, b) = (condenser(&one).capacity_w, condenser(&zones).capacity_w);
+    assert!((a / b - 1.0).abs() < 1e-12, "{a} against {b}");
+    let (ua_one, ua_zones) = (
+        state(&one).condenser_ua.unwrap().value(),
+        state(&zones).condenser_ua.unwrap().value(),
+    );
+    assert!(ua_zones < ua_one, "{ua_zones} against {ua_one}");
+    let timed = |engine: &mut Engine, ticks: u32| {
+        let start = std::time::Instant::now();
+        run(engine, ticks);
+        start.elapsed().as_secs_f64() * 1e3 / f64::from(ticks)
+    };
+    let (rest_one, rest_zones) = (timed(&mut one, 599), timed(&mut zones, 599));
+    for engine in [&one, &zones] {
+        let u = engine.snapshot().controls[0].output;
+        assert!((u - 1.0 / (1.0 + MARGIN)).abs() < 0.01, "{u}");
+        assert!((condenser(engine).pressure_pa - SET).abs() <= 10.0);
+    }
+    let mut parted = Vec::new();
+    for src in [watered_limit(WATER), without_loop(&zoned(WATER, "auto"))] {
+        let mut engine = engine_of(&src).unwrap();
+        run(&mut engine, 50);
+        set_inlet(&mut engine, "column", T_IN + 30.0).unwrap();
+        let warm = timed(&mut engine, 300);
+        let mut quarter = engine_of(&src).unwrap();
+        run(&mut quarter, 50);
+        set_flow(&mut quarter, "column", 0.25 * WATER).unwrap();
+        let cut = timed(&mut quarter, 300);
+        parted.push((
+            condenser(&engine).pressure_pa,
+            condenser(&quarter).pressure_pa,
+            warm,
+            cut,
+        ));
+    }
+    println!(
+        "M89_2b UA one {:.4} zones {:.4} MW/K; at rest {rest_one:.2} / {rest_zones:.2} ms a tick; \
+         water +30 K after 30 s: one {:.0} Pa ({:.2} ms), zones {:.0} Pa ({:.2} ms); \
+         water x0.25: one {:.0} Pa ({:.2} ms), zones {:.0} Pa ({:.2} ms)",
+        ua_one / 1e6,
+        ua_zones / 1e6,
+        parted[0].0,
+        parted[0].2,
+        parted[1].0,
+        parted[1].2,
+        parted[0].1,
+        parted[0].3,
+        parted[1].1,
+        parted[1].3,
+    );
+    assert!(
+        parted[0].0 > SET + 1000.0 && parted[1].0 > SET + 1000.0,
+        "{parted:?}"
+    );
+    assert!((parted[0].0 - parted[1].0).abs() > 100.0, "{parted:?}");
+}
+
+/// **The rating's switch, a ceiling** (DESIGN §86.2, as §86.0's): absent,
+/// `"zones"` where a condenser is on its water; `"zones"` written on a plant
+/// with none is refused, naming the key; an unknown rating is refused;
+/// `"one_temperature"` builds anywhere; a frontend's cap lowers and is never
+/// refused.
+#[test]
+fn the_rating_switch_is_a_ceiling() {
+    let plain = without_loop(&zoned(WATER, "auto")).replace(" water_flow_kg_per_s = 1000,", "");
+    let rated = |src: &str, rating: &str| {
+        src.replacen(
+            "[fidelity]",
+            &format!("[fidelity]\ncondenser_rating = \"{rating}\""),
+            1,
+        )
+    };
+    let e = refused(&rated(&plain, "zones"));
+    assert!(e.contains("water_flow_kg_per_s"), "{e}");
+    let e = refused(&rated(&plain, "fine"));
+    assert!(e.contains("one_temperature, zones"), "{e}");
+    engine_of(&rated(&plain, "one_temperature")).unwrap();
+    let capped = |src: &str, cap: &str| {
+        let mut file = refinery_scenarios::load_str(src).unwrap();
+        file.fidelity.condenser_rating_cap = Some(cap.to_string());
+        refinery_scenarios::build_engine(&file).unwrap()
+    };
+    capped(&plain, "zones");
+    let rating = |engine: &mut Engine| {
+        run(engine, 1);
+        condenser(engine).water.unwrap().rating
+    };
+    use refinery_core::traits::CondenserRating;
+    assert_eq!(
+        rating(&mut engine_of(&zoned(WATER, "auto")).unwrap()),
+        CondenserRating::Zones
+    );
+    assert_eq!(
+        rating(&mut capped(&zoned(WATER, "auto"), "one_temperature")),
+        CondenserRating::OneTemperature
+    );
+}
+
+/// **The condensing curve by hand** (M89.2b, DESIGN §86.2): at each interior
+/// point the share of the heat given up from the dew point is
+/// `(H(T_d) − H(T))/H(T_d)`, `H(T) = c_p·(T − T_b) + β·Σ y_c·Δh_c(T)` per
+/// mole of the condensate — `c_p = Σ x_c·M_c·cp_c`, `β` and `y` an
+/// isothermal flash of `x` at `T`, `Δh_c` the thermo model's latent heat —
+/// written here apart from the engine's; the points at equal steps of
+/// temperature from the dew point to the bubble point.
+#[test]
+fn the_condensing_curve_by_hand() {
+    use refinery_core::traits::{CondensingSide, ThermoModel};
+    use refinery_core::units::Pascal;
+    let mut engine = engine_of(&zoned(WATER, "auto")).unwrap();
+    run(&mut engine, 300);
+    let thermo = refinery_solvers::TroutonThermo::new();
+    let (x, bubble, _) = drum_side_of(&engine);
+    let pressure = Pascal(condenser(&engine).pressure_pa);
+    let side =
+        refinery_solvers::heat_balance::DrumSide::new(&engine.slate, &thermo, &x, pressure, bubble);
+    let curve = side.curve(10).unwrap();
+    let dew = refinery_solvers::dew_temperature(&engine.slate, &thermo, &x, pressure, "x")
+        .unwrap()
+        .value();
+    let slate = &engine.slate;
+    let cp: f64 = (0..slate.len())
+        .map(|c| x.fractions()[c] * slate.get(c).molar_mass.value() * slate.get(c).cp.value())
+        .sum();
+    let latent = |y: &[f64], t: f64| -> f64 {
+        (0..slate.len())
+            .map(|c| y[c] * thermo.dh_vap(slate, c, Kelvin(t)).unwrap().value())
+            .sum()
+    };
+    let b = bubble.value();
+    let at_dew = cp * (dew - b) + latent(x.fractions(), dew);
+    for (j, (share, t)) in curve.iter().enumerate() {
+        let t = t.value();
+        assert!(
+            (t - (dew - (dew - b) * j as f64 / 10.0)).abs() < 1e-9,
+            "point {j}: {t}"
+        );
+        if j == 0 || j == 10 {
+            continue;
+        }
+        let flash =
+            refinery_solvers::flash_isothermal(&x, slate, &thermo, Kelvin(t), pressure).unwrap();
+        let h = cp * (t - b) + flash.vapour_fraction * latent(flash.vapour.fractions(), t);
+        let by_hand = (at_dew - h) / at_dew;
+        assert!(
+            (share - by_hand).abs() < 1e-12,
+            "point {j}: {share} against {by_hand}"
+        );
+    }
+    let middle = curve[5].0;
+    println!(
+        "M89_2b curve: half way down in temperature, {:.1} % of the heat given up",
+        middle * 100.0
+    );
+    assert!(curve.windows(2).all(|p| p[1].0 > p[0].0));
 }

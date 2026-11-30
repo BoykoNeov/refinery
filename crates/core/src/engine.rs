@@ -4431,6 +4431,7 @@ impl Engine {
                                                 duty_w: water.duty.value(),
                                                 outlet_k: water.outlet.value(),
                                                 boiling: water.boiling,
+                                                rating: water.rating,
                                             }
                                         }),
                                     }

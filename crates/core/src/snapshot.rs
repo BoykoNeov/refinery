@@ -970,6 +970,9 @@ pub struct CondenserWaterOperation {
     /// to 100 °C — "cooling water boiling". Absent, not serialized, while off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub boiling: bool,
+    /// How the condenser was rated on its water (M89.2b, docs/DESIGN.md
+    /// §86.2): `"one_temperature"` or `"zones"`.
+    pub rating: crate::traits::CondenserRating,
 }
 
 /// Whether a flag is off — what keeps `HoldupOperation::total_reflux` off

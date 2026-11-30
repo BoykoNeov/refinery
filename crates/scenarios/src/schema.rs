@@ -309,6 +309,19 @@ pub struct Fidelity {
     /// which declare no condenser. Never read from a file.
     #[serde(skip)]
     pub column_pressure_cap: Option<String>,
+    /// How a column's condenser on its cooling water is rated (M89.2,
+    /// docs/DESIGN.md §86.2): `"one_temperature"` (the condensate at its
+    /// bubble point) or `"zones"` (zone analysis on its condensing curve).
+    /// **A ceiling, as `column_pressure` is**: absent, `"zones"` where a
+    /// condenser declares `water_flow_kg_per_s`; written, it may only lower.
+    /// `"zones"` with no condenser on its water is refused (nothing would
+    /// read it); `"one_temperature"`, the lowest, builds anywhere.
+    #[serde(default)]
+    pub condenser_rating: Option<String>,
+    /// A frontend's cap on the same rating (the CLI's `--condenser-rating`):
+    /// never refused for lowering nothing. Never read from a file.
+    #[serde(skip)]
+    pub condenser_rating_cap: Option<String>,
 }
 
 impl Fidelity {

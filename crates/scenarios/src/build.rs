@@ -17,8 +17,8 @@ use refinery_core::graph::{
 };
 use refinery_core::stream::Stream;
 use refinery_core::traits::{
-    BoilOffModel, ColumnPressureLevel, Controller, EnthalpyModel, FlowSolver, LineFlashModel,
-    ReactionModel, SeparationModel, ThermoModel,
+    BoilOffModel, ColumnPressureLevel, CondenserRating, Controller, EnthalpyModel, FlowSolver,
+    LineFlashModel, ReactionModel, SeparationModel, ThermoModel,
 };
 use refinery_core::units::{
     CubicMeter, JPerK, JPerKg, JPerKgK, JPerMol, Kelvin, Kg, KgPerM3, KgPerMol, KgPerSec, Meter,
@@ -336,6 +336,7 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // the separation; only the heat-balance cascade holds liquid, so only it
     // carries the model (M89.0, docs/DESIGN.md §86).
     let column_pressure = column_pressure_model(column_level);
+    let condenser_rating = condenser_rating_model(condenser_rating(scenario)?);
     let separation: Box<dyn SeparationModel> = match scenario.fidelity.separation.as_str() {
         // M3.2's boiling-range splitter, and the default (see `Fidelity`).
         "cut_point" => Box::new(refinery_solvers::CutPointSplitter),
@@ -345,9 +346,10 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
         // The M60 heat-balance cascade: the same stages, each stage's vapour from
         // its own energy balance, so a feed hot from its furnace is admitted
         // (docs/DESIGN.md §65). Validated exactly as `"cascade"` is.
-        "heat_balance" => Box::new(refinery_solvers::HeatBalanceCascade::with_column_pressure(
-            column_pressure,
-        )),
+        "heat_balance" => Box::new(
+            refinery_solvers::HeatBalanceCascade::with_column_pressure(column_pressure)
+                .rated_by(condenser_rating),
+        ),
         other => {
             return Err(SimError::Scenario(format!(
                 "unknown separation model '{other}' (valid: cut_point, cascade, heat_balance)"
@@ -497,6 +499,62 @@ fn column_pressure_level(scenario: &ScenarioFile) -> Result<ColumnPressureLevel,
         level = level.min(parse("column pressure cap", name)?);
     }
     Ok(level)
+}
+
+/// The rating `[fidelity] condenser_rating` and a frontend's cap select
+/// for a condenser on its cooling water (M89.2, docs/DESIGN.md §86.2): the
+/// lowest of the two and the highest the plant supports — `"zones"` where a
+/// column's condenser declares `water_flow_kg_per_s`, else
+/// `"one_temperature"`, which nothing then reads. `"zones"` written on a
+/// plant with no condenser on its water is refused, naming the key; a cap is
+/// never refused. An unknown rating is refused either way.
+fn condenser_rating(scenario: &ScenarioFile) -> Result<CondenserRating, SimError> {
+    let parse = |key: &str, name: &str| {
+        CondenserRating::parse(name).ok_or_else(|| {
+            let valid: Vec<&str> = CondenserRating::ALL.iter().map(|r| r.name()).collect();
+            SimError::Scenario(format!(
+                "unknown {key} '{name}' (valid: {})",
+                valid.join(", ")
+            ))
+        })
+    };
+    let watered = scenario.nodes.values().any(|node| {
+        matches!(
+            node,
+            NodeDef::Column { cascade: Some(def), .. }
+                if def.condenser_limit.as_ref().is_some_and(|c| c.water_flow_kg_per_s.is_some())
+        )
+    });
+    let mut rating = if watered {
+        CondenserRating::Zones
+    } else {
+        CondenserRating::OneTemperature
+    };
+    if let Some(name) = &scenario.fidelity.condenser_rating {
+        let written = parse("condenser_rating", name)?;
+        if written > rating {
+            return Err(SimError::Scenario(format!(
+                "[fidelity] condenser_rating = \"{name}\", but no column on this plant declares \
+                 condenser_limit.water_flow_kg_per_s: nothing would read the rating \
+                 (docs/DESIGN.md §86.2) — declare its condenser's water, or drop the key"
+            )));
+        }
+        rating = written;
+    }
+    if let Some(name) = &scenario.fidelity.condenser_rating_cap {
+        rating = rating.min(parse("condenser rating cap", name)?);
+    }
+    Ok(rating)
+}
+
+/// The model of a condenser rating (M89.2, docs/DESIGN.md §86.2).
+fn condenser_rating_model(
+    rating: CondenserRating,
+) -> Box<dyn refinery_core::traits::CondenserRatingModel> {
+    match rating {
+        CondenserRating::OneTemperature => Box::new(refinery_solvers::OneTemperatureRating),
+        CondenserRating::Zones => Box::new(refinery_solvers::ZonesRating::default()),
+    }
 }
 
 /// The model of a column-pressure level (M89.0, docs/DESIGN.md §86).
