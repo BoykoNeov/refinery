@@ -652,3 +652,78 @@ fn the_condensing_curve_by_hand() {
     );
     assert!(curve.windows(2).all(|p| p[1].0 > p[0].0));
 }
+
+/// **The stories on the default rating, the zones** (M89.2b, DESIGN §86.2):
+/// the water lost for 60 s — the pressure to its relief, every trial still
+/// reading the condensing curve — then restored and the pressure coming back
+/// down; a twentieth of the water, capped at boiling, the outlet never past
+/// 100 °C; and winter water at 1 °C under the loop, the pressure dipping
+/// below its set and the loop flooding tubes. The books close every tick.
+#[test]
+fn slow_the_stories_run_on_the_zones() {
+    use refinery_core::traits::CondenserRating;
+    // Lost, then restored: no loop, M75's limit.
+    let mut engine = engine_of(&without_loop(&zoned(WATER, "auto"))).unwrap();
+    run(&mut engine, 50);
+    let books = Books::of(&engine);
+    let node = engine.graph.find_node("column").unwrap();
+    engine
+        .apply(Command::SetCondenserCooling { node, on: false })
+        .unwrap();
+    let mut worst = (0.0_f64, 0.0_f64);
+    let mut close = |engine: &mut Engine| {
+        let before = state(engine);
+        run(engine, 1);
+        let (mass, heat) = books.close(engine, &before);
+        worst = (worst.0.max(mass.abs()), worst.1.max(heat.abs()));
+    };
+    for _ in 0..600 {
+        close(&mut engine);
+    }
+    let lost = condenser(&engine).pressure_pa;
+    engine
+        .apply(Command::SetCondenserCooling { node, on: true })
+        .unwrap();
+    for _ in 0..1200 {
+        close(&mut engine);
+    }
+    let back = condenser(&engine).pressure_pa;
+    assert_eq!(
+        condenser(&engine).water.unwrap().rating,
+        CondenserRating::Zones
+    );
+    println!(
+        "M89_2b zones: water lost 60 s {lost:.0} Pa, restored 120 s {back:.0} Pa, books {:.2e} kg/s {:.2} W",
+        worst.0, worst.1
+    );
+    assert!(lost > SET + 1.0e5, "{lost}");
+    assert!(back < lost - 5.0e4, "{back} against {lost}");
+    assert!(worst.0 < 1e-8 && worst.1 < 20.0, "{worst:?}");
+
+    // A twentieth of the water: capped at boiling.
+    let mut cut = engine_of(&without_loop(&zoned(WATER, "auto"))).unwrap();
+    run(&mut cut, 50);
+    set_flow(&mut cut, "column", 0.05 * WATER).unwrap();
+    for tick in 1..=300 {
+        run(&mut cut, 1);
+        let water = condenser(&cut).water.unwrap();
+        assert!(water.boiling, "tick {tick}");
+        assert!(water.outlet_k <= 373.15 + 1e-9, "tick {tick}");
+    }
+    assert!(condenser(&cut).pressure_pa > SET + 1000.0);
+
+    // Winter water under the loop.
+    let mut winter = engine_of(&zoned(WATER, "auto")).unwrap();
+    run(&mut winter, 100);
+    let rest = winter.snapshot().controls[0].output;
+    set_inlet(&mut winter, "column", 274.15).unwrap();
+    let mut lowest = SET;
+    for _ in 1..=600 {
+        run(&mut winter, 1);
+        lowest = lowest.min(condenser(&winter).pressure_pa);
+    }
+    let u = winter.snapshot().controls[0].output;
+    println!("M89_2b zones winter: lowest {lowest:.0} Pa, output {rest:.4} -> {u:.4}");
+    assert!(lowest < SET - 100.0, "{lowest}");
+    assert!(u < rest, "{u} against {rest}");
+}

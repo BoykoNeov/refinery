@@ -33356,3 +33356,13 @@ three survived at first (the water run co-current, a pinching zone skipped,
 the zones' sizing refusal removed), each caught by those two. One survives as
 equivalent: the search's upper bound loosened past the pinch, where every
 duty needs infinite area and the search bisects back.
+
+*The stories on the zones* (the default, so M89.3's plant runs them there):
+the water lost 60 s, 3.58 bar at the relief, every trial still reading the
+curve without a refusal; restored, back at the set in 120 s; a twentieth of
+the water capped at boiling every tick; winter water at 1 °C under the loop,
+the pressure to 1.781 bar and the loop flooding tubes (0.80 → 0.60 free). The
+books close every tick (≤ 2.3e-10 kg/s, ≤ 4 W). **What a player sees**: under
+the zones a water fault moves the pressure less than under the one-line law
+(a quarter of the water holds the set), so M89.3 picks its rating and its
+margin together.

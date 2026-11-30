@@ -12028,8 +12028,13 @@ controller that can run out of reach either way.
   the CLI. The two agree at rest by construction and part off it (water 30 K
   warmer: 1.930 bar one-line, 1.875 zones). The zones cost 0.02–0.17 ms a
   tick more at rest and less off the set. 76 of 76 plants byte-identical,
-  with and without the cap. **For M89.3: choose the new plant's rating on
-  purpose** (the user, 2026-11-30, after the timings).
+  with and without the cap; the stories (water lost to the relief and
+  restored, capped at boiling, winter water under the loop) run on the zones
+  too. **Open for the user at M89.3: the new plant's rating.** Not for speed
+  (the zones are the cheaper off the set) but for what a player sees: under
+  the zones water faults move the pressure less (a quarter of the water held
+  the set), so pick the rating and the margin together so that a water fault
+  still visibly moves the pressure.
 - [ ] **M89.3** — the plant (plan 1b.3): a NEW `scenarios/crude_unit_pressure.toml`
   copied from `crude_unit_overfill.toml` with the controller and the cooling
   water declared; stories on both solvers (water lost and restored, winter
@@ -12037,9 +12042,13 @@ controller that can run out of reach either way.
   screen and its measured table; close-out. **Choose its condenser's
   `margin` on purpose** (DESIGN §86.1): the copied file's 0.05 leaves the
   loop almost no reach (warmer water by 15 K cuts ~18 % of capacity), and the
-  margin decides whether the loop is seen holding or giving up.
+  margin decides whether the loop is seen holding or giving up. The 18 % is
+  the one-line law's; under the zones (the default with the water declared,
+  M89.2b) the condenser is less sensitive to its water, so the same margin
+  reaches further — choose it with the plant's rating.
   **Test the cold end of the water** (M89.2's winter story): `"controlled"`
   reads the floor every tick, so a coolant where the vapour-pressure
   correlation refuses would refuse every tick; if it does, read the floor
-  only when the search heads down. *(Checked in M89.2a: water at 1 °C
-  under the loop runs, the floor read every tick without a refusal.)*
+  only when the search heads down. *(Checked in M89.2: water at 1 °C
+  under the loop runs on both ratings, the floor read every tick without a
+  refusal.)*
