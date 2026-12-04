@@ -1388,7 +1388,8 @@ impl Screen {
 /// tray flooding and, settled, none weeping; the full feed and reboiler at
 /// 16 800; the furnace's loop to MANUAL at 21 000 with the feed and reboiler
 /// turned down again, its outlet climbing past 410 °C, the column's pressure
-/// still held.
+/// still held and its trays, on a feed 60 K hotter, neither flooding nor
+/// weeping.
 #[test]
 fn slow_the_pressure_plant_timeline() {
     let mut screen = Screen::pressure();
@@ -1508,7 +1509,16 @@ fn slow_the_pressure_plant_timeline() {
     screen.send(&format!(
         r#"{{"cmd":"set_reboiler_duty","duty":72500000.0,"node":{column}}}"#
     ));
-    screen.run_to(27000);
+    let mut troubled = Vec::new();
+    for tick in (21300..=27000).step_by(300) {
+        screen.run_to(tick);
+        let (flooding, weeping) = screen.trays_named();
+        troubled.extend(flooding.into_iter().chain(weeping));
+    }
+    assert!(
+        troubled.is_empty(),
+        "the hotter feed still inside the trays' window"
+    );
     println!(
         "PRESSURE firing held: outlet {} K, {} Pa",
         screen.outlet(),

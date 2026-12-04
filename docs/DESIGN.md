@@ -33504,7 +33504,9 @@ A window of about 70–75 MW, so a crude unit's turndown is bounded by its
 trays as a real one is. The timeline turns the reboiler to 72.5 MW (on the
 reboiler key's 2.5 MW grid) with each halving and back to 86.7 MW with the
 full feed; the test pins no tray flooding through the half feed and none
-weeping once settled.
+weeping once settled. The second halving, the furnace's loop in MANUAL, puts
+a feed up to 60 K hotter (flashing 79 % against 66 %) on the same 72.5 MW:
+the trays read 46–76 % of jet flood, none flooding or weeping, pinned too.
 
 **The key range, measured** (probes, not tests:
 `tools/steptime/prototypes/m89_3/m89_3_probes.rs`).
@@ -33546,9 +33548,9 @@ weeping once settled.
   inlet and flow, the feed, both loops' modes). All 48 ran. The pressure
   0.365–4.046 bar (the low with the pressure loop MANUAL on 5 °C water,
   restored without a refusal); four walks at the ceiling for 100–2 030
-  ticks, each the cooling lost (the cut, or the water stopped) on top of a
-  heavy overhead (reflux 11.5, total reflux, hotter loops) — the relief at
-  full lift, the §80.5 alarm, as designed. The coil at most 412 °C.
+  ticks, each with the cooling lost (the cut, or the water stopped) — the
+  relief at full lift, the §80.5 alarm, as designed. The coil at most
+  412 °C.
 
 The screen marks the untested corner where it happens: the M key says MANUAL
 is untested on cold water, and the top line reads `VACUUM: UNTESTED` below
