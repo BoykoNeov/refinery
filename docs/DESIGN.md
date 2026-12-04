@@ -33376,15 +33376,43 @@ its `[fidelity]` naming the levels it runs at (`column_pressure =
 them changes nothing but what a reader sees). The loop's tuning is §86.1's,
 8 per bar and 30 s. The water is 1 000 kg/s from 35 °C, about a 10 K rise on
 the condenser's ~45 MW. The loop starts at its rest, `initial_output =
-0.8695652173913044`, 1/1.15 in full: the file is the tests' fixture at this
-margin to the bit (pinned, 30 ticks node for node).
+0.8695652173913044`, 1/1.15 in full.
+
+**Its feed and its furnace on loops** (the user, 2026-12-04, on the feed
+story below: "yes, we want more options, if it is more realistic"). As a real
+crude unit runs, the charge is held by a flow loop on a feed valve and the
+firing by a loop on the furnace's outlet temperature. The overfill plant's
+narrow crude line sets its feed alone, 103.5692 kg/s with the furnace at
+11.2 bar, so the new plant keeps those lines and puts a valve ahead of them:
+the supply at 40 bar, a 0.3 m `charge_line` (metered, upstream of the valve as
+a real meter sits) into `feed_valve` (Kv 250, linear), which takes the extra
+10 bar at an opening of 0.5132 — written as the opening the loop settles at,
+`0.51323298998629485`, so tick 1 runs where the loop rests (M19's rule).
+*Its tuning.* The hydraulics settle within the tick, so the flow follows the
+valve at once: the loop's gain a tick is its gain times the valve's
+installed gain, which runs from ~53 kg/s per unit of opening at rest (the
+lines take most of the drop) to ~400 near shut. 0.01 per kg/s flapped the
+valve shut and open tick by tick on the setpoint halved; 0.002 keeps the
+product under 1 everywhere, and 3 s brings the loop to its set at rest in
+about half a minute. *The furnace's loop* holds 355 °C (the crude unit's
+outlet, §65) from the overfill plant's 20 MW (`initial_output` 0.5 of
+`max_duty_mw` 40), settling at 20.8 MW. Tuned on the feed halved, from
+0.004 per K and 60 s (the outlet to 371 °C, then 4 K below its set, a
+20-minute swing) up to 0.064 and 400 s: 0.032 per K and 200 s takes the
+outlet 5.3 K over at most and back to its set in ~15 minutes, no swing
+below. *Where it rests* against the fixture without the loops (the plant
+the trial below ran on), ten minutes from load: the crude within 5e-5 kg/s,
+the column's pressure within 5 Pa, the pressure loop's share within 0.005;
+the furnace's outlet within 0.51 K for the first minute, then parting as
+the fixture's drifts down to 351.5 °C while the loop holds 355.0.
 
 **The margin, chosen from a trial (the user, 2026-12-04: "15 %", the
 recommendation).** Only the faults that raise the pressure part the margins:
 the loop always has room to flood tubes, and water lost altogether beats
 every margin. So the trial ran water warmer by 5–30 K and the flow cut to
 ¾…1/20, each from rest for five minutes under the loop, margins 0.05–0.25,
-the zone rating. *Held*: the loop short of fully free and the pressure within
+the zone rating — on the plant before its feed loops (above); the stories
+below confirm the 15 % boundary on the final plant. *Held*: the loop short of fully free and the pressure within
 100 Pa of the set at five minutes; otherwise the pressure it settled at [bar]:
 
 | margin | +5 K | +10 K | +15 K | +20 K | +30 K | ¾ | ½ | ¼ | 1/10 | 1/20 |
@@ -33405,31 +33433,45 @@ Both solvers read every cell alike (0.15 and 0.20 run on both): the column's
 pressure solve does not see the network's solver.
 
 **The stories** (`column_pressure_plant.rs`, each one test per solver, the
-books closed every tick, ≤ 2.5e-10 kg/s and ≤ 5.3 W; both solvers alike to
+books closed every tick, ≤ 2.6e-10 kg/s and ≤ 6 W; both solvers alike to
 the printed digit):
 
-- *Its spare*: 10 K warmer held (peak 1.808 bar, the loop 0.870 → 0.961
-  free), 15 K beaten (1.837 bar, every tube free); half the water held (peak
-  1.804, 0.914 free), a quarter beaten (1.829).
+- *Its spare*, on the final plant: 10 K warmer held (peak 1.808 bar, the
+  loop 0.870 → 0.964 free), 15 K beaten (1.842 bar, every tube free); half
+  the water held (peak 1.804, 0.917 free), a quarter beaten (1.834). The
+  trial's boundary, a few thousandths of a bar higher with the furnace held
+  at 355 °C.
 - *The water lost and restored*: the cooling cut 60 s, every tube freed at
-  once, the pressure 3.578 bar with the relief venting up to 17.6 kg/s to the
-  flare; restored, back at 1.8000 bar within five minutes, the relief shut,
-  the loop back short of fully free (0.886) — no undershoot below the set.
+  once, the pressure 3.584 bar with the relief venting up to 20.9 kg/s to the
+  flare; restored, back at 1.8001 bar within five minutes, the relief shut,
+  the loop back short of fully free (0.890), no undershoot below the set.
 - *Winter water* (1 °C): the pressure dips to 1.779 bar, the loop floods
-  tubes (0.870 → 0.651 free) and holds the set within five minutes.
-- *The feed cut by 40 %, the firing with it.* The plan said "by half", but
-  the crude's supply cannot be lowered that far: its 270 °C crude boils below
-  11.9 bar, and the supply refuses a pressure where it would boil (B46). At
-  12 bar the crude falls from 103.6 to 62.3 kg/s. The furnace comes down from
-  20 to 12 MW with it, so its outlet holds near its 355 °C (the coil at most
-  359.3 °C) and the story stays the column's; at 20 MW on the cut crude the
-  coil climbs past 394 °C in ten minutes, a furnace story. The pressure dips
-  to 1.779 bar and the loop floods tubes (0.870 → 0.624) and holds the set.
-- *The loop in manual*: its output held at rest, 10 K warmer water — which
-  AUTO holds — takes the pressure to 2.028 bar in five minutes; back to AUTO
-  the output carries on from the held value without a bump and the column
-  returns to its set (1.7999 bar) in five minutes.
+  tubes (0.870 → 0.653 free) and holds the set within five minutes.
+- *The feed halved, the firing following*: the charge loop's setpoint to
+  51.78 kg/s, reached within a minute (the valve 0.513 → 0.145, trimming by
+  at most 2e-8 a tick after two minutes). Less vapour, the pressure dips to
+  1.781 bar and the loop floods tubes (0.870 → 0.524 free) and holds the
+  set; the furnace's loop brings the firing from 0.504 to 0.258 of 40 MW,
+  its outlet at most 360.3 °C and back at 355.0 °C in 20 minutes.
+- *The feed halved, the firing held* — a fault spreading from the feed into
+  the furnace and on into the column: the furnace's loop in MANUAL, the
+  outlet climbs to 423.2 °C in 20 minutes, still rising slowly; the coil at
+  423.7 °C, far below its 550 °C limit, so the tubes are not the story. The
+  column takes a feed 68 K hotter; its pressure loop still holds the set,
+  flooding fewer tubes than with the firing following (0.559 free against
+  0.524). *Not by half at first*: the plan's feed cut was first made by the
+  crude's supply pressure, which can go no lower than 11.9 bar (its 270 °C
+  crude boils below it, refused, B46) — 40 % — and the firing cut by hand
+  with it; the user asked for the loops instead.
+- *The pressure loop in manual*: its output held at rest, 10 K warmer water
+  — which AUTO holds — takes the pressure to 2.037 bar in five minutes; back
+  to AUTO the output carries on from the held value without a bump and the
+  column returns to its set (1.7999 bar) in five minutes.
 
 *Checked.* 76 of 76 older plants byte-identical on both solvers; the new
-plant reads `new` (77 plants). Fourteen tests; five mutations of the file
-(the margin either way, the loop's start, the water, the gain), all caught.
+plant reads `new` (77 plants). Sixteen tests. Eleven mutations of the file,
+all caught: the margin either way, the pressure loop's start, the water,
+its gain (the first commit's five); the charge loop's gain (0.01) and its
+action, the valve's start, the supply's pressure, the furnace loop's
+tuning (back to 0.004 and 60 s) and its setpoint (352 °C, caught once the
+followed story read the outlet's end).

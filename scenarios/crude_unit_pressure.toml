@@ -32,10 +32,27 @@
 # Its loop's tuning is M89.1's (§86.1), measured on this plant's answers:
 # 8 per bar and 30 s bring 15 K of water back within 5 Pa in two minutes
 # without ringing.
+#
+# - ITS FEED ON A FLOW LOOP, ITS FURNACE ON AN OUTLET TEMPERATURE LOOP, as a
+#   real crude unit runs (the user's wish, 2026-12-04: the feed cut by half,
+#   and the firing following it or not). The supply stands at 40 bar and a
+#   feed valve (Kv 250) takes the 10 bar above what the overfill plant's
+#   lines drop, so the crude line, the furnace and the column see the flow
+#   and pressures they did: 103.5692 kg/s, the furnace at 11.2 bar. The
+#   charge loop meters `charge_line`, upstream of its valve as a real meter
+#   sits; its valve starts at the opening it settles at. Gain 0.002 per kg/s:
+#   the hydraulics settle within the tick, so the flow follows the valve at
+#   once, and near shut the valve passes ~400 kg/s per unit of opening — the
+#   loop's gain a tick stays under 1 there (0.01 rang shut-open tick by
+#   tick); 3 s brings it to its set at rest in about half a minute. The
+#   furnace loop holds its outlet at 355 °C from the overfill plant's 20 MW
+#   (`initial_output` 0.5 of 40 MW), settling at 20.8 MW; 0.032 per K and
+#   200 s, chosen from a sweep on the feed halved: the outlet 5.5 K over at
+#   most, back at its set in ~15 minutes, no swing below it (§86.3).
 
 [meta]
 name = "crude_unit_pressure"
-description = "The overfilling tray plant with its pressure from physics: a loop on the column's top pressure floods or frees its condenser's tubes, the condenser on its cooling water. Warmer or less water and the loop frees tubes until it runs out; then the pressure rises, to relief if the water is lost."
+description = "The overfilling tray plant with its pressure from physics: a loop on the column's top pressure floods or frees its condenser's tubes, the condenser on its cooling water, the feed and the furnace on their own loops. Warmer or less water and the loop frees tubes until it runs out; then the pressure rises, to relief if the water is lost."
 
 [simulation]
 dt = 0.1
@@ -93,9 +110,14 @@ condenser_rating = "zones"
 
 [nodes.crude_source]
 type = "source"
-pressure_bar = 30.0
+pressure_bar = 40.0
 temperature_c = 270.0
 composition = { light_naphtha = 0.08, heavy_naphtha = 0.14, kerosene = 0.16, diesel = 0.20, gas_oil = 0.14, residue = 0.28 }
+
+[nodes.feed_valve]
+type = "valve"
+kv = 250.0
+opening = 0.51323298998629485
 
 [nodes.furnace]
 type = "furnace"
@@ -226,8 +248,15 @@ pressure_bar = 1.01325
 composition = { light_naphtha = 1.0 }
 
 [[pipes]]
-name = "crude_line"
+name = "charge_line"
 from = "crude_source"
+to = "feed_valve"
+length_m = 10.0
+diameter_m = 0.3
+
+[[pipes]]
+name = "crude_line"
+from = "feed_valve"
 to = "furnace"
 length_m = 30.0
 diameter_m = 0.08
@@ -370,3 +399,32 @@ setpoint_bar = 1.8
 gain_per_bar = 8.0
 integral_time_s = 30.0
 initial_output = 0.8695652173913044
+
+# The charge loop: a reverse-acting PI loop metering `charge_line`, upstream
+# of its valve as a real meter sits, the valve's opening its output.
+[[controls]]
+name = "charge_flow"
+measurement = { pipe = "charge_line", variable = "flow" }
+actuator = "feed_valve"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_kg_per_s = 103.5692
+gain_per_kg_per_s = 0.002
+integral_time_s = 3.0
+initial_output = 0.51323298998629485
+
+# The furnace's outlet temperature loop: reverse acting, its output the share
+# of `max_duty_mw` the burners fire.
+[[controls]]
+name = "outlet_temperature"
+measurement = { node = "furnace", variable = "temperature" }
+actuator = "furnace"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_c = 355.0
+gain_per_k = 0.032
+integral_time_s = 200.0
+initial_output = 0.5
+max_duty_mw = 40.0

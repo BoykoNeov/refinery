@@ -7,14 +7,15 @@
 //!
 //! Its stories, each on both solvers (one test per solver, so the halves run
 //! in parallel): what its spare holds and what beats it; the water lost and
-//! restored; winter water; the feed cut; the loop in manual. The books close
-//! every tick of each.
+//! restored; winter water; the feed halved, the furnace's firing following
+//! it or held; the pressure loop in manual. The books close every tick of
+//! each.
 
 use refinery_core::engine::Engine;
-use refinery_core::graph::{ControlMode, LoopId, NodeKind};
+use refinery_core::graph::{ControlMode, ControlledValue, LoopId, NodeKind};
 use refinery_core::snapshot::{Command, Snapshot};
 use refinery_core::traits::{ColumnPressureLevel, CondenserRating};
-use refinery_core::units::{Kelvin, KgPerSec, Pascal, Watt};
+use refinery_core::units::{Kelvin, KgPerSec};
 
 use crate::column_cooling_water::zoned;
 use crate::column_empty::{engine_of, holdup, reading, run, state, Books};
@@ -121,14 +122,18 @@ fn water(engine: &mut Engine, fault: Water) {
     engine.apply(command).unwrap();
 }
 
-/// **The shipped plant is the tests' plant at 15 %** (M89.1's and M89.2's
-/// fixture, the overfill plant with the loop and the water, its margin 0.15):
-/// 30 ticks node for node, edge for edge, loop for loop, to the bit — the
-/// file's `initial_output` is `1/1.15` written in full, and nothing else in
-/// it moved. It runs at the levels it declares, `"controlled"` and the zones,
-/// the condenser's share free at load the loop's rest.
+/// **The plant rests where the plant without its feed loops rests** (the
+/// tests' fixture at 15 %, M89.1's and M89.2's: the overfill plant with the
+/// pressure loop and the water, its feed set by its lines alone — the plant
+/// the margin's trial ran on, §86.3). The feed valve and its loop pass the
+/// same crude, and the furnace's loop starts from the same 20 MW, so for ten
+/// minutes from load the crude, the column's pressure and its loop's share
+/// stay with the fixture's; the furnace's outlet parts only as the fixture's
+/// drifts down off 355 °C while the loop holds it there. It runs at the levels
+/// it declares, `"controlled"` and the zones, the condenser's share free at
+/// load the loop's rest, `1/1.15` written in full.
 #[test]
-fn the_shipped_plant_is_the_tests_plant_at_fifteen_percent() {
+fn slow_the_plant_rests_where_the_plant_without_feed_loops_rests() {
     let mut shipped = engine("newton");
     let fixture_src = zoned(WATER, "auto").replace(
         "condenser_limit = { margin = 0.25,",
@@ -144,13 +149,43 @@ fn the_shipped_plant_is_the_tests_plant_at_fifteen_percent() {
     assert_eq!(declared.declared, ColumnPressureLevel::Controlled);
     assert_eq!(declared.free_share, 1.0 / (1.0 + MARGIN));
     assert_eq!(declared.water_flow, Some(KgPerSec(WATER)));
-    for tick in 1..=30 {
+    let outlet = |s: &Snapshot| {
+        s.nodes
+            .iter()
+            .find(|n| n.name == "furnace")
+            .unwrap()
+            .temperature_k
+    };
+    let mut worst = [0.0_f64; 4];
+    for tick in 1..=6000 {
         let a = run(&mut shipped, 1);
         let b = run(&mut fixture, 1);
-        let json =
-            |s: &Snapshot| serde_json::to_string(&(&s.nodes, &s.edges, &s.controls)).unwrap();
-        assert_eq!(json(&a), json(&b), "tick {tick}");
+        let gaps = [
+            (flow(&a, "charge_line") - flow(&b, "crude_line")).abs(),
+            (pressure(&shipped) - pressure(&fixture)).abs(),
+            (a.controls[0].output - b.controls[0].output).abs(),
+            (outlet(&a) - outlet(&b)).abs(),
+        ];
+        for (w, g) in worst.iter_mut().zip(gaps) {
+            *w = w.max(g);
+        }
+        if tick == 600 {
+            println!("M89_3 rest, the first minute: crude {:.2e} kg/s, pressure {:.2} Pa, share {:.2e}, outlet {:.3} K", worst[0], worst[1], worst[2], worst[3]);
+            assert!(worst[3] < 0.6, "outlet {}", worst[3]);
+        }
     }
+    println!(
+        "M89_3 rest, ten minutes: crude {:.2e} kg/s, pressure {:.2} Pa, share {:.2e}, outlet {:.3} K (ours {:.2} °C, the fixture's {:.2} °C)",
+        worst[0],
+        worst[1],
+        worst[2],
+        worst[3],
+        outlet(&shipped.snapshot()) - 273.15,
+        outlet(&fixture.snapshot()) - 273.15
+    );
+    assert!(worst[0] < 0.01, "crude {}", worst[0]);
+    assert!(worst[1] < 10.0, "pressure {}", worst[1]);
+    assert!(worst[2] < 0.01, "share {}", worst[2]);
     let c = reading(&shipped.snapshot()).condenser.unwrap();
     assert_eq!(c.level, None, "runs at the level it declares");
     assert_eq!(c.water.unwrap().rating, CondenserRating::Zones);
@@ -347,63 +382,185 @@ fn slow_winter_water_simple() {
     winter("simple");
 }
 
-/// **The feed cut by 40 %, the firing with it**: the crude's supply down to
-/// 12 bar — the lowest it takes, its 270 °C crude boiling below 11.9 bar — and
-/// the furnace from 20 to 12 MW, so its outlet holds near its 355 °C and the
-/// story stays the column's. Less vapour reaches the condenser, the pressure
-/// dips below its set and the loop floods tubes to bring it back.
-fn feed_cut(solver: &str) {
+/// The plant's loops, as the file declares them.
+const PRESSURE_LOOP: LoopId = LoopId(0);
+const CHARGE_LOOP: LoopId = LoopId(1);
+const OUTLET_LOOP: LoopId = LoopId(2);
+/// The crude the charge loop holds at rest [kg/s].
+const CHARGE: f64 = 103.5692;
+/// The furnace loop's outlet [K]: 355 °C.
+const OUTLET: f64 = 628.15;
+
+fn loop_output(engine: &Engine, id: LoopId) -> f64 {
+    engine.snapshot().controls[id.0 as usize].output
+}
+
+fn furnace_outlet(engine: &Engine) -> f64 {
+    let s = engine.snapshot();
+    s.nodes
+        .iter()
+        .find(|n| n.name == "furnace")
+        .unwrap()
+        .temperature_k
+}
+
+/// What a feed-halved run read: the pressure's lowest [Pa], the furnace's
+/// outlet at its hottest [K], the coil at its hottest [K], the pressure
+/// loop's share at rest and at the end, the furnace loop's output at the end.
+struct Halved {
+    lowest: f64,
+    hottest_outlet: f64,
+    hottest_coil: f64,
+    rest_share: f64,
+    end_share: f64,
+    end_firing: f64,
+    end_outlet: f64,
+}
+
+/// The feed halved from rest (100 ticks) by the charge loop's setpoint, the
+/// furnace loop in AUTO (`follows`) or put in MANUAL first, its output held;
+/// 20 minutes. Every tick: the books close; past two minutes the charge
+/// holds its half within 0.01 kg/s, its valve trimming by less than 1e-5 a
+/// tick.
+fn feed_halved(solver: &str, follows: bool) -> Halved {
     let mut engine = engine(solver);
-    let rest_flow = flow(&run(&mut engine, 100), "crude_line");
-    let rest = output(&engine);
+    run(&mut engine, 100);
+    let rest_share = output(&engine);
     let mut closed = Closed::of(&engine);
-    let source = engine.graph.find_node("crude_source").unwrap();
-    let furnace = engine.graph.find_node("furnace").unwrap();
+    if !follows {
+        engine
+            .apply(Command::SetControllerMode {
+                loop_id: OUTLET_LOOP,
+                mode: ControlMode::Manual,
+            })
+            .unwrap();
+    }
+    let firing = loop_output(&engine, OUTLET_LOOP);
     engine
-        .apply(Command::SetReservoirPressure {
-            node: source,
-            pressure: Pascal(12.0e5),
+        .apply(Command::SetSetpoint {
+            loop_id: CHARGE_LOOP,
+            value: ControlledValue::Flow {
+                kg_per_s: KgPerSec(CHARGE / 2.0),
+            },
         })
         .unwrap();
-    engine
-        .apply(Command::SetFurnaceDuty {
-            node: furnace,
-            duty: Watt(12.0e6),
-        })
-        .unwrap();
-    let (mut lowest, mut hottest) = (SET, 0.0_f64);
-    for _ in 1..=6000 {
+    let (mut lowest, mut hottest_outlet, mut hottest_coil) = (SET, 0.0_f64, 0.0_f64);
+    let mut valve = loop_output(&engine, CHARGE_LOOP);
+    // The valve's largest step a tick past two minutes: a trim as the line
+    // downstream warms or cools, never the shut-open flapping of a loop
+    // tuned past its tick (0.01 per kg/s did, §86.3).
+    let mut trim = 0.0_f64;
+    for tick in 1..=12000 {
         closed.tick(&mut engine);
         lowest = lowest.min(pressure(&engine));
-        hottest = hottest.max(coil(&engine));
+        hottest_outlet = hottest_outlet.max(furnace_outlet(&engine));
+        hottest_coil = hottest_coil.max(coil(&engine));
+        let opening = loop_output(&engine, CHARGE_LOOP);
+        if tick > 1200 {
+            let charge = flow(&engine.snapshot(), "charge_line");
+            assert!(
+                (charge - CHARGE / 2.0).abs() < 0.01,
+                "tick {tick}: {charge}"
+            );
+            trim = trim.max((opening - valve).abs());
+        }
+        valve = opening;
+        if !follows {
+            assert_eq!(loop_output(&engine, OUTLET_LOOP), firing, "tick {tick}");
+        }
     }
-    closed.check("feed cut");
-    let cut_flow = flow(&engine.snapshot(), "crude_line");
-    let (p, u) = (pressure(&engine), output(&engine));
+    closed.check("feed halved");
+    assert!(trim < 1e-5, "the valve trims {trim} a tick");
+    let read = Halved {
+        lowest,
+        hottest_outlet,
+        hottest_coil,
+        rest_share,
+        end_share: output(&engine),
+        end_firing: loop_output(&engine, OUTLET_LOOP),
+        end_outlet: furnace_outlet(&engine),
+    };
+    let p = pressure(&engine);
     println!(
-        "M89_3 {solver} feed cut: crude {rest_flow:.2} -> {cut_flow:.2} kg/s, lowest {:.4} bar, 10 min {:.4} bar, output {rest:.4} -> {u:.4}, coil at most {:.1} °C, books {:.2e} kg/s {:.2} W",
+        "M89_3 {solver} feed halved, firing {}: valve {valve:.4} (trim at most {trim:.1e} a tick), lowest {:.4} bar, 20 min {:.4} bar, share {rest_share:.4} -> {:.4}, outlet at most {:.2} °C, at 20 min {:.2} °C, coil at most {:.1} °C, firing {firing:.4} -> {:.4} of 40 MW, books {:.2e} kg/s {:.2} W",
+        if follows { "following" } else { "held" },
         lowest / 1e5,
         p / 1e5,
-        hottest - 273.15,
+        read.end_share,
+        hottest_outlet - 273.15,
+        furnace_outlet(&engine) - 273.15,
+        hottest_coil - 273.15,
+        read.end_firing,
         closed.worst.0,
         closed.worst.1
     );
-    let share = cut_flow / rest_flow;
-    assert!((0.55..0.65).contains(&share), "{share}");
-    assert!(lowest < SET - 1000.0, "{lowest}");
     assert!((p - SET).abs() < HELD_PA, "{p}");
-    assert!(u < rest - 0.15, "{u} against {rest}");
-    assert!(hottest < 273.15 + 400.0, "{hottest}");
+    read
+}
+
+/// **The feed halved, the firing following it**: the charge loop's setpoint
+/// to half, the furnace loop in AUTO. Less vapour reaches the condenser, so
+/// the pressure dips below its set and the pressure loop floods tubes to hold
+/// it; the furnace, its crude halved, runs hot at first, and its loop brings
+/// the firing down to about half and its outlet back to 355 °C — 5.5 K over at
+/// most (DESIGN §86.3's tuning).
+fn feed_follows(solver: &str) {
+    let read = feed_halved(solver, true);
+    assert!(read.lowest < SET - 1000.0, "{}", read.lowest);
+    assert!(read.end_share < read.rest_share - 0.2, "{}", read.end_share);
+    assert!(read.end_firing < 0.3, "{}", read.end_firing);
+    assert!(
+        read.hottest_outlet < OUTLET + 7.0,
+        "{}",
+        read.hottest_outlet
+    );
+    assert!(
+        (read.end_outlet - OUTLET).abs() < 0.5,
+        "{}",
+        read.end_outlet
+    );
 }
 
 #[test]
-fn slow_the_feed_cut_newton() {
-    feed_cut("newton");
+fn slow_the_feed_halved_the_firing_following_newton() {
+    feed_follows("newton");
 }
 
 #[test]
-fn slow_the_feed_cut_simple() {
-    feed_cut("simple");
+fn slow_the_feed_halved_the_firing_following_simple() {
+    feed_follows("simple");
+}
+
+/// **The feed halved, the firing held** — a fault spreading: the furnace loop
+/// in MANUAL, its firing where it was, the crude halved through it. The
+/// furnace's outlet climbs some 65 K in 20 minutes (its coil still far below
+/// its 550 °C limit), the column takes a feed that hot, and its pressure loop
+/// still holds the set, flooding fewer tubes than with the firing following.
+fn feed_firing_held(solver: &str) {
+    let read = feed_halved(solver, false);
+    let followed = feed_halved(solver, true);
+    assert!(
+        read.hottest_outlet > OUTLET + 60.0,
+        "{}",
+        read.hottest_outlet
+    );
+    assert!(read.hottest_coil < 273.15 + 450.0, "{}", read.hottest_coil);
+    assert!(
+        read.end_share > followed.end_share + 0.02,
+        "{} against {}",
+        read.end_share,
+        followed.end_share
+    );
+}
+
+#[test]
+fn slow_the_feed_halved_the_firing_held_newton() {
+    feed_firing_held("newton");
+}
+
+#[test]
+fn slow_the_feed_halved_the_firing_held_simple() {
+    feed_firing_held("simple");
 }
 
 /// **In manual the share stays where it was**: the loop put in MANUAL at
@@ -417,7 +574,7 @@ fn manual(solver: &str) {
     let mode = |engine: &mut Engine, mode| {
         engine
             .apply(Command::SetControllerMode {
-                loop_id: LoopId(0),
+                loop_id: PRESSURE_LOOP,
                 mode,
             })
             .unwrap()
