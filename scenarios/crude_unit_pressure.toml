@@ -1,0 +1,372 @@
+# M89.3 plant: a column's pressure from physics (docs/DESIGN.md §86, plan
+# docs/plans/column-pressure-from-physics.md Level 1b).
+#
+# `crude_unit_overfill.toml` (untouched) — the holding tray plant with a
+# condenser that can run out, an operator's drain on its reflux drum and a
+# relief valve on its top piped to a flare — with its 1.8 bar no longer a
+# given number. The number stays, as a pressure loop's setpoint. The
+# pressure itself is a state: the vapour the column sends up against what
+# its condenser condenses.
+#
+# - THE CONDENSER FLOODED, ITS FREE SHARE A LOOP'S OUTPUT (M89.1, §86.1): a
+#   PI loop on the column's top pressure floods tubes or frees them
+#   (Kister §17.2.2). It rests at 1/(1 + margin) of the tubes free and can
+#   free the rest; past that the pressure rises as M75's does, to relief.
+#   Water colder than it was, or less vapour, and the loop floods tubes; it
+#   may run out the other way too, the pressure then falling below its set.
+# - ON ITS COOLING WATER (M89.2, §86.2): 1 000 kg/s from 35 °C, about a
+#   10 K rise on the condenser's ~45 MW, a crude unit's overhead order. Its
+#   capacity is rated on the overhead's condensing curve, dew point to bubble
+#   point in ten zones (the default where the water is declared). Its inlet
+#   and its flow are commands: summer or winter water, a pump tripped.
+#   Water that would leave past 100 °C is capped there, and the faceplate
+#   says it boils.
+# - ITS SPARE, 15 % (`margin = 0.15`, the user's choice, 2026-12-04, from a
+#   measured trial, §86.3): the loop holds water up to 10 K warmer, or half
+#   the water; 15–20 K warmer, or a quarter of the water, beats it and the
+#   pressure settles at about 1.83–1.97 bar; a tenth of the water boils and
+#   the pressure nears the relief; a twentieth lifts it. A margin of 25 %
+#   would hide almost every water fault, 5 % show nearly all of them as lost.
+#   The loop starts at its rest, `initial_output` = 1/1.15 written in full.
+#
+# Its loop's tuning is M89.1's (§86.1), measured on this plant's answers:
+# 8 per bar and 30 s bring 15 K of water back within 5 Pa in two minutes
+# without ringing.
+
+[meta]
+name = "crude_unit_pressure"
+description = "The overfilling tray plant with its pressure from physics: a loop on the column's top pressure floods or frees its condenser's tubes, the condenser on its cooling water. Warmer or less water and the loop frees tubes until it runs out; then the pressure rises, to relief if the water is lost."
+
+[simulation]
+dt = 0.1
+
+[[components]]
+name = "light_naphtha"
+tb_c = 70.0
+molar_mass_kg_per_mol = 0.095
+density_kg_per_m3 = 680.0
+cp_j_per_kg_k = 2200.0
+
+[[components]]
+name = "heavy_naphtha"
+tb_c = 150.0
+molar_mass_kg_per_mol = 0.13
+density_kg_per_m3 = 750.0
+cp_j_per_kg_k = 2100.0
+
+[[components]]
+name = "kerosene"
+tb_c = 220.0
+molar_mass_kg_per_mol = 0.17
+density_kg_per_m3 = 800.0
+cp_j_per_kg_k = 2050.0
+
+[[components]]
+name = "diesel"
+tb_c = 300.0
+molar_mass_kg_per_mol = 0.22
+density_kg_per_m3 = 850.0
+cp_j_per_kg_k = 2000.0
+
+[[components]]
+name = "gas_oil"
+tb_c = 380.0
+molar_mass_kg_per_mol = 0.3
+density_kg_per_m3 = 900.0
+cp_j_per_kg_k = 1950.0
+
+[[components]]
+name = "residue"
+tb_c = 560.0
+molar_mass_kg_per_mol = 0.55
+density_kg_per_m3 = 980.0
+cp_j_per_kg_k = 1850.0
+
+[fidelity]
+flow = "newton"
+thermo = "trouton"
+separation = "heat_balance"
+reactions = "none"
+boiloff = "none"
+column_pressure = "controlled"
+condenser_rating = "zones"
+
+[nodes.crude_source]
+type = "source"
+pressure_bar = 30.0
+temperature_c = 270.0
+composition = { light_naphtha = 0.08, heavy_naphtha = 0.14, kerosene = 0.16, diesel = 0.20, gas_oil = 0.14, residue = 0.28 }
+
+[nodes.furnace]
+type = "furnace"
+duty_mw = 20.0
+coil_heat_capacity_mj_per_k = 45.0
+coil_ua_kw_per_k = 600
+coil_temperature_c = 359.5
+flame_temperature_c = 1951.1
+tube_failure_c = 550.0
+tube_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 42.686
+
+[nodes.column]
+type = "column"
+pressure_bar = 1.8
+draws = [
+    { outlet = "naphtha_tank", stage = 0, draw_ratio = 0.22 },
+    { outlet = "kerosene_tank", stage = 4, draw_ratio = 0.16 },
+    { outlet = "diesel_tank", stage = 7, draw_ratio = 0.2 },
+    { outlet = "gas_oil_tank", stage = 10, draw_ratio = 0.14 },
+    { outlet = "residue_tank", stage = 13 },
+]
+
+[nodes.column.cascade]
+stages = 13
+feed_stage = 11
+reflux_ratio = 4.0
+holdup = { drum_m3 = 18.7, base_m3 = 115.4, reboiler = "held", steel = "derived" }
+condenser_limit = { margin = 0.15, coolant_c = 35.0, water_flow_kg_per_s = 1000.0, overhead_m3 = 100.0, relief = { valve = "column_psv" } }
+trays = [
+    { from = 1, to = 2, diameter_m = 5.9, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.10, downcomer_share = 0.18, clearance_m = 0.045, passes = 4 },
+    { from = 3, to = 5, diameter_m = 7.3, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.15, downcomer_share = 0.22, clearance_m = 0.045, passes = 4 },
+    { from = 6, to = 8, diameter_m = 8.4, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.15, downcomer_share = 0.24, clearance_m = 0.045, passes = 4 },
+    { from = 9, to = 10, diameter_m = 8.5, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.12, downcomer_share = 0.18, clearance_m = 0.045, passes = 4 },
+    { from = 11, to = 11, diameter_m = 7.0, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.12, downcomer_share = 0.18, clearance_m = 0.045, passes = 4 },
+    { from = 12, to = 12, diameter_m = 8.5, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.15, downcomer_share = 0.28, clearance_m = 0.045, passes = 4 },
+]
+loops = [
+    { draw_stage = 4, return_stage = 3, outlet = "kero_pa_pump", flow_kg_per_s = 85.0, return_temperature_c = 150.0, cooler_capacity_mw = 30.0, start_duty_mw = 15.0 },
+    { draw_stage = 7, return_stage = 6, outlet = "diesel_pa_pump", flow_kg_per_s = 95.0, return_temperature_c = 215.0, cooler_capacity_mw = 30.0, start_duty_mw = 15.0 },
+    { draw_stage = 10, return_stage = 9, outlet = "gas_oil_pa_pump", flow_kg_per_s = 65.0, return_temperature_c = 270.0, cooler_capacity_mw = 30.0, start_duty_mw = 10.0 },
+]
+
+[nodes.naphtha_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { light_naphtha = 1.0 }
+
+[nodes.kerosene_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { kerosene = 1.0 }
+
+[nodes.diesel_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { diesel = 1.0 }
+
+[nodes.gas_oil_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { gas_oil = 1.0 }
+
+[nodes.residue_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { residue = 1.0 }
+
+[nodes.kero_pa_pump]
+type = "pump"
+h0_m = 60.0
+a = 1000.0
+on = true
+
+[nodes.kero_pa_cooler]
+type = "cooler"
+duty_mw = 0.0
+
+[nodes.diesel_pa_pump]
+type = "pump"
+h0_m = 60.0
+a = 1000.0
+on = true
+
+[nodes.diesel_pa_cooler]
+type = "cooler"
+duty_mw = 0.0
+
+[nodes.gas_oil_pa_pump]
+type = "pump"
+h0_m = 60.0
+a = 1000.0
+on = true
+
+[nodes.gas_oil_pa_cooler]
+type = "cooler"
+duty_mw = 0.0
+
+# The column's safety valve, on its top before the condenser (Kister §9.5):
+# set at the column's design pressure, full lift 10 % of it gauge above
+# (API RP-520), Kv 5 000 by the book rule (the M75.3.0 probe's figure, above).
+[nodes.column_psv]
+type = "relief_valve"
+kv = 5000.0
+set_pressure_bar = 3.52
+accumulation_bar = 0.250675
+x_t = 0.7
+
+# The flare, at atmosphere.
+[nodes.flare]
+type = "sink"
+pressure_bar = 1.01325
+composition = { light_naphtha = 1.0 }
+
+[[pipes]]
+name = "crude_line"
+from = "crude_source"
+to = "furnace"
+length_m = 30.0
+diameter_m = 0.08
+
+[[pipes]]
+name = "transfer_line"
+from = "furnace"
+to = "column"
+length_m = 15.0
+diameter_m = 0.08
+
+[[pipes]]
+name = "naphtha_draw"
+from = "column"
+to = "naphtha_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "kerosene_draw"
+from = "column"
+to = "kerosene_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "diesel_draw"
+from = "column"
+to = "diesel_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "gas_oil_draw"
+from = "column"
+to = "gas_oil_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "residue_draw"
+from = "column"
+to = "residue_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "kero_pa_suction"
+from = "column"
+to = "kero_pa_pump"
+length_m = 20.0
+diameter_m = 0.3
+elevation_change_m = -15.0
+
+[[pipes]]
+name = "kero_pa_discharge"
+from = "kero_pa_pump"
+to = "kero_pa_cooler"
+length_m = 30.0
+diameter_m = 0.3
+
+[[pipes]]
+name = "kero_pa_return"
+from = "kero_pa_cooler"
+to = "column"
+length_m = 30.0
+diameter_m = 0.3
+elevation_change_m = 15.6
+
+[[pipes]]
+name = "diesel_pa_suction"
+from = "column"
+to = "diesel_pa_pump"
+length_m = 20.0
+diameter_m = 0.3
+elevation_change_m = -15.0
+
+[[pipes]]
+name = "diesel_pa_discharge"
+from = "diesel_pa_pump"
+to = "diesel_pa_cooler"
+length_m = 30.0
+diameter_m = 0.3
+
+[[pipes]]
+name = "diesel_pa_return"
+from = "diesel_pa_cooler"
+to = "column"
+length_m = 30.0
+diameter_m = 0.3
+elevation_change_m = 15.6
+
+[[pipes]]
+name = "gas_oil_pa_suction"
+from = "column"
+to = "gas_oil_pa_pump"
+length_m = 20.0
+diameter_m = 0.3
+elevation_change_m = -15.0
+
+[[pipes]]
+name = "gas_oil_pa_discharge"
+from = "gas_oil_pa_pump"
+to = "gas_oil_pa_cooler"
+length_m = 30.0
+diameter_m = 0.3
+
+[[pipes]]
+name = "gas_oil_pa_return"
+from = "gas_oil_pa_cooler"
+to = "column"
+length_m = 30.0
+diameter_m = 0.3
+elevation_change_m = 15.6
+
+[[pipes]]
+name = "relief_inlet"
+from = "column"
+to = "column_psv"
+length_m = 3.0
+diameter_m = 0.9
+
+[[pipes]]
+name = "flare_header"
+from = "column_psv"
+to = "flare"
+length_m = 80.0
+diameter_m = 1.2
+
+# The column's pressure loop (M89.1, §86.1): its measurement the column's top
+# pressure, its actuator the condenser's free share, direct acting (freeing
+# tubes lowers the pressure), its setpoint the column's own 1.8 bar.
+[[controls]]
+name = "column_pressure"
+measurement = { node = "column", variable = "pressure" }
+actuator = "column"
+algorithm = "pi"
+mode = "auto"
+setpoint_bar = 1.8
+gain_per_bar = 8.0
+integral_time_s = 30.0
+initial_output = 0.8695652173913044

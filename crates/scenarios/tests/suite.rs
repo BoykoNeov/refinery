@@ -51,6 +51,8 @@ mod column_overfill;
 mod column_pressure_control;
 #[path = "column_pressure_level.rs"]
 mod column_pressure_level;
+#[path = "column_pressure_plant.rs"]
+mod column_pressure_plant;
 #[path = "column_reference.rs"]
 mod column_reference;
 #[path = "column_relief.rs"]

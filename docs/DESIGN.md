@@ -33366,3 +33366,70 @@ books close every tick (≤ 2.3e-10 kg/s, ≤ 4 W). **What a player sees**: unde
 the zones a water fault moves the pressure less than under the one-line law
 (a quarter of the water holds the set), so M89.3 picks its rating and its
 margin together.
+
+### 86.3 M89.3 — the plant: `crude_unit_pressure` (2026-12-04)
+
+The plan's 1b.3. A NEW file, `scenarios/crude_unit_pressure.toml`: the
+overfill plant (§80, untouched) with M89.1's loop and M89.2's water declared,
+its `[fidelity]` naming the levels it runs at (`column_pressure =
+"controlled"`, `condenser_rating = "zones"`; both ceilings, §86.0, so writing
+them changes nothing but what a reader sees). The loop's tuning is §86.1's,
+8 per bar and 30 s. The water is 1 000 kg/s from 35 °C, about a 10 K rise on
+the condenser's ~45 MW. The loop starts at its rest, `initial_output =
+0.8695652173913044`, 1/1.15 in full: the file is the tests' fixture at this
+margin to the bit (pinned, 30 ticks node for node).
+
+**The margin, chosen from a trial (the user, 2026-12-04: "15 %", the
+recommendation).** Only the faults that raise the pressure part the margins:
+the loop always has room to flood tubes, and water lost altogether beats
+every margin. So the trial ran water warmer by 5–30 K and the flow cut to
+¾…1/20, each from rest for five minutes under the loop, margins 0.05–0.25,
+the zone rating. *Held*: the loop short of fully free and the pressure within
+100 Pa of the set at five minutes; otherwise the pressure it settled at [bar]:
+
+| margin | +5 K | +10 K | +15 K | +20 K | +30 K | ¾ | ½ | ¼ | 1/10 | 1/20 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.05 | held | 1.9150 | 2.0408 | 2.1748 | 2.4665 | held | held | 2.0113 | 3.4217 | relief |
+| 0.10 | held | 1.8121 | 1.9343 | 2.0658 | 2.3548 | held | held | 1.9159 | 3.4218 | relief |
+| **0.15** | held | held | 1.8366 | 1.9650 | 2.2503 | held | held | 1.8286 | 3.4219 | relief |
+| 0.20 | held | held | held | 1.8720 | 2.1525 | held | held | held | 3.4221 | relief |
+| 0.25 | held | held | held | held | 2.0611 | held | held | held | 3.4222 | relief |
+
+A tenth and a twentieth of the water read the same at every margin: the
+water is capped at boiling (§86.2), so its own heat capacity, not the area,
+sets what the condenser takes. At 0.15 a player sees a ladder: small faults
+held while the loop visibly frees tubes, medium ones beating it by 0.03–0.17
+bar, a tenth of the water near the relief and a twentieth lifting it. 0.25
+hides almost every water fault, and 0.05 shows nearly every one as lost.
+Both solvers read every cell alike (0.15 and 0.20 run on both): the column's
+pressure solve does not see the network's solver.
+
+**The stories** (`column_pressure_plant.rs`, each one test per solver, the
+books closed every tick, ≤ 2.5e-10 kg/s and ≤ 5.3 W; both solvers alike to
+the printed digit):
+
+- *Its spare*: 10 K warmer held (peak 1.808 bar, the loop 0.870 → 0.961
+  free), 15 K beaten (1.837 bar, every tube free); half the water held (peak
+  1.804, 0.914 free), a quarter beaten (1.829).
+- *The water lost and restored*: the cooling cut 60 s, every tube freed at
+  once, the pressure 3.578 bar with the relief venting up to 17.6 kg/s to the
+  flare; restored, back at 1.8000 bar within five minutes, the relief shut,
+  the loop back short of fully free (0.886) — no undershoot below the set.
+- *Winter water* (1 °C): the pressure dips to 1.779 bar, the loop floods
+  tubes (0.870 → 0.651 free) and holds the set within five minutes.
+- *The feed cut by 40 %, the firing with it.* The plan said "by half", but
+  the crude's supply cannot be lowered that far: its 270 °C crude boils below
+  11.9 bar, and the supply refuses a pressure where it would boil (B46). At
+  12 bar the crude falls from 103.6 to 62.3 kg/s. The furnace comes down from
+  20 to 12 MW with it, so its outlet holds near its 355 °C (the coil at most
+  359.3 °C) and the story stays the column's; at 20 MW on the cut crude the
+  coil climbs past 394 °C in ten minutes, a furnace story. The pressure dips
+  to 1.779 bar and the loop floods tubes (0.870 → 0.624) and holds the set.
+- *The loop in manual*: its output held at rest, 10 K warmer water — which
+  AUTO holds — takes the pressure to 2.028 bar in five minutes; back to AUTO
+  the output carries on from the held value without a bump and the column
+  returns to its set (1.7999 bar) in five minutes.
+
+*Checked.* 76 of 76 older plants byte-identical on both solvers; the new
+plant reads `new` (77 plants). Fourteen tests; five mutations of the file
+(the margin either way, the loop's start, the water, the gain), all caught.
