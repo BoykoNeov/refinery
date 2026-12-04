@@ -11957,7 +11957,7 @@ milestone, since each forces a look at every plant on the map. No Rust.
   `--hands` and `--enter` byte-identical; `--hands` on
   crude_unit_holdup_pumps_grade runs clean. Close-out.
 
-## M89 — a column's pressure from physics: the controlled flooded condenser, levels switchable; plan `docs/plans/column-pressure-from-physics.md` Level 1b
+## M89 — a column's pressure from physics: the controlled flooded condenser, levels switchable; plan `docs/plans/column-pressure-from-physics.md` Level 1b; CLOSED 2026-12-04
 
 Asked by the user (2026-11-23): "simulate 1.8 bar from physics, not as a given
 number", with elements that can be switched to a simpler representation when
@@ -12035,7 +12035,7 @@ controller that can run out of reach either way.
   the zones water faults move the pressure less (a quarter of the water held
   the set), so pick the rating and the margin together so that a water fault
   still visibly moves the pressure.
-- [ ] **M89.3** — the plant (plan 1b.3): a NEW `scenarios/crude_unit_pressure.toml`
+- [x] **M89.3** — the plant (plan 1b.3): a NEW `scenarios/crude_unit_pressure.toml`
   copied from `crude_unit_overfill.toml` with the controller and the cooling
   water declared; stories on both solvers (water lost and restored, winter
   water, the feed halved, the controller in manual); a key on the column
@@ -12052,3 +12052,14 @@ controller that can run out of reach either way.
   only when the search heads down. *(Checked in M89.2: water at 1 °C
   under the loop runs on both ratings, the floor read every tick without a
   refusal.)*
+  *(Done 2026-12-04, DESIGN §86.3.)* The margin 15 %, the user's pick from a
+  trial at 5–25 %: small water faults held while the loop frees tubes,
+  15–20 K warmer or a quarter of the water beating it. The feed on a flow
+  loop through a new feed valve and the furnace on an outlet loop (the user:
+  "more options, if it is more realistic"); seven stories a solver. The
+  column screen's `=` key, with keys for the water, the feed and both loops'
+  modes; its timeline turns the reboiler down to 72.5 MW with the feed
+  halved (the trays' measured window, 70–75 MW). The key range measured:
+  62 of 64 corners and all 48 random walks ran; the two refused are a sharp
+  return from a deep vacuum with the pressure loop in MANUAL on cold water —
+  marked on screen, DEFERRED C38.

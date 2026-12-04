@@ -1344,3 +1344,177 @@ fn slow_the_holding_plant_lifted_timeline() {
     );
     assert!(level(&screen.holdup_reading(), "drum_level") < drum);
 }
+
+impl Screen {
+    /// The pressure plant (M89.3): the overfill plant with its pressure loop,
+    /// its water, its charge and furnace loops — the same names.
+    fn pressure() -> Self {
+        let screen = Screen::load(
+            "crude_unit_pressure.toml",
+            "furnace",
+            "transfer_line",
+            &[
+                "naphtha_draw",
+                "kerosene_draw",
+                "diesel_draw",
+                "gas_oil_draw",
+                "residue_draw",
+            ],
+        );
+        assert!(screen.session.edge_id("charge_line") >= 0);
+        screen
+    }
+
+    /// Loop `id`'s faceplate this tick.
+    fn control(&self, id: usize) -> Value {
+        self.snapshot()["controls"][id].clone()
+    }
+
+    /// The furnace's outlet [K].
+    fn outlet(&self) -> f64 {
+        self.snapshot()["nodes"][self.furnace as usize]["temperature_k"]
+            .as_f64()
+            .unwrap()
+    }
+}
+
+/// **The pressure plant** (`AUTO_PRESSURE`, M89.3, DESIGN §86.3): water 10 K
+/// warmer at 600, held, the pressure loop freeing tubes; 15 K warmer at 3 000,
+/// past its 15 % spare, every tube free and the pressure up; back to 35 °C at
+/// 5 400 and the set; the water stopped at 7 200, the relief lifting and
+/// venting; restored at 8 400; the feed halved at 10 800 and the reboiler
+/// turned down to 72.5 MW, as an operator keeps the trays in their window, its
+/// loop holding the half, the furnace's bringing its outlet back to 355 °C, no
+/// tray flooding and, settled, none weeping; the full feed and reboiler at
+/// 16 800; the furnace's loop to MANUAL at 21 000 with the feed and reboiler
+/// turned down again, its outlet climbing past 410 °C, the column's pressure
+/// still held.
+#[test]
+fn slow_the_pressure_plant_timeline() {
+    let mut screen = Screen::pressure();
+    let column = screen.column;
+    let pressure = |screen: &Screen| screen.condenser()["pressure_pa"].as_f64().unwrap();
+    let share = |screen: &Screen| screen.control(0)["output"].as_f64().unwrap();
+    let charge = |screen: &Screen| {
+        let id = screen.session.edge_id("charge_line");
+        screen.snapshot()["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"].as_i64() == Some(id))
+            .unwrap()["stream"]["mass_flow"]
+            .as_f64()
+            .unwrap()
+    };
+    screen.run_to(600);
+    assert!((pressure(&screen) - 1.8e5).abs() < 10.0);
+    let rest = share(&screen);
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_inlet","node":{column},"temperature":318.15}}"#
+    ));
+    screen.run_to(3000);
+    println!(
+        "PRESSURE 45 C: {} Pa, tubes {}",
+        pressure(&screen),
+        share(&screen)
+    );
+    assert!((pressure(&screen) - 1.8e5).abs() < 100.0, "held");
+    assert!(share(&screen) > rest && share(&screen) < 1.0);
+
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_inlet","node":{column},"temperature":323.15}}"#
+    ));
+    screen.run_to(5400);
+    println!(
+        "PRESSURE 50 C: {} Pa, tubes {}",
+        pressure(&screen),
+        share(&screen)
+    );
+    assert!(pressure(&screen) > 1.82e5, "beaten");
+    assert_eq!(share(&screen), 1.0);
+
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_inlet","node":{column},"temperature":308.15}}"#
+    ));
+    screen.run_to(7200);
+    assert!((pressure(&screen) - 1.8e5).abs() < 100.0, "back at its set");
+
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_flow","flow":0.0,"node":{column}}}"#
+    ));
+    let mut lifted = None;
+    for tick in 7201..=8400 {
+        screen.run_to(tick);
+        if lifted.is_none() && screen.condenser()["at_design"].as_bool().unwrap_or(false) {
+            lifted = Some(tick);
+        }
+    }
+    println!(
+        "PRESSURE water stopped: lifted {lifted:?}, {} Pa, vent {}",
+        pressure(&screen),
+        screen.venting()
+    );
+    assert!(lifted.is_some(), "the relief lifted");
+    assert!(screen.venting() > 1.0);
+
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_flow","flow":1000.0,"node":{column}}}"#
+    ));
+    screen.run_to(10800);
+    println!("PRESSURE water back: {} Pa", pressure(&screen));
+    assert!(pressure(&screen) < 1.81e5);
+    assert_eq!(screen.venting(), 0.0);
+
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":1,"value":{"kg_per_s":51.7846,"variable":"flow"}}"#,
+    );
+    screen.send(&format!(
+        r#"{{"cmd":"set_reboiler_duty","duty":72500000.0,"node":{column}}}"#
+    ));
+    let (mut flooded, mut wept) = (Vec::new(), Vec::new());
+    for tick in (11100..=16800).step_by(300) {
+        screen.run_to(tick);
+        let (flooding, weeping) = screen.trays_named();
+        flooded.extend(flooding);
+        if tick >= 13800 {
+            wept.extend(weeping);
+        }
+    }
+    println!(
+        "PRESSURE feed halved: charge {}, outlet {} K, {} Pa, flooded {flooded:?}, wept {wept:?}",
+        charge(&screen),
+        screen.outlet(),
+        pressure(&screen)
+    );
+    assert!(flooded.is_empty(), "the reboiler turned down with the feed");
+    assert!(wept.is_empty(), "but not below the trays' window");
+    assert!((charge(&screen) - 51.7846).abs() < 0.01);
+    assert!((screen.outlet() - 628.15).abs() < 1.5);
+    assert!((pressure(&screen) - 1.8e5).abs() < 100.0);
+
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":1,"value":{"kg_per_s":103.5692,"variable":"flow"}}"#,
+    );
+    screen.send(&format!(
+        r#"{{"cmd":"set_reboiler_duty","duty":86700000.0,"node":{column}}}"#
+    ));
+    screen.run_to(21000);
+    assert!((charge(&screen) - 103.5692).abs() < 0.05);
+
+    screen.send(r#"{"cmd":"set_controller_mode","loop_id":2,"mode":"manual"}"#);
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":1,"value":{"kg_per_s":51.7846,"variable":"flow"}}"#,
+    );
+    screen.send(&format!(
+        r#"{{"cmd":"set_reboiler_duty","duty":72500000.0,"node":{column}}}"#
+    ));
+    screen.run_to(27000);
+    println!(
+        "PRESSURE firing held: outlet {} K, {} Pa",
+        screen.outlet(),
+        pressure(&screen)
+    );
+    assert_eq!(screen.control(2)["mode"], "manual");
+    assert!(screen.outlet() > 273.15 + 410.0);
+    assert!((pressure(&screen) - 1.8e5).abs() < 100.0);
+}

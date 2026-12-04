@@ -49,6 +49,9 @@
 #   (`initial_output` 0.5 of 40 MW), settling at 20.8 MW; 0.032 per K and
 #   200 s, chosen from a sweep on the feed halved: the outlet 5.5 K over at
 #   most, back at its set in ~15 minutes, no swing below it (§86.3).
+#
+# The column screen's key = plays it, with the water, the feed and both loops'
+# modes on keys (§86.3).
 
 [meta]
 name = "crude_unit_pressure"

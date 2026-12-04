@@ -71,6 +71,15 @@
 #   pumps_lifted scenarios/crude_unit_holdup_pumps_lifted.toml — the same with
 #               its tanks on high ground: a stopped pump stops its product, and
 #               the drum or the base fills to slop.
+#   pressure    scenarios/crude_unit_pressure.toml — the overfill plant with
+#               its pressure from physics (M89, §86): a loop on the column's
+#               top pressure floods or frees its condenser's tubes, the
+#               condenser on its cooling water, the feed on a flow loop and the
+#               furnace on an outlet temperature loop. O/L the water warmer or
+#               colder, U/J more or less of it; A/Z the feed up or down; M the
+#               pressure loop to MANUAL (its tubes held) and back; H the
+#               furnace's loop to MANUAL (its firing held) and back. Up/Down
+#               move the furnace loop's setpoint, or in MANUAL its firing.
 #
 # Same rule as every screen: this script computes nothing physical. Every
 # number it draws is a snapshot field — the stage temperatures and vapour, the
@@ -440,6 +449,45 @@ const PLANTS := {
 		"range_ref": "§79.8, untested with product lines: §84.7",
 		"level_chart": true,
 	},
+	"pressure":
+	{
+		"scenario": "res://scenarios/crude_unit_pressure.toml",
+		"title": "The overfill plant, its pressure from physics: a loop floods or frees its condenser's tubes",
+		"furnace": "furnace",
+		"feed_pipe": "transfer_line",
+		"draws":
+		[
+			["naphtha_draw", "naphtha"],
+			["kerosene_draw", "kerosene"],
+			["diesel_draw", "diesel"],
+			["gas_oil_draw", "gas oil"],
+			["residue_draw", "residue"],
+		],
+		# Measured on the screen (M89.3, §86.3).
+		"ticks_per_frame": 2,
+		"reboiler": true,
+		# Its condenser, drain and relief (M75): C, X and V.
+		"overhead": true,
+		# Its pressure loop and water (M89.1–M89.2), its charge and furnace
+		# loops (M89.3), on keys: the loops by name, the charge's pipe.
+		"pressure_loop": "column_pressure",
+		"charge_loop": "charge_flow",
+		"charge_pipe": "charge_line",
+		"outlet_loop": "outlet_temperature",
+		"furnace_step_mw": 5.0,
+		"furnace_mw": [0.0, 40.0],
+		# The furnace loop's setpoint [°C], the feed as a share of the file's,
+		# the water's inlet [°C] and its flow as a share of the file's.
+		"outlet_c": [330.0, 380.0],
+		"feed_share": [0.5, 1.0],
+		"water_c": [5.0, 65.0],
+		"water_share": [0.0, 1.0],
+		"reflux": [0.5, 15.0],
+		"loop_flow": [0.0, 2.0],
+		"loop_return_k": [-60.0, 60.0],
+		"reboiler_mw": [0.0, 215.0],
+		"range_ref": "§86.3",
+	},
 }
 
 ## Scripted timelines for the recorded runs, in ticks. Each is replayed with the
@@ -604,12 +652,35 @@ const AUTO_PUMPS_LIFTED := {
 	18000: ["pump_0"],
 	18600: ["quit"],
 }
+## pressure (M89.3, §86.3), the overfill plant with its pressure from physics:
+## the water 10 K warmer at 600, which the pressure loop holds by freeing
+## tubes; 15 K warmer at 3 000, past its spare: every tube free and the
+## pressure up to ~1.84 bar; back to 35 °C at 5 400 and the set; the water
+## stopped at 7 200, the pressure to the relief about a minute on, restored at
+## 8 400; the feed halved at 10 800 and the reboiler turned down to 72.5 MW,
+## as an operator keeps the trays in their window (measured, §86.3: the full
+## 86.7 MW on half the liquid floods tray 12, 65 MW and less weeps the
+## middle trays), the furnace's loop bringing its firing down by itself; back
+## to the full feed and reboiler at 16 800; the furnace's loop to MANUAL at
+## 21 000 and the feed and reboiler turned down again, its outlet climbing
+## toward 420 °C, the column's pressure still held.
+const AUTO_PRESSURE := {
+	600: ["water_c_45"],
+	3000: ["water_c_50"],
+	5400: ["water_c_35"],
+	7200: ["water_share_0"],
+	8400: ["water_share_1"],
+	10800: ["feed_share_0.5", "reboiler_mw_72.5"],
+	16800: ["feed_share_1", "reboiler_mw_86.7"],
+	21000: ["outlet_manual", "feed_share_0.5", "reboiler_mw_72.5"],
+	27000: ["quit"],
+}
 ## The reboiler key pressed every `[2]` ticks from `[0]` to `[1]` on a timeline.
 const WALKS := {"cold": [510, 2390, 10]}
 const TIMELINES := {
 	"crude": AUTO_CRUDE, "hot": AUTO_HOT, "overheated": AUTO_OVERHEATED, "stripped": AUTO_STRIPPED, "cold": AUTO_COLD,
 	"loops": AUTO_LOOPS, "trays": AUTO_TRAYS, "holdup": AUTO_HOLDUP, "overfill": AUTO_OVERFILL,
-	"pumps_grade": AUTO_PUMPS_GRADE, "pumps_lifted": AUTO_PUMPS_LIFTED
+	"pumps_grade": AUTO_PUMPS_GRADE, "pumps_lifted": AUTO_PUMPS_LIFTED, "pressure": AUTO_PRESSURE
 }
 const AUTO_SHOT_TICKS := {
 	"crude": [600, 1500, 2400, 3000],
@@ -623,6 +694,7 @@ const AUTO_SHOT_TICKS := {
 	"overfill": [1800, 2400, 4800, 9600, 11400, 13800],
 	"pumps_grade": [3000, 6000, 9000],
 	"pumps_lifted": [6000, 13200, 17400],
+	"pressure": [2400, 4800, 7800, 12000, 26400],
 }
 const PRINT_EVERY := 300
 
@@ -639,6 +711,13 @@ const STEAM_STEP := 0.05
 const LOOP_FLOW_STEP := 0.25
 const LOOP_RETURN_STEP_K := 20.0
 const MAX_TICKS_PER_FRAME := 64
+## The pressure plant's keys (M89.3): the water's inlet by this many kelvin,
+## its flow and the feed by these shares of the file's, the furnace loop's
+## setpoint by this many kelvin.
+const WATER_STEP_K := 5.0
+const WATER_STEP := 0.25
+const FEED_STEP := 0.1
+const OUTLET_STEP_K := 5.0
 
 ## The one running plant (M84, demo/running.gd), and its simulator.
 @onready var running: Node = Screen.running(get_tree())
@@ -661,6 +740,11 @@ var design_pumparounds: Array = []
 ## them: the 100 % and the 0 K the loop keys move from.
 var design_loop_flows: Array = []
 var design_loop_returns: Array = []
+## The pressure plant's water [kg/s] and charge [kg/s] as the file declares
+## them: the 100 % its keys move from (M89.3); 0 on every other plant.
+var design_water := 0.0
+var design_charge := 0.0
+var charge_pipe_id := -1
 var snapshot: Dictionary = {}
 ## Each product's pump, top-down as the draws (M86.5), on a plant whose
 ## product lines have them on keys; else empty.
@@ -702,7 +786,7 @@ func _ready() -> void:
 	if _took_over():
 		return
 	if not PLANTS.has(plant_key):
-		_halt("no plant '%s' (crude | hot | overheated | stripped | cold | loops | trays | holdup | overfill | pumps_grade | pumps_lifted)" % plant_key)
+		_halt("no plant '%s' (crude | hot | overheated | stripped | cold | loops | trays | holdup | overfill | pumps_grade | pumps_lifted | pressure)" % plant_key)
 		return
 	_load(plant_key)
 
@@ -738,6 +822,7 @@ func _load(key: String, fresh: bool = true) -> void:
 		pump_ids.append(sim.node_id(pump))
 	steam_valve_id = sim.node_id(plant["steam_valve"]) if plant.has("steam_valve") else -1
 	steam_pipe_id = sim.edge_id(plant["steam_pipe"]) if plant.has("steam_pipe") else -1
+	charge_pipe_id = sim.edge_id(plant["charge_pipe"]) if plant.has("charge_pipe") else -1
 	var steam_missing := plant.has("steam_valve") and (steam_valve_id < 0 or steam_pipe_id < 0)
 	if furnace_id < 0 or column_id < 0 or feed_pipe_id < 0 or draw_ids.has(-1) or pump_ids.has(-1) or steam_missing:
 		_halt("this scenario does not have the names the scene expects")
@@ -763,6 +848,10 @@ func _load(key: String, fresh: bool = true) -> void:
 	for pumparound_loop in _loop_settings():
 		design_loop_flows.append(float(pumparound_loop["flow"]))
 		design_loop_returns.append(float(pumparound_loop["return_temperature"]))
+	var water = _condenser_declared().get("water_flow")
+	design_water = float(water) if water != null else 0.0
+	var charge := _loop("charge_loop")
+	design_charge = float(charge["setpoint"]["kg_per_s"]) if not charge.is_empty() else 0.0
 	snapshot = now
 	started_tick = sim.tick_index()
 	if fresh:
@@ -891,6 +980,24 @@ func _input(event: InputEvent) -> void:
 			_load("pumps_grade")
 		KEY_MINUS:
 			_load("pumps_lifted")
+		KEY_EQUAL:
+			_load("pressure")
+		KEY_O:
+			_do("water_warmer")
+		KEY_L:
+			_do("water_colder")
+		KEY_U:
+			_do("water_more")
+		KEY_J:
+			_do("water_less")
+		KEY_A:
+			_do("feed_up")
+		KEY_Z:
+			_do("feed_down")
+		KEY_M:
+			_do("pressure_auto" if _loop_manual("pressure_loop") else "pressure_manual")
+		KEY_H:
+			_do("outlet_auto" if _loop_manual("outlet_loop") else "outlet_manual")
 		KEY_F1:
 			_do("pump_0")
 		KEY_F2:
@@ -956,8 +1063,32 @@ func _input(event: InputEvent) -> void:
 ## plant's safe range is held at its edge and says so; nothing is sent.
 func _do(action: String) -> void:
 	var plant: Dictionary = PLANTS[plant_key]
+	# The pressure plant's timeline settings (M89.3): a value after the name.
+	if action.begins_with("water_c_"):
+		_set_water_c(float(action.substr(8)))
+		return
+	if action.begins_with("water_share_"):
+		_set_water_share(float(action.substr(12)))
+		return
+	if action.begins_with("feed_share_"):
+		_set_feed_share(float(action.substr(11)))
+		return
+	# The reboiler held at a duty [MW]: the timeline turns it down with the
+	# feed, as an operator does — the same heat on half the liquid floods the
+	# bottom tray, half the heat weeps the middle ones (§86.3).
+	if action.begins_with("reboiler_mw_"):
+		var duty := float(action.substr(12))
+		_send("hold the reboiler at %.1f MW" % duty, {"cmd": "set_reboiler_duty", "node": column_id, "duty": duty * 1.0e6})
+		return
 	match action:
 		"furnace_up", "furnace_down":
+			# On a plant whose furnace is on its outlet loop (M89.3), in AUTO
+			# the keys move the loop's setpoint: the engine refuses a duty the
+			# loop would overwrite. In MANUAL they move the firing by hand.
+			if plant.has("outlet_loop") and not _loop_manual("outlet_loop"):
+				var setpoint := float(_loop("outlet_loop")["setpoint"]["k"]) - 273.15
+				_set_outlet_c(setpoint + (OUTLET_STEP_K if action == "furnace_up" else -OUTLET_STEP_K))
+				return
 			var size: float = plant.get("furnace_step_mw", DUTY_STEP_MW)
 			var step := size if action == "furnace_up" else -size
 			_set_furnace_mw(_grid_step("furnace", _duty_w() / 1.0e6, step))
@@ -1088,6 +1219,18 @@ func _do(action: String) -> void:
 			_send("shut the drum's drain to slop: past full it backs up into the condenser", {"cmd": "set_slop_drain", "node": column_id, "open": false})
 		"drain_open":
 			_send("open the drum's drain to slop", {"cmd": "set_slop_drain", "node": column_id, "open": true})
+		# The pressure plant's keys (M89.3, §86.3): its water, its feed, its
+		# loops' modes; on a plant without them, each says so.
+		"water_warmer", "water_colder":
+			_set_water_c(_water_c() + (WATER_STEP_K if action == "water_warmer" else -WATER_STEP_K))
+		"water_more", "water_less":
+			_set_water_share(snappedf(_water_share() + (WATER_STEP if action == "water_more" else -WATER_STEP), WATER_STEP))
+		"feed_up", "feed_down":
+			_set_feed_share(snappedf(_feed_share() + (FEED_STEP if action == "feed_up" else -FEED_STEP), FEED_STEP))
+		"pressure_manual", "pressure_auto":
+			_set_loop_mode("pressure_loop", "manual" if action == "pressure_manual" else "auto")
+		"outlet_manual", "outlet_auto":
+			_set_loop_mode("outlet_loop", "manual" if action == "outlet_manual" else "auto")
 		# A product's pump stopped or started (M86.5, §84.5), top-down as the
 		# draws: F1 the naphtha's … F5 the residue's.
 		"pump_0", "pump_1", "pump_2", "pump_3", "pump_4":
@@ -1158,6 +1301,83 @@ func _set_furnace_mw(megawatts: float) -> void:
 		_hold("furnace", "%.1f MW" % held)
 		return
 	_send("fire the furnace at %.1f MW" % held, {"cmd": "set_furnace_duty", "node": furnace_id, "duty": held * 1.0e6})
+
+
+## The pressure plant's handles (M89.3, §86.3), each held at its key range's
+## edge as every key is, the engine's own answer on screen.
+func _set_water_c(celsius: float) -> void:
+	if design_water <= 0.0:
+		_say("this plant's condenser has no cooling water on a key", true)
+		return
+	var limits: Array = PLANTS[plant_key]["water_c"]
+	var held := clampf(celsius, limits[0], limits[1])
+	if not is_equal_approx(held, celsius) and is_equal_approx(held, _water_c()):
+		_hold("the cooling water", "%.0f °C" % held)
+		return
+	_send("the cooling water in at %.0f °C" % held, {"cmd": "set_cooling_water_inlet", "node": column_id, "temperature": held + 273.15})
+
+
+func _set_water_share(share: float) -> void:
+	if design_water <= 0.0:
+		_say("this plant's condenser has no cooling water on a key", true)
+		return
+	var limits: Array = PLANTS[plant_key]["water_share"]
+	var held := clampf(share, limits[0], limits[1])
+	if not is_equal_approx(held, share) and is_equal_approx(held, _water_share()):
+		_hold("the cooling water", "%.0f %%" % (held * 100.0))
+		return
+	var what := "the cooling water at %.0f %% (%.0f kg/s)" % [held * 100.0, held * design_water]
+	if held <= 0.0:
+		what = "the cooling water stopped: its condenser condenses nothing"
+	_send(what, {"cmd": "set_cooling_water_flow", "node": column_id, "flow": held * design_water})
+
+
+func _set_feed_share(share: float) -> void:
+	var charge := _loop("charge_loop")
+	if charge.is_empty():
+		_say("this plant's feed is not on a loop", true)
+		return
+	var limits: Array = PLANTS[plant_key]["feed_share"]
+	var held := clampf(share, limits[0], limits[1])
+	if not is_equal_approx(held, share) and is_equal_approx(held, _feed_share()):
+		_hold("the feed", "%.0f %%" % (held * 100.0))
+		return
+	_send(
+		"the feed to %.0f %% (%.1f kg/s): its loop moves the feed valve" % [held * 100.0, held * design_charge],
+		{"cmd": "set_setpoint", "loop_id": int(charge["id"]), "value": {"variable": "flow", "kg_per_s": held * design_charge}}
+	)
+
+
+func _set_outlet_c(celsius: float) -> void:
+	var outlet := _loop("outlet_loop")
+	var limits: Array = PLANTS[plant_key]["outlet_c"]
+	var held := clampf(celsius, limits[0], limits[1])
+	var now := float(outlet["setpoint"]["k"]) - 273.15
+	if not is_equal_approx(held, celsius) and is_equal_approx(held, now):
+		_hold("the furnace's outlet setpoint", "%.0f °C" % held)
+		return
+	_send(
+		"the furnace's loop to hold its outlet at %.0f °C" % held,
+		{"cmd": "set_setpoint", "loop_id": int(outlet["id"]), "value": {"variable": "temperature", "k": held + 273.15}}
+	)
+
+
+func _set_loop_mode(key: String, mode: String) -> void:
+	var control := _loop(key)
+	if control.is_empty():
+		_say("this plant has no such loop on a key", true)
+		return
+	var what := ""
+	match [key, mode]:
+		["pressure_loop", "manual"]:
+			what = "the pressure loop to MANUAL: its condenser's tubes held %.0f %% free (untested on cold water: a vacuum, §86.3)" % (float(control["output"]) * 100.0)
+		["pressure_loop", "auto"]:
+			what = "the pressure loop to AUTO: it takes the tubes from where they stand"
+		["outlet_loop", "manual"]:
+			what = "the furnace's loop to MANUAL: its firing held at %.1f MW (Up/Down move it)" % (_duty_w() / 1.0e6)
+		["outlet_loop", "auto"]:
+			what = "the furnace's loop to AUTO: it holds its outlet at %.0f °C again" % (float(control["setpoint"]["k"]) - 273.15)
+	_send(what, {"cmd": "set_controller_mode", "loop_id": int(control["id"]), "mode": mode})
 
 
 func _set_reflux(ratio: float) -> void:
@@ -1741,6 +1961,38 @@ func _relief_ran() -> Dictionary:
 	return ran if ran is Dictionary else {}
 
 
+## The pressure plant's loop named by `key` in its PLANTS entry, as it ran
+## (M89.3) — empty on a plant without it.
+func _loop(key: String) -> Dictionary:
+	var name: String = PLANTS[plant_key].get(key, "")
+	if name == "":
+		return {}
+	for control in snapshot.get("controls", []):
+		if control["name"] == name:
+			return control
+	return {}
+
+
+func _loop_manual(key: String) -> bool:
+	return str(_loop(key).get("mode", "auto")) == "manual"
+
+
+## The condenser's water inlet [°C] and its flow as a share of the file's.
+func _water_c() -> float:
+	return float(_condenser_declared().get("coolant", 273.15)) - 273.15
+
+
+func _water_share() -> float:
+	var flow = _condenser_declared().get("water_flow")
+	return float(flow) / design_water if flow != null and design_water > 0.0 else 0.0
+
+
+## The charge loop's setpoint as a share of the file's.
+func _feed_share() -> float:
+	var charge := _loop("charge_loop")
+	return float(charge["setpoint"]["kg_per_s"]) / design_charge if not charge.is_empty() and design_charge > 0.0 else 0.0
+
+
 func _coolant_lost() -> bool:
 	return bool(_condenser_declared().get("coolant_lost", false))
 
@@ -1926,6 +2178,15 @@ func _readout(tick: int) -> String:
 				" AT CEILING" if bool(ran.get("at_ceiling", false)) else "", " total reflux" if _total_reflux() else "",
 				" drain shut" if _drain_shut() else "", " backed up %.0f%%" % (float(ran.get("flooded_share", 0.0)) * 100.0) if float(ran.get("flooded_share", 0.0)) > 0.0 else ""
 			]
+			if PLANTS[plant_key].has("pressure_loop"):
+				var water = ran.get("water")
+				line += "  tubes %.1f%% free%s  water %.0f C %.0f%% out %.1f C%s  feed %.2f kg/s  outlet %.2f C%s  coil %.1f C" % [
+					float(_loop("pressure_loop")["output"]) * 100.0, " MANUAL" if _loop_manual("pressure_loop") else "",
+					_water_c(), _water_share() * 100.0, float(water["outlet_k"]) - 273.15 if water is Dictionary else 0.0,
+					" BOILING" if water is Dictionary and bool(water.get("boiling", false)) else "",
+					float(_edge(charge_pipe_id)["stream"]["mass_flow"]), float(_node(furnace_id)["temperature_k"]) - 273.15,
+					" furnace MANUAL" if _loop_manual("outlet_loop") else "", _coil_k() - 273.15
+				]
 	elif PLANTS[plant_key].has("reboiler"):
 		if not _held():
 			line += "  reboiler free"
@@ -2031,7 +2292,9 @@ func _draw() -> void:
 		get_viewport_rect().size.x - 60, 15, 2, BAD if message_bad else GOOD
 	)
 	var keys := "Up/Down furnace   W/S reflux   E/D pumparounds   Space pause   [ ] speed"
-	if PLANTS[plant_key].has("overhead"):
+	if PLANTS[plant_key].has("pressure_loop"):
+		keys = "Up/Down furnace  O/L U/J water  A/Z feed  M H loops  W/S reflux  E/D R/F loops  T/G Y reboiler  C X V  Space [ ]"
+	elif PLANTS[plant_key].has("overhead"):
 		keys = "Up/Down furnace   W/S reflux   E/D loops' flow   R/F loops' return   T/G reboiler   Y free it   C cooling   X total reflux   V drain   Space pause   [ ] speed"
 	elif not pump_ids.is_empty():
 		keys = "F1–F5 pumps   Up/Down furnace   W/S reflux   E/D R/F loops   T/G Y reboiler   (all but F1–F5 untested here)   Space pause   [ ] speed"
@@ -2046,7 +2309,7 @@ func _draw() -> void:
 	# Both legends stop short of the panel, whose last lines reach this low.
 	Screen.legend(self, Vector2(30, 621), [
 		keys,
-		"start over:  1 crude unit   2 hot feed   3 overheated   4 stripped by steam   5 cold start-up   6 loops   7 trays   8 holdup   9 overfill   0 pumps at grade   - pumps lifted",
+		"start over:  1 crude unit   2 hot feed   3 overheated   4 stripped by steam   5 cold start-up   6 loops   7 trays   8 holdup   9 overfill   0 pumps at grade   - pumps lifted   = pressure",
 	], DIM, 16, 20.0, PANEL_X - 30.0 - 24.0)
 	if halted != "":
 		var stop := "HALTED — %s" % halted
@@ -2169,11 +2432,19 @@ func _draw_overhead_panel(y: float) -> float:
 	elif bool(ran.get("at_capacity", false)):
 		state = "  PRESSURE HIGH"
 		color = WARN
+	elif float(ran["pressure_pa"]) < 101325.0 and PLANTS[plant_key].has("pressure_loop"):
+		# Only the pressure loop in MANUAL on cold water reaches a vacuum; a
+		# sharp return from one can stop the plant (measured, §86.3; C38).
+		state = "  VACUUM: UNTESTED"
+		color = WARN
 	_text(Vector2(PANEL_X, y), "top %.2f bar (normal %.2f)%s" % [float(ran["pressure_pa"]) / 1.0e5, float(ran["set_pressure_pa"]) / 1.0e5, state], color)
 	y += 20
 	var lost := _coolant_lost()
-	_text(Vector2(PANEL_X, y), "condenser can take %.1f MW%s" % [float(ran["capacity_w"]) / 1.0e6, ": COOLING LOST" if lost else ""], BAD if lost else INK, 14)
-	y += 18
+	if PLANTS[plant_key].has("pressure_loop"):
+		y = _draw_loops_panel(y, ran)
+	else:
+		_text(Vector2(PANEL_X, y), "condenser can take %.1f MW%s" % [float(ran["capacity_w"]) / 1.0e6, ": COOLING LOST" if lost else ""], BAD if lost else INK, 14)
+		y += 18
 	_text(Vector2(PANEL_X, y), "relief %.0f %% open, %.1f kg/s to the flare" % [float(relief.get("opening", 0.0)) * 100.0, venting], BAD if venting > 0.0 else INK, 14)
 	y += 18
 	var flooded := float(ran.get("flooded_share", 0.0))
@@ -2183,6 +2454,42 @@ func _draw_overhead_panel(y: float) -> float:
 		WARN if _drain_shut() or _total_reflux() or flooded > 0.0 else INK,
 		14
 	)
+	return y
+
+
+## The pressure plant's lines (M89.3, §86.3), in place of the condenser's
+## one: what it can take and the share of its tubes its loop frees, and its
+## water. Returns the next line's y.
+func _draw_loops_panel(y: float, ran: Dictionary) -> float:
+	var pressure := _loop("pressure_loop")
+	var share := float(pressure.get("output", 1.0))
+	var words := "condenser can take %.1f MW, tubes %.0f %% free" % [float(ran["capacity_w"]) / 1.0e6, share * 100.0]
+	var color := INK
+	if _coolant_lost():
+		words += ": COOLING LOST"
+		color = BAD
+	elif _loop_manual("pressure_loop"):
+		words += " (MANUAL)"
+		color = WARN
+	elif share >= 0.9999:
+		words += ": ALL FREE"
+		color = WARN
+	elif share <= 0.0001:
+		words += ": ALL FLOODED"
+		color = WARN
+	_text(Vector2(PANEL_X, y), words, color, 14)
+	y += 18
+	var water = ran.get("water")
+	if water is Dictionary:
+		var boiling := bool(water.get("boiling", false))
+		var flow := _water_share()
+		_text(
+			Vector2(PANEL_X, y),
+			"cooling water %.0f °C in, %.0f %% of its flow, out %.1f °C%s" % [_water_c(), flow * 100.0, float(water["outlet_k"]) - 273.15, ": BOILING" if boiling else ""],
+			BAD if boiling or flow <= 0.0 else (WARN if not is_equal_approx(flow, 1.0) or not is_equal_approx(_water_c(), 35.0) else INK),
+			14
+		)
+		y += 18
 	return y
 
 
@@ -2218,6 +2525,32 @@ func _draw_furnace() -> void:
 	draw_polyline(PackedVector2Array([out, Vector2(260, out.y), Vector2(260, feed_y), Vector2(COLUMN_RECT.position.x, feed_y)]), PIPE, 6.0)
 	_text(FURNACE_RECT.position + Vector2(0, FURNACE_RECT.size.y + 20), "feed %s, %.0f kg/s" % [_c(_feed_k()), _feed_kg_s()], INK, 14)
 	_text(FURNACE_RECT.position + Vector2(0, FURNACE_RECT.size.y + 38), "%.0f %% flashes in the column" % (_flash() * 100.0), WARN if _flash() > 0.0 else DIM, 13)
+	_draw_feed_loops()
+
+
+## The pressure plant's furnace and feed loops (M89.3), in words beside the
+## furnace they work: the outlet loop above its name, the charge loop under
+## the feed's lines. Nothing on a plant without them.
+func _draw_feed_loops() -> void:
+	var outlet := _loop("outlet_loop")
+	if not outlet.is_empty():
+		var manual := _loop_manual("outlet_loop")
+		# Short: the column's pipes start a few px past it. The outlet itself
+		# is the feed's temperature, under the furnace.
+		_text(
+			FURNACE_RECT.position + Vector2(0, -44),
+			"its loop MANUAL: firing held" if manual else "its loop AUTO: outlet set %.0f °C" % (float(outlet["setpoint"]["k"]) - 273.15),
+			WARN if manual else DIM,
+			13
+		)
+	var charge := _loop("charge_loop")
+	if not charge.is_empty():
+		_text(
+			FURNACE_RECT.position + Vector2(0, FURNACE_RECT.size.y + 56),
+			"feed loop set %.1f kg/s (%.0f %%)" % [float(charge["setpoint"]["kg_per_s"]), _feed_share() * 100.0],
+			DIM if is_equal_approx(_feed_share(), 1.0) else WARN,
+			13
+		)
 
 
 ## On a plant with a level chart (M83): the furnace in words, the drum's and
@@ -2666,9 +2999,25 @@ func _draw_panel() -> void:
 		y += 18
 		_text(Vector2(PANEL_X, y), "reboiler held  %.0f–%.0f MW, or free" % [plant["reboiler_mw"][0], plant["reboiler_mw"][1]], DIM, 14)
 		return
-	y += 40
+	y += 24 if plant.has("pressure_loop") else 40
 	_text(Vector2(PANEL_X, y), "SAFE RANGE OF THE KEYS", DIM)
 	y += 22
+	if plant.has("pressure_loop"):
+		# Three lines, so the panel ends above the legend (M89.3).
+		_text(Vector2(PANEL_X, y), "furnace %.0f–%.0f MW, its loop %.0f–%.0f °C   reflux %.1f–%.0f" % [
+			plant["furnace_mw"][0], plant["furnace_mw"][1], plant["outlet_c"][0], plant["outlet_c"][1], plant["reflux"][0], plant["reflux"][1]
+		], DIM, 14)
+		y += 18
+		_text(Vector2(PANEL_X, y), "loops %.0f–%.0f %%, %+.0f/%+.0f K   reboiler held %.0f–%.0f MW, free" % [
+			plant["loop_flow"][0] * 100.0, plant["loop_flow"][1] * 100.0, plant["loop_return_k"][0], plant["loop_return_k"][1],
+			plant["reboiler_mw"][0], plant["reboiler_mw"][1]
+		], DIM, 14)
+		y += 18
+		_text(Vector2(PANEL_X, y), "water %.0f–%.0f °C, %.0f–%.0f %% of its flow   feed %.0f–%.0f %%" % [
+			plant["water_c"][0], plant["water_c"][1], plant["water_share"][0] * 100.0, plant["water_share"][1] * 100.0,
+			plant["feed_share"][0] * 100.0, plant["feed_share"][1] * 100.0
+		], DIM, 14)
+		return
 	if not region.is_empty():
 		_text(Vector2(PANEL_X, y), "measured, each key's edge set by the others:", DIM, 14)
 		y += 18

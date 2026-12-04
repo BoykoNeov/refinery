@@ -165,8 +165,8 @@ godot --headless --path . res://demo/pump.tscn --quit-after 20000 -- --auto [--p
 #   M77: [--save-at=120 --save-file=W:/temp/claude/<task>/pump.json], then [--continue --save-file=…] prints the same lines after 120 (F5/F9 save and load by hand)
 godot --path . res://demo/reactor.tscn       # the M57.5 reactor screen (keys on screen; 4 = M58 wall; 5/6 = M59 hydrogen)
 godot --headless --path . res://demo/reactor.tscn --quit-after 400000 -- --auto [--plant=trip|quench|wall|hydrogen|h2quench]
-godot --path . res://demo/column.tscn        # the M60.4 column screen (keys on screen; 1 crude unit, 2 hot feed, 3 overheated, 4 M64 stripped, 5 M66 cold, 6 M72 loops, 7 M73 trays, 8 M74 holdup, 9 M75 overfill, 0 / - M86 holding plants with product pumps, F1–F5 the pumps, their other keys on but untested and saying so, §84.7)
-godot --headless --path . res://demo/column.tscn --quit-after 40000 -- --auto [--plant=crude|hot|overheated|stripped|cold|loops|trays|holdup|overfill|pumps_grade|pumps_lifted]
+godot --path . res://demo/column.tscn        # the M60.4 column screen (keys on screen; 1 crude unit, 2 hot feed, 3 overheated, 4 M64 stripped, 5 M66 cold, 6 M72 loops, 7 M73 trays, 8 M74 holdup, 9 M75 overfill, 0 / - M86 holding plants with product pumps, F1–F5 the pumps, their other keys on but untested and saying so, §84.7; = M89 pressure plant: O/L U/J water, A/Z feed, M H the loops' modes, §86.3)
+godot --headless --path . res://demo/column.tscn --quit-after 40000 -- --auto [--plant=crude|hot|overheated|stripped|cold|loops|trays|holdup|overfill|pumps_grade|pumps_lifted|pressure]
 ```
 
 ## Testing
@@ -206,8 +206,8 @@ godot --headless --path . res://demo/column.tscn --quit-after 40000 -- --auto [-
 
 ## Current milestone
 
-Work only on the current milestone unless asked. **Current: M89 (opened 2026-11-24) — the plan `docs/plans/column-pressure-from-physics.md` Level 1b: the column's pressure a state held by a controlled flooded condenser, its level switchable (`docs/ROADMAP.md` M89)** (C30's base side is still open; C37, the six older crude units' product pumps; `docs/plans/` lists the review's plans; the user's aim, 2026-11-19: one complex plant that shows a fault spreading — next would be a screen finding its unit inside a bigger plant, and a plant joining the units).
-**Latest closed: M88 (2026-11-24)**: the map — a column's pipes join it in tray order (DEFERRED F11), and the field outgrows the screen (wheel zoom, right-drag scroll, Home fit; a plant inside the page drawn as before). Every close-out report is at the top of `docs/MILESTONES.md`; read the relevant one
+Work only on the current milestone unless asked. **Current: none — M89 closed; the plan `docs/plans/column-pressure-from-physics.md` goes on with 3 (the overhead's own drops) and 2.0 (the light-ends probe, put to the user); DEFERRED C38 (a vacuum breaker or make-up gas) offered as its own item** (C30's base side is still open; C37, the six older crude units' product pumps; `docs/plans/` lists the review's plans; the user's aim, 2026-11-19: one complex plant that shows a fault spreading — next would be a screen finding its unit inside a bigger plant, and a plant joining the units).
+**Latest closed: M89 (2026-12-04)**: a column's pressure from physics — a loop on a flooded condenser holds 1.8 bar against its cooling water (`crude_unit_pressure`, the column screen's `=` key; its feed and furnace on loops; the vacuum restore deferred, C38). Every close-out report is at the top of `docs/MILESTONES.md`; read the relevant one
 before touching that milestone's code. When a milestone closes, write its box at
 the top of `docs/MILESTONES.md` and update only the line above.
 

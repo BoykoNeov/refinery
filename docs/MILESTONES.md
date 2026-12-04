@@ -12,6 +12,40 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M89 is CLOSED (2026-12-04): a column's pressure from physics — a loop on a
+flooded condenser holds it, its level switchable (plan
+`docs/plans/column-pressure-from-physics.md` Level 1b).** Asked by the user
+(2026-11-23): "simulate 1.8 bar from physics, not as a given number". The
+1.8 bar is now a loop's setpoint; the pressure itself is a state, the vapour
+the column sends up against what its condenser condenses.
+- **The switch** (M89.0): `[fidelity] column_pressure` with a CLI override;
+  the older plants keep the given number, byte-identical.
+- **The loop** (M89.1): a PI loop on the top pressure floods the condenser's
+  tubes or frees them (Kister §17.2.2), resting at 1/(1 + margin) free; past
+  all free the pressure rises to the relief, and it may fall below its set.
+- **The cooling water** (M89.2): the condenser rated on its water's inlet
+  and flow, one temperature or ten zones along the condensing curve (a
+  switch, zones by default); water past 100 °C capped and shown boiling.
+- **The plant** (M89.3): `scenarios/crude_unit_pressure.toml`, the overfill
+  plant with the loop, the water at 1 000 kg/s from 35 °C, a 15 % spare (the
+  user's pick from a trial), its feed on a flow loop through a new feed valve
+  and its furnace on an outlet-temperature loop. Seven stories a solver:
+  warmer water and half the water held, the water lost to the relief and
+  restored, winter water, the feed halved with the firing following and
+  held (a fault spreading from feed to furnace to column), the loop in
+  manual. The column screen's `=` key with keys for the water, the feed and
+  both loops; its timeline turns the reboiler down to 72.5 MW when the feed
+  halves — the trays' measured window (the user: "do what is more
+  realistic"; the full 86.7 MW floods tray 12, 65 MW and less weeps).
+- **Measured range**: 62 of 64 corners and all 48 half-hour random walks ran.
+  The two refusals: a sharp return from a deep vacuum (0.30 bar), reached
+  only with the pressure loop in MANUAL on cold water; marked on screen
+  (`VACUUM: UNTESTED`), DEFERRED C38 (a vacuum breaker or make-up gas).
+- **Checked**: 76 older plants byte-identical on both solvers, 77 run; FAST
+  tier, clippy, fmt; the screen's timeline test; `map --auto` 77 plants.
+- **Next in the plan**: 3 (the overhead's own pressure drops), 2.0 (the
+  light-ends probe, put to the user); C38 offered as its own item.
+
 **M88 is CLOSED (2026-11-24): the map — a column's pipes in tray order, and a
 field bigger than the screen (DEFERRED F11).** Picked by the user
 (2026-11-20), both parts as one milestone. No Rust; `demo/map.gd`,

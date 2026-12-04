@@ -33475,3 +33475,81 @@ its gain (the first commit's five); the charge loop's gain (0.01) and its
 action, the valve's start, the supply's pressure, the furnace loop's
 tuning (back to 0.004 and 60 s) and its setpoint (352 °C, caught once the
 followed story read the outlet's end).
+
+**On the screen** (`demo/column.gd`, key `=`, `--plant=pressure`; replayed by
+`column_screen.rs`'s `slow_the_pressure_plant_timeline`). The overhead panel
+names what the condenser can take and the share of its tubes free (with
+`ALL FREE`, `ALL FLOODED`, `COOLING LOST`, `MANUAL`), and the water's inlet,
+its share of the flow and its outlet; the furnace side names its loop (AUTO
+and its setpoint, or MANUAL) and the feed loop's setpoint. New keys: O/L the
+water's inlet ±5 K, U/J its flow ±25 %, A/Z the feed ±10 %, M the pressure
+loop's mode, H the furnace loop's; Up/Down move the outlet's setpoint ±5 K in
+AUTO, the firing ±5 MW in MANUAL. Two ticks a frame: the water lost is the
+slowest stretch, 13.4 ms a tick.
+
+*The reboiler follows the feed* (the user, 2026-12-04, on a side note that the
+timeline's halved feed flooded tray 12 on screen: "do what is more
+realistic"). The plant's reboiler is held (§79), so halving the feed left it
+at 86.7 MW: the same heat on half the liquid took tray 12 to 134–154 % of jet
+flood. Turned down by half instead, the middle trays weep. Measured, the feed
+halved and the reboiler held at each duty, the trays read over the last
+3 000 ticks of 9 000:
+
+| reboiler [MW] | 43.3 | 50 | 55 | 60 | 65 | 70 | 75 | 86.7 |
+|---|---|---|---|---|---|---|---|---|
+| flooding | — | — | — | — | — | — | — | 12 |
+| weeping | 1–10, 12 | 1–8, 12 | 1–7, 12 | 3–6 | 3–5 | — | — | — |
+
+A window of about 70–75 MW, so a crude unit's turndown is bounded by its
+trays as a real one is. The timeline turns the reboiler to 72.5 MW (on the
+reboiler key's 2.5 MW grid) with each halving and back to 86.7 MW with the
+full feed; the test pins no tray flooding through the half feed and none
+weeping once settled.
+
+**The key range, measured** (probes, not tests:
+`tools/steptime/prototypes/m89_3/m89_3_probes.rs`).
+
+- *Corners*: 64 — the water's inlet 5 / 65 °C × its flow 0 / full × the feed
+  half / full × the furnace AUTO at 330 / 380 °C or MANUAL at 0 / 40 MW × the
+  pressure loop AUTO / MANUAL; 600 ticks, the change, 12 000 ticks, then the
+  water to 35 °C and both loops to AUTO, 3 000 more. 62 ran. In AUTO with
+  the water flowing, the pressure stays 1.77–2.66 bar (2.66 on 65 °C water,
+  every tube free). The water stopped: the relief vents 52–78 kg/s, the
+  pressure peaks near 3.66 bar, never at the ceiling (§80.5). The coil's
+  hottest, 546.7 °C, is MANUAL at 40 MW on half the feed: under its 550 °C,
+  no tubes burst. *The two refused*: 5 °C water at full flow, half the feed,
+  the pressure loop MANUAL, the furnace AUTO at 330 °C or MANUAL at 0 MW —
+  the column pulled down to 0.30–0.33 bar, and on the restore at tick
+  12 601 the heat-balance cascade refuses: "the trays' pressure drops still
+  moved … after 25 solves" (§78.9).
+- *The vacuum, swept* (the pressure loop MANUAL at rest, the furnace MANUAL
+  at 0 MW, half the feed; the inlet colder each row; restored by the water
+  to 35 °C, the loop to AUTO, or both):
+
+  | inlet | vacuum | water | AUTO | both |
+  |---|---|---|---|---|
+  | 5 °C | 0.305 bar | refused | refused | refused |
+  | 10 °C | 0.349 bar | refused | ran | refused |
+  | 15 °C | 0.400 bar | ran | ran | refused |
+  | 20 °C | 0.459 bar | ran | refused | ran |
+  | 25 °C | 0.525 bar | ran | ran | ran |
+
+  Not monotonic: a sharp return from deep vacuum, not the depth alone. Only
+  reached with the pressure loop taken out of AUTO; in AUTO the loop floods
+  tubes and the lowest any run read is 1.77 bar. A real column under vacuum
+  it was not built for is a hazard of its own, met by a vacuum breaker or
+  make-up gas; neither is modelled, so the case is recorded, not fixed here
+  (DEFERRED C38).
+- *Random walks*: 48 of 30 minutes, a random key each minute over every key
+  (furnace both ways, outlet setpoint, reflux, reboiler held or free, loops'
+  flow and return, the condenser's cut, total reflux, the drain, the water's
+  inlet and flow, the feed, both loops' modes). All 48 ran. The pressure
+  0.365–4.046 bar (the low with the pressure loop MANUAL on 5 °C water,
+  restored without a refusal); four walks at the ceiling for 100–2 030
+  ticks, each the cooling lost (the cut, or the water stopped) on top of a
+  heavy overhead (reflux 11.5, total reflux, hotter loops) — the relief at
+  full lift, the §80.5 alarm, as designed. The coil at most 412 °C.
+
+The screen marks the untested corner where it happens: the M key says MANUAL
+is untested on cold water, and the top line reads `VACUUM: UNTESTED` below
+one atmosphere.
