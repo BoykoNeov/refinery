@@ -12109,3 +12109,14 @@ line and the condenser, about 0.1–0.3 bar.
   48 random walks and the vacuum restore (C38) of
   `tools/steptime/prototypes/m90_2/m90_2_probes.rs`, and the screen's
   "not yet measured" mark taken off where they run.
+  - [x] *The search* — **landed 2026-12-07** (DESIGN §87.3): the first step
+    sized on last tick's measured slope (`HoldupState::pressure_slope`),
+    each trial's drum guessed from the tick's own trials; read only where
+    a drop is read, 77 of 77 other plants byte-identical on both solvers.
+    The cooling cut 59.7 → 22.0 ms a tick, restored 34.6 → 14.3, the
+    warmer water 12.3 → 4.7 (release). The old search had strayed up to
+    0.1 bar at the drum mid-fault (against a hundredth of its tolerance;
+    the new, 56 Pa), so the plant's figures moved: accepted by the user.
+    The twice-a-tick search every condenser column runs while its pressure
+    moves logged as C42.
+  - [ ] *The key range* — the probes above, printing each case as it ends.

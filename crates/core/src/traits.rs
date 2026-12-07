@@ -1077,6 +1077,13 @@ pub trait PressureTrials {
     /// The step's own refusal (a stage that does not converge at that
     /// pressure): a search point, not necessarily the tick's answer.
     fn trial(&mut self, pressure: Pascal) -> Result<PressureBalance, SimError>;
+    /// The balance's slope in the top's pressure where last tick settled
+    /// [W/Pa] (M90.3, docs/DESIGN.md §87.3), where the column measures one:
+    /// a hint the search sizes its first step on, never what it accepts a
+    /// pressure by. `None` (the default): the store alone.
+    fn slope_hint(&self) -> Option<WattPerPascal> {
+        None
+    }
 }
 
 /// How a column that declares its condenser finds its top pressure each

@@ -129,7 +129,16 @@ fn search(
     // (docs/DESIGN.md §80.2).
     let rising = residual < 0.0;
     let (end, toward) = if rising { (upper, 1.0) } else { (lower, -1.0) };
-    let mut distance = (residual.abs() / first.store.value())
+    // Where the column measured its balance's slope last tick (M90.3,
+    // docs/DESIGN.md §87.3), the step sized on it when it is the steeper:
+    // with an overhead drop the balance runs some hundred times the store's
+    // slope, and a step on the store lands thousands of pascals past the
+    // root, where the column's step may not converge.
+    let slope = match trials.slope_hint() {
+        Some(hint) => first.store.value().max(hint.value()),
+        None => first.store.value(),
+    };
+    let mut distance = (residual.abs() / slope)
         .min(BRACKET_RATE_PA_PER_S * tick)
         .max(PRESSURE_TOLERANCE);
     let mut near = (start, first);
@@ -377,5 +386,99 @@ mod tests {
             .unwrap()
             .value();
         assert_eq!(p, trials.floor);
+    }
+
+    /// A column whose balance runs `steepness` times its store (M90.3,
+    /// docs/DESIGN.md §87.3: an overhead drop's, about 250 times), whose
+    /// step does not converge more than `reach` [Pa] from its root, and
+    /// which measured last tick's slope as `hint` [W/Pa].
+    struct Steep {
+        root: f64,
+        steepness: f64,
+        reach: f64,
+        hint: Option<f64>,
+        trials: u32,
+        refused: u32,
+    }
+
+    impl PressureTrials for Steep {
+        fn previous(&self) -> Pascal {
+            Pascal(SET)
+        }
+        fn set_pressure(&self) -> Pascal {
+            Pascal(SET)
+        }
+        fn upper(&self) -> Pascal {
+            Pascal(3.52e5)
+        }
+        fn tick(&self) -> Seconds {
+            Seconds(0.1)
+        }
+        fn declared(&self) -> ColumnPressureLevel {
+            ColumnPressureLevel::Controlled
+        }
+        fn floor(&mut self) -> Result<Pascal, SimError> {
+            Ok(Pascal(0.5e5))
+        }
+        fn trial(&mut self, pressure: Pascal) -> Result<PressureBalance, SimError> {
+            self.trials += 1;
+            if (pressure.value() - self.root).abs() > self.reach {
+                self.refused += 1;
+                return Err(SimError::Numerical("a stage did not converge".into()));
+            }
+            Ok(PressureBalance {
+                residual: Watt(self.steepness * STORE * (pressure.value() - self.root)),
+                store: WattPerPascal(STORE),
+            })
+        }
+        fn slope_hint(&self) -> Option<WattPerPascal> {
+            self.hint.map(WattPerPascal)
+        }
+    }
+
+    /// The search on a steep balance, its root 300 Pa below last tick's
+    /// pressure: (the pressure [Pa], trials, trials refused).
+    fn steep(hint: Option<f64>) -> (f64, u32, u32) {
+        let mut trials = Steep {
+            root: SET - 300.0,
+            steepness: 250.0,
+            reach: 1.0e3,
+            hint,
+            trials: 0,
+            refused: 0,
+        };
+        let p = ControlledPressure
+            .top_pressure(&mut trials)
+            .unwrap()
+            .value();
+        (p, trials.trials, trials.refused)
+    }
+
+    /// **The search steps on last tick's slope where the column measured
+    /// one** (M90.3, docs/DESIGN.md §87.3): on a balance 250 times its store
+    /// the step on the store lands 10 kPa off, where the column's step does
+    /// not converge, and the search retreats three times; on the measured
+    /// slope it lands on the root. Neither answer moves past the tolerance,
+    /// and a hint wildly too steep or flatter than the store still finds
+    /// the root: the hint sizes the step, it never accepts a pressure.
+    #[test]
+    fn the_search_steps_on_last_ticks_slope() {
+        let root = SET - 300.0;
+        let (p, without, refused) = steep(None);
+        assert!((p - root).abs() <= PRESSURE_TOLERANCE, "{p}");
+        assert_eq!(refused, 3, "on the store alone");
+        let (p, with, refused) = steep(Some(250.0 * STORE));
+        assert!((p - root).abs() <= PRESSURE_TOLERANCE, "{p}");
+        assert_eq!(refused, 0, "on the measured slope");
+        assert!(with <= 3 && with + 4 <= without, "{with} against {without}");
+        for hint in [1.0e6 * STORE, 0.1 * STORE] {
+            let (p, _, _) = steep(Some(hint));
+            assert!((p - root).abs() <= PRESSURE_TOLERANCE, "{hint}: {p}");
+        }
+        assert_eq!(
+            steep(Some(0.1 * STORE)),
+            steep(None),
+            "flatter than the store"
+        );
     }
 }

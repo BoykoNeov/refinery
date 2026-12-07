@@ -33730,13 +33730,15 @@ plant is not the pressure plant: it is a column whose top runs at its drum's
 **The stories** (`column_overhead_plant.rs`, each one test per solver, the
 books closed every tick, ≤ 2.6e-10 kg/s and ≤ 5.6 W, the drop the top less
 the drum and the line's law by hand on the first tick's resistance within
-0.103 Pa every tick; both solvers alike to the printed digit):
+0.103 Pa every tick; both solvers alike to the printed digit; the figures
+as M90.3's faster search prints them, §87.3, the old search's having strayed
+by up to 0.1 bar mid-fault):
 
 - *Its spare*, the pressure plant's ladder kept: 10 K warmer held (the drum
-  peaks at 1.2402 bar and is back at its set, the loop 0.870 → 0.983 free);
-  15 K beaten (every tube free, the drum settled at 1.3188 bar, the top at
-  1.8602).
-- *Winter water* (1 °C): the drum dips to 1.2017 bar and the loop floods
+  peaks at 1.2414 bar and is back at its set, the loop 0.870 → 0.983 free);
+  15 K beaten (every tube free, the drum settled at 1.3199 bar, the top at
+  1.8614).
+- *Winter water* (1 °C): the drum dips to 1.2038 bar and the loop floods
   tubes (0.870 → 0.626 free) to hold it.
 - *The water lost and restored*, the relief lifting with the drop read (the
   untested branch of §87.1): one minute takes the top only to 3.51 bar,
@@ -33753,13 +33755,13 @@ the drum and the line's law by hand on the first tick's resistance within
 - *The feed halved, the gap closing*: the charge loop to half, the firing
   following. The line carries 81.9 kg/s at 5.16 kg/m³ and drops 0.328 bar,
   the top falling to 1.558 bar while the loop holds the drum (flooding tubes,
-  0.870 → 0.537 free).
-- *The pressure loop in manual*: water 10 K warmer takes the drum to 1.4635
-  bar (the top 1.9614); back in AUTO without a bump, the drum at its set in
+  0.870 → 0.530 free).
+- *The pressure loop in manual*: water 10 K warmer takes the drum to 1.4670
+  bar (the top 1.9646); back in AUTO without a bump, the drum at its set in
   five minutes.
 - *In manual on cold water*, the floor the drop raises (the other untested
   branch): water at 5 °C, twenty minutes; the drum falls below one
-  atmosphere, to 0.62 bar, while the top stays at 1.44; the vapour thinner
+  atmosphere, to 0.68 bar, while the top stays at 1.44; the vapour thinner
   (4.69 kg/m³), the drop grows past its rest, to 0.762 bar.
 
 *Checked.* Seven mutations, all caught: the drop, the drum at 1.8, the drop
@@ -33811,7 +33813,7 @@ it is back, the pressure search takes 20–27 trials a tick (the pressure
 plant's ~5), each 2–3 steps as the drum settles: 100–186 ms a tick
 (printed in 100-tick blocks; the screen's own `t=` lines read 151 ms at
 7 500, 76 ms at 9 600), about 3–5 frames a second for some three minutes of
-watching. Put to the user (2026-12-07): ship the plant so, the panel saying
+watching (M90.3 cut the moving stretches about 2.5 times, §87.3). Put to the user (2026-12-07): ship the plant so, the panel saying
 `SLOW: … ms a tick while the pressure moves fast (C40)` above 50 ms a tick,
 and the faster search next, M90.3 (DEFERRED C40). In the corpus the plant
 runs 6 000 ticks in 42 s on Newton and 45 s on the game solver (the
@@ -33834,3 +33836,109 @@ range heading reads "KEY RANGE: THE PRESSURE PLANT'S, NOT YET MEASURED
 HERE", and a halt says `\` starts it over (the user's rule: unmeasured keys
 marked, not locked). The stories above are this
 plant's measured cases.
+
+### 87.3 M90.3 — the faster pressure search (2026-12-07)
+
+DEFERRED C40: `crude_unit_overhead` ran 100–186 ms a tick on the screen while
+its pressure moved fast (§87.2). Measured first, trial by trial (a probe, not
+committed: every trial's pressure, residual and store, and every column step,
+through one story — at rest 100 ticks, the water 10 K warmer 600, back 600,
+the cooling cut 1 200, restored 3 000).
+
+**Where the time went.** Two causes, in this order:
+
+- *The bracket's first step, sized on the store, lands far past the root.*
+  At tick 1 400 of the cut the root lay 314 Pa from where the search
+  started, but `|r|/store` read 97 kPa; the step, capped at 10 kPa, landed
+  there, and regula falsi crept back from the far end over five or six
+  trials (206 465 → 204 418 → 202 568 → 201 318 Pa …). Restored, the step
+  landed where the column's step did not converge, so the search retreated
+  halfway three or four times (5.7 kPa → 354 Pa), every refused trial a
+  whole step or more of the column. The balance's slope where it settles
+  is not the store's (about 9.5 kW/Pa) but 1e5 to 1.2e7 W/Pa, some 10 to
+  1 200 times it (the drum moves 60–150 times the top within a tick,
+  §87.1).
+- *Each trial settles its drum in about three steps* (the first at a guess,
+  the second at the drum that step's vapour gives, the third the secant to
+  0.1 Pa), as the drum's own answer barely moves with the guess (its slope
+  about −0.08). Only a first guess within the tolerance saves a step.
+
+**Two changes, both read only where a drop is read** (a column with no drop,
+or its drop unread, runs as before to the bit: 77 of 77 plants byte-identical
+on both solvers; `crude_unit_overhead` alone moved).
+
+- *The search's first step on last tick's slope.* After each tick's search
+  the column keeps the balance's slope where it settled
+  (`HoldupState::pressure_slope` [W/Pa]: between the trial it settled on and
+  the nearest other trial at least 1 Pa away; kept from last tick when the
+  first trial was the answer or the top stood at its ceiling). The next
+  tick's search sizes its first step on the steeper of it and the store
+  (`PressureTrials::slope_hint`, a default method answering `None`, so the
+  store alone everywhere else). The hint only sizes the step: what the
+  search accepts is unchanged, a residual within the *store's* worth of the
+  1 Pa tolerance, so the answer's guarantee does not rest on the hint.
+- *The drum's first guess from this tick's own trials.* Every trial of a tick
+  steps from the same start, so the settled drum is one function of the
+  trial's top: the guess is the line through the two settled trials nearest
+  the new one (one trial: its drop; none: last tick's, as before). Worth
+  about a tenth of the steps on its own; most trials still take three.
+
+**Before and after** (release build; the story above; ms a tick, mean;
+trials and column steps a tick; Newton, the game solver's within 0.5 ms of
+it in every window):
+
+| window | before: ms | trials | steps | after: ms | trials | steps | pressure plant: ms |
+|---|---|---|---|---|---|---|---|
+| at rest (100) | 4.8 | 3.5 | 7.2 | 4.7 | 3.9 | 7.7 | 0.9 |
+| water 10 K warmer (600) | 12.3 | 4.2 | 13.3 | 4.7 | 4.1 | 8.2 | 3.0 |
+| back to 35 °C (600) | 13.1 | 4.0 | 14.8 | 4.7 | 4.0 | 8.0 | 2.9 |
+| cooling cut (1 200) | 59.7 | 15.0 | 35.0 | 22.0 | 10.1 | 22.9 | 12.3 |
+| restored (3 000) | 34.6 | 7.8 | 29.7 | 14.3 | 6.6 | 17.6 | 5.5 |
+
+The worst tick of the cut 242 → 77 ms. `column_overhead_plant.rs` (both
+solvers, 16 threads): 390 s → 148 s.
+
+**What stays slow, and why.** At rest the plant takes four trials a tick
+where the pressure plant takes one: its first trial lies about 0.04 Pa from
+the root but its residual is some hundreds of times the store's worth of a
+pascal, and accepting it on the measured slope would rest the 1 Pa
+guarantee on a hint. Not done. And every column's search runs twice a tick
+while its pressure moves, once per pass of the engine's re-solve of the
+zero-volume nodes' densities (`engine.rs`, `swept_density_change`): about
+half of the time left, on every plant with a condenser, and changing it moves
+every such plant (DEFERRED C42).
+
+**The old search's answers were not as good as its tolerance said.** The
+plant's printed figures moved by more than the 1 Pa a tick the search
+promises (the drum's peak on water 10 K warmer 1.2402 → 1.2414 bar; in
+manual on cold water the drum's lowest 0.6237 → 0.6754 bar). Measured
+against the same build with the search's tolerance a hundred times tighter
+(0.01 Pa), through the twenty minutes in manual on 5 °C water: the old
+search strayed from it by up to 10.4 kPa at the drum and 4.2 kPa at the top
+(at tick 1 532, mid-fall; the two agree again by twenty minutes, 67 668
+against 67 643 Pa), the new by at most 56 Pa and 22 Pa. Every figure the six
+Newton stories print, run at 0.01 Pa, is the new search's to its last
+printed digit. Why the old one strayed was not traced; the likely cause,
+not confirmed, is its first steps landing far past the root, where trials
+did not converge and the search retreated, on a balance hundreds of times
+steeper than the step it was sized on. The new figures are written
+into §87.2 (the user, 2026-12-07: "accept"); the rolling corpus baseline
+refreshed for this one plant.
+
+**Checked.** `column_pressure.rs`: on a balance 250 times its store whose
+step does not converge 1 kPa from its root, the search on the store alone
+retreats three times; on the measured slope it lands on the root, none
+refused, at most three trials; a hint wildly too steep, or flatter than the
+store, still finds the root (the latter on exactly the store's path).
+`column_overhead_plant.rs`: the slope is carried at rest (1.17e7 W/Pa) and
+with the cooling cut (6.7e6), and not on the pressure plant, nor on this
+plant with its drop unread or its pressure at `"limit"`. The story in
+manual on cold water now pins the drum's lowest within 500 Pa of the
+0.01 Pa run's 67 540 Pa (the old search: 62 368). M90.2's seven stories
+pass on both solvers; M90.1's unread-to-the-bit test passes. Six
+mutations: the slope not kept, the search ignoring it, the flatter of the
+two taken, and the slope not handed to the search (caught by the cold
+story's pin) all caught; two not, and why: the drum's guess back to last
+tick's drop costs only steps (a tenth), its answers within the settle's
+0.1 Pa; the slope read where the drop is unread is never reached, as
+nothing writes it there.

@@ -1261,6 +1261,7 @@ impl ColumnStep<'_> {
             condenser_ua: state.condenser_ua,
             drum_pressure: state.drum_pressure,
             overhead_resistance: state.overhead_resistance,
+            pressure_slope: state.pressure_slope,
         };
         Ok(Stepped {
             temperatures: u[..n].to_vec(),

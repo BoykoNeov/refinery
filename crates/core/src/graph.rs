@@ -1248,6 +1248,13 @@ pub struct HoldupState {
     /// tick: `G = Δp₀·ρ₀/ṁ₀²`. `None`, not serialized, without a drop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overhead_resistance: Option<crate::units::PerMeter4>,
+    /// The slope of the overhead's balance in the top's pressure where last
+    /// tick's search settled [W/Pa] (M90.3, docs/DESIGN.md §87.3): what the
+    /// next tick's search sizes its first step on. Read and written only
+    /// where the overhead's drop is read; `None`, and not serialized,
+    /// elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_slope: Option<WattPerPascal>,
 }
 
 /// The pressure a column runs at [Pa] (M75.1, docs/DESIGN.md §80.1): its

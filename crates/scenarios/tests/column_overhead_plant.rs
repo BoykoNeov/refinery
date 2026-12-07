@@ -565,6 +565,10 @@ fn cold_manual(solver: &str) {
     // A vacuum at the drum, the top still above one atmosphere; the vapour
     // thinner, the drop past its rest.
     assert!(lowest < 101_325.0, "{lowest}");
+    // The fall tracks a search a hundred times tighter (M90.3, §87.3): run
+    // at 0.01 Pa the drum's lowest is 67 540 Pa, and the search on the
+    // store alone, before the slope was carried, read 62 368.
+    assert!((lowest - 67_540.0).abs() < 500.0, "{lowest}");
     assert!(top > 101_325.0, "{top}");
     assert!(o.drop_pa > DROP, "{}", o.drop_pa);
 }
@@ -577,6 +581,53 @@ fn slow_in_manual_on_cold_water_the_drum_falls_newton() {
 #[test]
 fn slow_in_manual_on_cold_water_the_drum_falls_simple() {
     cold_manual("simple");
+}
+
+/// The overhead's store on this plant [W/Pa], about (M90.3, printed trial by
+/// trial, docs/DESIGN.md §87.3): the balance's least slope.
+const STORE: f64 = 9.5e3;
+
+/// **The search carries its slope from tick to tick, only where the drop is
+/// read** (M90.3, docs/DESIGN.md §87.3; DEFERRED C40): at rest and with the
+/// cooling cut, the column keeps the slope its balance settled on, some
+/// tens to hundreds of times the store's, which the next tick's search
+/// sizes its first step on. The pressure plant keeps none, and neither
+/// does this plant with its drop unread or its pressure at `"limit"`: they
+/// run, to the bit, as they ran before the slope was carried.
+#[test]
+fn the_search_carries_its_slope_where_the_drop_is_read() {
+    let mut engine = engine("newton");
+    run(&mut engine, 20);
+    let at_rest = state(&engine).pressure_slope.expect("at rest").value();
+    let node = column(&engine);
+    engine
+        .apply(Command::SetCondenserCooling { node, on: false })
+        .unwrap();
+    run(&mut engine, 20);
+    let cut = state(&engine).pressure_slope.expect("cooling cut").value();
+    println!("M90_3 the slope carried: at rest {at_rest:.4e} W/Pa, the cooling cut 20 ticks {cut:.4e} W/Pa (the store about {STORE:.1e})");
+    assert!(at_rest > 20.0 * STORE, "at rest: {at_rest}");
+    assert!(cut > 20.0 * STORE, "the cooling cut: {cut}");
+
+    let mut pressure_plant = engine_from(PRESSURE_PLANT, "newton");
+    run(&mut pressure_plant, 20);
+    assert_eq!(state(&pressure_plant).pressure_slope, None, "no drop");
+    type Cap = fn(&mut refinery_scenarios::ScenarioFile);
+    let caps: [(&str, Cap); 2] = [
+        ("overhead_drop none", |f| {
+            f.fidelity.overhead_drop_cap = Some("none".into())
+        }),
+        ("column_pressure limit", |f| {
+            f.fidelity.column_pressure_cap = Some("limit".into())
+        }),
+    ];
+    for (label, cap) in caps {
+        let mut file = refinery_scenarios::load_str(PLANT).unwrap();
+        cap(&mut file);
+        let mut engine = refinery_scenarios::build_engine(&file).unwrap();
+        run(&mut engine, 20);
+        assert_eq!(state(&engine).pressure_slope, None, "{label}");
+    }
 }
 
 /// **Every cap loads and runs** (the CLI's caps are never refused, §86.0):

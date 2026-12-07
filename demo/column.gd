@@ -531,7 +531,7 @@ const PLANTS := {
 		"range_ref": "§87.2",
 		# Its keys' range is the pressure plant's (§86.3), not yet measured on
 		# this one: the run was cut at the hour, its corners in the slow
-		# search, and moves to the faster search (M90.3, C40). Every key on,
+		# search; they run on M90.3's faster search (§87.3). Every key on,
 		# saying so (the user's rule: unmeasured keys marked, not locked).
 		"unmeasured": true,
 	},
@@ -839,7 +839,7 @@ var seen_raised := false
 ## the screen's own cost, printed on the `t=` line.
 var block_usec := 0
 ## The engine's cost a tick lately [ms], smoothed over about ten ticks: on the
-## overhead plant the panel says when it runs slow (M90.2, §87.2, C40).
+## overhead plant the panel says when it runs slow (M90.2, §87.2; M90.3, §87.3, C42).
 var tick_ms := 0.0
 ## The level chart's samples (M83), oldest first: [sample number, drum level
 ## %, base level %], one every LEVEL_SAMPLE_S of plant time; how many were
@@ -2532,9 +2532,10 @@ func _draw_overhead_panel(y: float) -> float:
 		y += 18
 		if tick_ms > 50.0:
 			# While the pressure moves fast (the water lost, or back) the
-			# pressure search takes ~22 tries a tick here, not ~5 (measured,
-			# §87.2): the screen slows; a faster search is the next step (C40).
-			_text(Vector2(PANEL_X, y), "SLOW: %.0f ms a tick while the pressure moves fast (C40)" % tick_ms, WARN, 14)
+			# pressure search takes ~10 tries a tick here after M90.3's
+			# faster search (§87.3; ~22 before), each ~2–3 steps as the drum
+			# settles, and runs twice a tick (C42): the screen can still slow.
+			_text(Vector2(PANEL_X, y), "SLOW: %.0f ms a tick while the pressure moves fast (C42)" % tick_ms, WARN, 14)
 			y += 18
 	else:
 		_text(Vector2(PANEL_X, y), "top %.2f bar (normal %.2f)%s" % [float(ran["pressure_pa"]) / 1.0e5, float(ran["set_pressure_pa"]) / 1.0e5, state], color)

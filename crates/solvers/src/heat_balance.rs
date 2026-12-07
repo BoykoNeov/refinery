@@ -1418,6 +1418,7 @@ fn starting_holdup(
         condenser_ua: None,
         drum_pressure: None,
         overhead_resistance: None,
+        pressure_slope: None,
     })
 }
 
@@ -1905,12 +1906,19 @@ fn stepped_pass(
             solved / 1.0e5
         )));
     };
+    let slope = trials
+        .line
+        // At the top's ceiling no root was bracketed: last tick's kept.
+        .filter(|_| solved < upper)
+        .and_then(|_| settled_slope(&trials.tried, index))
+        .or(state.pressure_slope);
     let (_, mut separation, balance, overhead) = trials.tried.swap_remove(index);
     let drum = overhead.map_or(solved, |overhead| overhead.drum_pressure.value());
     if let Some(next) = separation.holdup.as_mut() {
         next.column_pressure = Some(Pascal(solved));
         if overhead.is_some() {
             next.drum_pressure = Some(Pascal(drum));
+            next.pressure_slope = slope;
         }
     }
     let reading = CondenserReading {
@@ -1948,6 +1956,36 @@ fn stepped_pass(
     });
     Ok(separation)
 }
+
+/// The overhead's balance's slope in the top's pressure where the search
+/// settled [W/Pa] (M90.3, docs/DESIGN.md §87.3): between the trial it
+/// settled on (`tried[index]`) and the nearest other trial at least the
+/// search's tolerance away (the lower first on a tie). `None` where no
+/// other trial is that far (a tick answered at its first trial, which keeps
+/// last tick's) or the slope is not positive and finite.
+fn settled_slope(
+    tried: &[(f64, Separation, Balance, Option<OverheadReading>)],
+    index: usize,
+) -> Option<WattPerPascal> {
+    let (at, _, settled, _) = &tried[index];
+    tried
+        .iter()
+        .filter(|(other, _, _, _)| (other - at).abs() >= SLOPE_SPAN)
+        .min_by(|a, b| {
+            (a.0 - at)
+                .abs()
+                .total_cmp(&(b.0 - at).abs())
+                .then(a.0.total_cmp(&b.0))
+        })
+        .map(|(other, _, balance, _)| (balance.residual - settled.residual) / (other - at))
+        .filter(|slope| slope.is_finite() && *slope > 0.0)
+        .map(WattPerPascal)
+}
+
+/// The least span [Pa] two trials' pressures are measured over for the
+/// balance's slope (M90.3): the search's own tolerance, below which a
+/// step's convergence is a larger share of the residuals' difference.
+const SLOPE_SPAN: f64 = 1.0;
 
 /// The level a column ran at under a model of `level`, where it is below the
 /// one its own declarations support, `declared` (M89.0, M89.1;
@@ -2037,7 +2075,7 @@ impl ColumnTrials<'_, '_> {
         drum_before: f64,
         venting: Option<Venting>,
     ) -> Result<(Separation, OverheadReading), SimError> {
-        let mut guess = pressure - (self.previous - drum_before);
+        let mut guess = self.drum_guess(pressure, drum_before);
         let mut last: Option<(f64, f64)> = None;
         for _ in 0..MAX_DRUM_SOLVES {
             let separation = self.step_at(pressure, guess, venting)?;
@@ -2100,6 +2138,48 @@ impl ColumnTrials<'_, '_> {
     }
 }
 
+impl ColumnTrials<'_, '_> {
+    /// Where the drum's settle starts for a trial at top pressure `pressure`
+    /// [Pa] (M90.3, docs/DESIGN.md §87.3): within a tick every trial steps
+    /// from the same start, so the settled drum is one function of the
+    /// trial's top. With two trials settled this tick, the line through the
+    /// two nearest `pressure` (the lower first on a tie); with one, its
+    /// drop; with none, last tick's drop (`drum_before` [Pa], the drum last
+    /// tick). The drum moves some sixty times the top within a tick (§87.1),
+    /// so last tick's drop, on a trial a few hundred pascals off, started
+    /// the settle hundreds of pascals off, three to four steps a trial.
+    /// Clamped to `(0, pressure]`; the settle's secant takes it from there.
+    fn drum_guess(&self, pressure: f64, drum_before: f64) -> f64 {
+        let at_last_drop = pressure - (self.previous - drum_before);
+        let mut settled = self
+            .tried
+            .iter()
+            .filter_map(|(at, _, _, overhead)| {
+                overhead
+                    .as_ref()
+                    .map(|overhead| (*at, overhead.drum_pressure.value()))
+            })
+            .collect::<Vec<_>>();
+        settled.sort_by(|a, b| {
+            (a.0 - pressure)
+                .abs()
+                .total_cmp(&(b.0 - pressure).abs())
+                .then(a.0.total_cmp(&b.0))
+        });
+        settled.dedup_by(|a, b| a.0 == b.0);
+        let guess = match settled.as_slice() {
+            [] => at_last_drop,
+            [(at, drum)] => pressure - (at - drum),
+            [(a, drum_a), (b, drum_b), ..] => drum_a + (drum_b - drum_a) * (pressure - a) / (b - a),
+        };
+        if guess.is_finite() && guess > 0.0 && guess <= pressure {
+            guess
+        } else {
+            at_last_drop
+        }
+    }
+}
+
 /// The most steps a trial top pressure takes to settle its drum (M90.1).
 const MAX_DRUM_SOLVES: u32 = 12;
 
@@ -2126,6 +2206,12 @@ impl PressureTrials for ColumnTrials<'_, '_> {
 
     fn declared(&self) -> ColumnPressureLevel {
         self.condenser.declared
+    }
+
+    fn slope_hint(&self) -> Option<WattPerPascal> {
+        // Only where the drop is read (M90.3): unread, the column runs as
+        // the plant without it, to the bit.
+        self.line.and(self.state.pressure_slope)
     }
 
     fn floor(&mut self) -> Result<Pascal, SimError> {
