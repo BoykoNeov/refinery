@@ -12129,3 +12129,28 @@ line and the condenser, about 0.1–0.3 bar.
     (C43). Fixed in the engine: the nearer side of a pair either side of
     zero within 1 Pa; seed 8 then ran its 30 minutes; every plant
     byte-identical. The screen's "not yet measured" mark taken off.
+
+## M91 — the first joined-up plant: a crude unit feeding a hydrocracker; plan `docs/plans/crude-unit-hydrocracker.md`
+
+Taken 2026-12-08 (after M90: "the joined-up plant", and of three starts the
+user's pick, "crude unit + hydrocracker"): one plant in which an upset in
+the crude unit can be followed into the reactor, each unit's screen finding
+it inside the bigger plant.
+
+- [x] **M91.0** — the study (2026-12-08): scratch plants, not kept. One
+  chemistry model is enough (the crude unit has none; the bed's
+  hydrocracking), and the crude's heat model runs the bed. A draw line
+  cannot reach the bed (only pumps, coolers and check valves), so the bed
+  is fed from a drum the draw fills. The crude's cuts are inert in the bed
+  unless one is the cracker's feed lump: the gas oil cut named `vgo`
+  cracked (1.45 MW). The draw is 14.5 kg/s, a third of the bed's design,
+  and its heat capacity 1 950 against the lumps' 3 200: the bed must be
+  resized and its calm window measured again. Four choices put to the
+  user (the cuts into the cracker, the drum, which crude unit, hydrogen).
+- [ ] **M91.1** — the bed's window at its new size (a probe; the size put
+  to the user).
+- [ ] **M91.2** — the plant, `scenarios/crude_unit_hydrocracker.toml`, and
+  its stories.
+- [ ] **M91.3** — the column and reactor screens on the joined plant; the
+  map's layout.
+- [ ] **M91.4** — the key range.
