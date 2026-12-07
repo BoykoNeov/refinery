@@ -29,8 +29,8 @@ the friction its vapour meets on the way down to the drum.
   twice-a-tick search logged, C42.
 - **The key range** (M90.3, §87.4): 64 of 64 corners (the pressure plant's
   62), 15 of 15 vacuum restores (the drum down to 0.211 bar, monotonic in
-  the water), 48 of 48 walks once one engine fix was in: walk seed 8 had
-  refused at 3.59 bar, the drum's gap jumping 1.06 Pa across zero so no
+  the water), 47 of 48 walks; walk seed 8 refused at 3.59 bar and ran its
+  30 minutes on the engine fixed for it, the drum's gap jumping 1.06 Pa across zero so no
   guess met the settle's 0.1 Pa; now the nearer side of a pair either side
   of zero within 1 Pa is taken (C43, closed). The screen's "not yet
   measured" mark taken off; `VACUUM: UNTESTED` kept (C38: the vacuum is
