@@ -59,7 +59,7 @@ pub use enthalpy::{ConstantEnthalpy, LinearCpEnthalpy};
 pub use flash::{flash_isothermal, FlashResult};
 pub use four_lump::{FourLump, FourLumpParams};
 pub use heat_balance::HeatBalanceCascade;
-pub use hydrocracking::{Hydrocracking, HydrocrackingParams};
+pub use hydrocracking::{CutRanges, Hydrocracking, HydrocrackingCuts, HydrocrackingParams};
 pub use line_flash::{EquilibriumLineFlash, NoLineFlash};
 pub use molar::MoleFractions;
 pub use newton_flow::NewtonFlowSolver;

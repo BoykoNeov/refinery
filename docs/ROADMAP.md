@@ -12151,9 +12151,12 @@ it inside the bigger plant.
   cracker over the crude's own cuts; no feed drum, the engine changed so a
   draw line runs through a furnace and the bed; on the drum plant
   (`crude_unit_overhead`); with hydrogen (the bed's loop, M59).
-- [ ] **M91.1** — the cracker over cuts: Song 2017's lumps as boiling
-  ranges, a new reaction model (its range bounds and product spread put to
-  the user); reproducing `song_2017` on the four lumps to the bit.
+- [x] **M91.1** — the cracker over cuts — **landed 2026-12-08** (DESIGN
+  §88.1): `reactions = "hydrocracking_cuts"`, its cuts in
+  `[hydrocracking_cuts]`; Song 2017's lumps as ranges at 30 / 180 / 370 °C,
+  above 540 °C inert, what forms shared by declared shares (the user's
+  picks); the four-lump model to the bit on its four lumps; a hand
+  calculation with two cuts in a range; every plant byte-identical.
 - [ ] **M91.2** — a draw line through a furnace and a bed (DESIGN §67.13).
 - [ ] **M91.3** — hydrogen beside the crude: the loop on a draw-line bed,
   hydrogen and water in a crude slate under the column's heat model.

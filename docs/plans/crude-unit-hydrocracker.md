@@ -89,7 +89,7 @@ option every time); the user chose the larger, more realistic one each time:
 Engine first, each slice proven on a small fixture or a new test plant
 before the joined plant exists; no shipped plant's fingerprint may move.
 
-- **M91.1 the cracker over cuts.** A new reaction model (a name such as
+- **M91.1 the cracker over cuts — DONE 2026-12-08 (DESIGN §88.1).** A new reaction model (a name such as
   `reactions = "hydrocracking_cuts"`): Song 2017's four lumps (§62.3) become
   boiling RANGES; each cut of the slate belongs to the range its boiling
   point falls in; a range's cracking is Song's first-order network, its
@@ -102,6 +102,16 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   energy closed on a crude slate; a cut lighter than every range inert.
   The crude slates have no gas cut lighter than light naphtha (70 °C): the
   joined plant's file declares one.
+  *Answered by the user (2026-12-08)*: the ranges 30 / 180 / 370 °C (gas,
+  naphtha, distillate, the feed; chosen at common refinery cut points, not
+  from Song, whose lumps are named but not bounded; none on a shipped cut's
+  boiling point); a cut boiling above 540 °C (the residue) is not fed to the
+  cracker (a gas-oil hydrocracker is not built for residue); what forms in a
+  range is shared over its cuts by shares declared in the plant file. The
+  plant file lists the cuts that take part, each under its range (checked
+  against the range's bounds), every other member inert (hydrogen, water,
+  the residue). Checked first: the drum plant with a gas cut and hydrogen at
+  zero runs as shipped to the printed digit.
 - **M91.2 a draw line through a furnace and a bed.** Today a draw line is
   marched from the column through pumps, coolers and check valves to its
   store (§67.13, §84.3). Study the march and the load-time check first;

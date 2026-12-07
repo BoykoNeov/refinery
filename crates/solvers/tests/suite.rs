@@ -49,6 +49,8 @@ mod reference_halved_start;
 mod reference_held_reboiler;
 #[path = "reference/hydrocracking.rs"]
 mod reference_hydrocracking;
+#[path = "reference/hydrocracking_cuts.rs"]
+mod reference_hydrocracking_cuts;
 #[path = "reference/line_flash.rs"]
 mod reference_line_flash;
 #[path = "reference/orifice.rs"]

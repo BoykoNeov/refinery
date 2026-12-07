@@ -81,7 +81,7 @@
 //!   its products' figure. Everything cracked to gas is the hottest state a bed
 //!   can reach: `1 200 kJ/kg` over a `c̄p` of 3.2 kJ/(kg·K) is a rise of 375 K.
 
-use refinery_core::components::{Composition, Slate};
+use refinery_core::components::{Composition, Phase, Slate};
 use refinery_core::error::SimError;
 use refinery_core::traits::{Reaction, ReactionModel};
 use refinery_core::units::{JPerKg, Kelvin, Seconds};
@@ -219,30 +219,7 @@ impl Hydrocracking {
             naphtha: index("naphtha")?,
             gas: index("gas")?,
         };
-        for (i, k) in params.k_ref.iter().enumerate() {
-            if !k.is_finite() || *k < 0.0 {
-                return Err(SimError::Scenario(format!(
-                    "hydrocracking rate constant k{} = {k} must be finite and >= 0",
-                    i + 1
-                )));
-            }
-        }
-        if !params.e_act.is_finite() || params.h_form.iter().any(|h| !h.is_finite()) {
-            return Err(SimError::Scenario(
-                "hydrocracking activation energy and formation enthalpies must be finite".into(),
-            ));
-        }
-        let rates = exit_rates(&rate_matrix(&params.k_ref));
-        let cracking = &rates[..3];
-        let largest = cracking.iter().copied().fold(0.0, f64::max);
-        let smallest = cracking.iter().copied().fold(f64::INFINITY, f64::min);
-        if largest > 0.0 && largest - smallest < MIN_RATE_SPREAD * largest {
-            return Err(SimError::Scenario(format!(
-                "hydrocracking: the three cracking lumps' total rates ({:?} s⁻¹) all coincide; \
-                 the exact solution divides by their spread (docs/DESIGN.md §62.9)",
-                cracking
-            )));
-        }
+        check_params(&params)?;
         Ok(Self { params, lumps })
     }
 
@@ -260,6 +237,39 @@ impl Hydrocracking {
         }
         after
     }
+}
+
+/// A parameter set's refusals, shared by both models (M57.2; M91.1): a rate
+/// constant negative or not finite (it would run a path backwards); the
+/// activation energy or a formation enthalpy not finite; the three cracking
+/// lumps' total rates spread by less than [`MIN_RATE_SPREAD`] of the largest
+/// (the module note's refusal).
+fn check_params(params: &HydrocrackingParams) -> Result<(), SimError> {
+    for (i, k) in params.k_ref.iter().enumerate() {
+        if !k.is_finite() || *k < 0.0 {
+            return Err(SimError::Scenario(format!(
+                "hydrocracking rate constant k{} = {k} must be finite and >= 0",
+                i + 1
+            )));
+        }
+    }
+    if !params.e_act.is_finite() || params.h_form.iter().any(|h| !h.is_finite()) {
+        return Err(SimError::Scenario(
+            "hydrocracking activation energy and formation enthalpies must be finite".into(),
+        ));
+    }
+    let rates = exit_rates(&rate_matrix(&params.k_ref));
+    let cracking = &rates[..3];
+    let largest = cracking.iter().copied().fold(0.0, f64::max);
+    let smallest = cracking.iter().copied().fold(f64::INFINITY, f64::min);
+    if largest > 0.0 && largest - smallest < MIN_RATE_SPREAD * largest {
+        return Err(SimError::Scenario(format!(
+            "hydrocracking: the three cracking lumps' total rates ({:?} s⁻¹) all coincide; \
+             the exact solution divides by their spread (docs/DESIGN.md §62.9)",
+            cracking
+        )));
+    }
+    Ok(())
 }
 
 /// Add the chain `chain[..len]` (with its rate-constant product `product`) to
@@ -431,6 +441,256 @@ impl ReactionModel for Hydrocracking {
     }
 }
 
+/// The bounds of the cracker's boiling ranges over a slate's own cuts [°C]
+/// (M91.1, docs/DESIGN.md §88.1): gas below the first, naphtha to the second,
+/// distillate to the third, the feed above it. CHOSEN at common refinery cut
+/// points (the user, 2026-12-08): Song 2017 names its lumps (bottoms,
+/// distillate, naphtha, light ends) without bounding them. Half-open, the
+/// lower bound in the range, and none on a shipped cut's boiling point.
+pub const RANGE_BOUNDS_C: [f64; 3] = [30.0, 180.0, 370.0];
+
+/// The top of the feed range [°C] (M91.1): a cut boiling above it, a residue,
+/// is not fed to the cracker (a gas-oil hydrocracker is not built for one).
+/// CHOSEN with the bounds.
+pub const FEED_TOP_C: f64 = 540.0;
+
+/// The cuts that take part in the cracker over cuts (M91.1), each by name
+/// under its range: the feed's cuts crack at the vgo lump's rates; each
+/// lighter range's cuts crack at that lump's, and take the share [-] given of
+/// what forms in the range (the shares of a range sum to one). A slate member
+/// not named is inert and keeps its mass.
+#[derive(Debug, Clone, Default)]
+pub struct CutRanges {
+    /// The cuts boiling 370–540 °C.
+    pub feed: Vec<String>,
+    /// The cuts boiling 180–370 °C, with their shares.
+    pub distillate: Vec<(String, f64)>,
+    /// The cuts boiling 30–180 °C, with their shares.
+    pub naphtha: Vec<(String, f64)>,
+    /// The cuts boiling below 30 °C, with their shares.
+    pub gas: Vec<(String, f64)>,
+}
+
+/// A range as declared: its name, its cuts with their shares, its bounds
+/// [°C] (lower in, upper out).
+type RangeRule<'a> = (&'a str, &'a [(String, f64)], f64, f64);
+
+/// How far a range's shares may stray from one.
+const SHARE_TOLERANCE: f64 = 1e-9;
+
+/// Song 2017's four-lump network over a slate's own cuts (M91.1,
+/// docs/DESIGN.md §88.1): the lumps become boiling RANGES. A range's mass is
+/// the sum of its cuts', and evolves exactly as the lump does in
+/// [`Hydrocracking`], so the ranges' totals are the four-lump model's. Within
+/// a range every cut cracks at the range's one total rate, so each keeps
+/// `f·e^(−λτ)` of itself, and what forms in the range from heavier ones is
+/// shared over its cuts by the declared shares: the one rule chosen, not
+/// derived. On a slate of the four lumps, one cut to a range, it IS
+/// [`Hydrocracking`], to the bit.
+pub struct HydrocrackingCuts {
+    params: HydrocrackingParams,
+    /// Per range, in lump order `[feed, distillate, naphtha, gas]`: each cut's
+    /// slate index and its share of what forms in the range (zero in the feed
+    /// range, into which nothing forms).
+    ranges: [Vec<(usize, f64)>; 4],
+}
+
+impl HydrocrackingCuts {
+    /// The calibrated model (Song 2017's constants) over the cuts `cuts`.
+    ///
+    /// # Errors
+    /// As [`HydrocrackingCuts::with_params`].
+    pub fn song_2017(slate: &Slate, cuts: &CutRanges) -> Result<Self, SimError> {
+        Self::with_params(slate, cuts, HydrocrackingParams::song_2017())
+    }
+
+    /// The model with an explicit parameter set.
+    ///
+    /// # Errors
+    /// `SimError::Scenario` if a range names no cut; a cut is not in the
+    /// slate, is named twice, is not a liquid, or boils outside its range; a
+    /// share is negative or not finite, or a range's shares do not sum to one;
+    /// or for any of [`Hydrocracking::with_params`]'s parameter refusals.
+    pub fn with_params(
+        slate: &Slate,
+        cuts: &CutRanges,
+        params: HydrocrackingParams,
+    ) -> Result<Self, SimError> {
+        check_params(&params)?;
+        let feed: Vec<(String, f64)> = cuts.feed.iter().map(|n| (n.clone(), 0.0)).collect();
+        let named: [RangeRule; 4] = [
+            ("feed", &feed, RANGE_BOUNDS_C[2], FEED_TOP_C),
+            (
+                "distillate",
+                &cuts.distillate,
+                RANGE_BOUNDS_C[1],
+                RANGE_BOUNDS_C[2],
+            ),
+            (
+                "naphtha",
+                &cuts.naphtha,
+                RANGE_BOUNDS_C[0],
+                RANGE_BOUNDS_C[1],
+            ),
+            ("gas", &cuts.gas, f64::NEG_INFINITY, RANGE_BOUNDS_C[0]),
+        ];
+        let refuse = |what: String| {
+            SimError::Scenario(format!(
+                "reactions = \"hydrocracking_cuts\": {what} (docs/DESIGN.md §88.1)"
+            ))
+        };
+        let mut seen: Vec<usize> = Vec::new();
+        let mut ranges: [Vec<(usize, f64)>; 4] = Default::default();
+        for (range, (name, members, low_c, high_c)) in named.iter().enumerate() {
+            if members.is_empty() {
+                return Err(refuse(format!(
+                    "the {name} range names no cut; every range needs one, as the network \
+                     cracks into each"
+                )));
+            }
+            let mut total = 0.0;
+            for (cut, share) in members.iter() {
+                let index = slate.index_of(cut).ok_or_else(|| {
+                    refuse(format!(
+                        "the {name} range names '{cut}', which is not in the slate"
+                    ))
+                })?;
+                if seen.contains(&index) {
+                    return Err(refuse(format!(
+                        "'{cut}' is named twice; a cut belongs to one range"
+                    )));
+                }
+                seen.push(index);
+                let member = slate.get(index);
+                if member.phase != Phase::Liquid {
+                    return Err(refuse(format!(
+                        "'{cut}' is not a liquid; the cracker's cuts are the oil's"
+                    )));
+                }
+                // Half-open: the lower bound in the range.
+                let tb_c = member.tb.value() - 273.15;
+                if !(tb_c >= *low_c && tb_c < *high_c) {
+                    return Err(refuse(format!(
+                        "'{cut}' boils at {tb_c:.1} °C, outside the {name} range \
+                         ({low_c} to {high_c} °C)"
+                    )));
+                }
+                if !share.is_finite() || *share < 0.0 {
+                    return Err(refuse(format!(
+                        "'{cut}' has a share of {share}; a share is >= 0"
+                    )));
+                }
+                total += share;
+                ranges[range].push((index, *share));
+            }
+            if range > 0 && (total - 1.0).abs() > SHARE_TOLERANCE {
+                return Err(refuse(format!(
+                    "the {name} range's shares sum to {total}; what forms in a range is shared \
+                     over its cuts, so they sum to one"
+                )));
+            }
+        }
+        Ok(Self { params, ranges })
+    }
+}
+
+impl ReactionModel for HydrocrackingCuts {
+    fn name(&self) -> &'static str {
+        "hydrocracking_cuts"
+    }
+
+    fn react(
+        &self,
+        feed: &Composition,
+        temperature: Kelvin,
+        tau: Seconds,
+        _slate: &Slate,
+    ) -> Result<Reaction, SimError> {
+        let tau = tau.value();
+        if tau.is_nan() || tau < 0.0 {
+            return Err(SimError::Numerical(format!(
+                "hydrocracking residence time tau = {tau} s must be >= 0 (+inf allowed)"
+            )));
+        }
+        if !temperature.value().is_finite() || temperature.value() <= 0.0 {
+            return Err(SimError::Numerical(format!(
+                "hydrocracking at {} K: the rates need a finite absolute temperature",
+                temperature.value()
+            )));
+        }
+        let f = feed.fractions();
+        // Each range's mass, its cuts' sum (a lone cut's fraction exactly).
+        let mut before: Lumps = [0.0; 4];
+        for (total, members) in before.iter_mut().zip(&self.ranges) {
+            for &(cut, _) in members {
+                *total += f[cut];
+            }
+        }
+        let m = rate_matrix(&self.params.at(temperature));
+        let after = Hydrocracking::evolve(&before, &m, tau);
+
+        // The ranges' total, checked as the four-lump model checks its lumps'.
+        let (sum_in, sum_out): (f64, f64) = (before.iter().sum(), after.iter().sum());
+        if !sum_out.is_finite() || (sum_out - sum_in).abs() > 1e-9 {
+            return Err(SimError::Numerical(format!(
+                "hydrocracking did not conserve the ranges' mass: {sum_in} in, {sum_out} out \
+                 after tau = {tau} s at {} K",
+                temperature.value()
+            )));
+        }
+
+        // Each range back onto its cuts: a lone cut takes the range's new mass;
+        // several keep `f·e^(−λτ)` each (the range's one rate) and share what
+        // formed. Inert members keep their fractions.
+        let rates = exit_rates(&m);
+        let mut weights = f.to_vec();
+        for (range, members) in self.ranges.iter().enumerate() {
+            if let [(cut, _)] = members.as_slice() {
+                weights[*cut] = after[range];
+                continue;
+            }
+            let survive = chain_weight(&mut [rates[range]], tau);
+            let kept: f64 = members.iter().map(|&(cut, _)| f[cut] * survive).sum();
+            let formed = after[range] - kept;
+            // What formed cannot be negative; rounding can put it a few ulps
+            // under zero when nothing did.
+            let formed = if formed < 0.0 { 0.0 } else { formed };
+            for &(cut, share) in members {
+                weights[cut] = f[cut] * survive + share * formed;
+            }
+        }
+        let products = Composition::from_weights(&weights).map_err(|e| {
+            SimError::Numerical(format!("hydrocracking products are not a composition: {e}"))
+        })?;
+
+        // Heat of reaction over the ranges, in lump order, as the four-lump
+        // model sums it: path-independent, and zero when nothing reacted.
+        let dh_rxn: f64 = (0..4)
+            .map(|i| (after[i] - before[i]) * self.params.h_form[i])
+            .sum();
+        Ok(Reaction {
+            products,
+            dh_rxn: JPerKg(dh_rxn),
+        })
+    }
+
+    /// Every cut to every cut of a lighter range, in slate indices: mass moves
+    /// only down the ranges (M59.3's ordering of a hydrogen table reads it).
+    fn paths(&self) -> Vec<(usize, usize)> {
+        let mut paths = Vec::new();
+        for (range, members) in self.ranges.iter().enumerate() {
+            for &(from, _) in members {
+                for lighter in &self.ranges[range + 1..] {
+                    for &(to, _) in lighter {
+                        paths.push((from, to));
+                    }
+                }
+            }
+        }
+        paths
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +717,231 @@ mod tests {
                 .collect(),
         )
         .expect("test slate")
+    }
+
+    /// A slate of named cuts at their boiling points [°C], every other figure
+    /// alike (M91.1).
+    fn cut_slate(cuts: &[(&str, f64)]) -> Slate {
+        Slate::new(
+            cuts.iter()
+                .map(|(n, tb_c)| PseudoComponent {
+                    name: (*n).into(),
+                    tb: Kelvin(tb_c + 273.15),
+                    molar_mass: KgPerMol(0.2),
+                    density: Some(KgPerM3(800.0)),
+                    phase: Phase::Liquid,
+                    cp: JPerKgK(3200.0),
+                    cp_shape: None,
+                    dh_vap: None,
+                    cp_vapour: None,
+                    free_water: false,
+                })
+                .collect(),
+        )
+        .expect("test slate")
+    }
+
+    /// The four lumps at their own boiling points, one cut to a range, plus
+    /// an inert, in an order that is not the model's.
+    fn four_lump_cuts() -> (Slate, CutRanges) {
+        let slate = cut_slate(&[
+            ("gas", -10.0),
+            ("naphtha", 120.0),
+            ("steam", 100.0),
+            ("vgo", 450.0),
+            ("distillate", 260.0),
+        ]);
+        let one = |n: &str| vec![(n.to_string(), 1.0)];
+        let cuts = CutRanges {
+            feed: vec!["vgo".into()],
+            distillate: one("distillate"),
+            naphtha: one("naphtha"),
+            gas: one("gas"),
+        };
+        (slate, cuts)
+    }
+
+    /// One cut to a range, the cracker over cuts IS the four-lump model, to
+    /// the bit: every product fraction and the heat of reaction, over feeds,
+    /// bed temperatures and residence times from zero to infinite.
+    #[test]
+    fn on_the_four_lumps_the_cut_model_is_the_lump_model_to_the_bit() {
+        let (slate, cuts) = four_lump_cuts();
+        let lumps = Hydrocracking::song_2017(&slate).unwrap();
+        let over_cuts = HydrocrackingCuts::song_2017(&slate, &cuts).unwrap();
+        let feeds = [
+            [0.0, 0.0, 0.0, 1.0, 0.0],
+            [0.1, 0.2, 0.05, 0.4, 0.25],
+            [0.0, 0.5, 0.0, 0.0, 0.5],
+            [0.3, 0.0, 0.7, 0.0, 0.0],
+        ];
+        for weights in feeds {
+            let feed = Composition::from_weights(&weights).unwrap();
+            for t in [500.0, 600.0, T_REF_K, 700.0, 900.0] {
+                for tau in [0.0, 1.0, 360.0, 3600.0, 36_000.0, f64::INFINITY] {
+                    let a = lumps.react(&feed, Kelvin(t), Seconds(tau), &slate).unwrap();
+                    let b = over_cuts
+                        .react(&feed, Kelvin(t), Seconds(tau), &slate)
+                        .unwrap();
+                    let bits = |c: &Composition| {
+                        c.fractions()
+                            .iter()
+                            .map(|x| x.to_bits())
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(
+                        bits(&a.products),
+                        bits(&b.products),
+                        "{weights:?} at {t} K, {tau} s"
+                    );
+                    assert_eq!(a.dh_rxn.value().to_bits(), b.dh_rxn.value().to_bits());
+                }
+            }
+        }
+        assert_eq!(
+            lumps.paths(),
+            over_cuts.paths(),
+            "the same paths in the same order"
+        );
+    }
+
+    /// The cuts as declared are checked at load: a range with no cut, a cut
+    /// outside its range's bounds (the residue above 540 °C, a naphtha at the
+    /// 180 °C bound itself), a gas, a cut named twice, a missing one, shares
+    /// not summing to one.
+    #[test]
+    fn the_cuts_are_checked_against_their_ranges() {
+        let slate = cut_slate(&[
+            ("light_ends", -10.0),
+            ("light_naphtha", 70.0),
+            ("heavy_naphtha", 180.0),
+            ("kerosene", 220.0),
+            ("gas_oil", 380.0),
+            ("residue", 560.0),
+        ]);
+        let good = CutRanges {
+            feed: vec!["gas_oil".into()],
+            distillate: vec![("kerosene".into(), 1.0)],
+            naphtha: vec![("light_naphtha".into(), 1.0)],
+            gas: vec![("light_ends".into(), 1.0)],
+        };
+        assert!(HydrocrackingCuts::song_2017(&slate, &good).is_ok());
+        let refused = |cuts: CutRanges, words: &str| {
+            let e = HydrocrackingCuts::song_2017(&slate, &cuts)
+                .err()
+                .expect(words)
+                .to_string();
+            assert!(e.contains(words), "{e}");
+        };
+        refused(
+            CutRanges {
+                gas: vec![],
+                ..good.clone()
+            },
+            "the gas range names no cut",
+        );
+        refused(
+            CutRanges {
+                feed: vec!["gas_oil".into(), "residue".into()],
+                ..good.clone()
+            },
+            "outside the feed range",
+        );
+        refused(
+            CutRanges {
+                naphtha: vec![("light_naphtha".into(), 0.5), ("heavy_naphtha".into(), 0.5)],
+                ..good.clone()
+            },
+            "outside the naphtha range",
+        );
+        refused(
+            CutRanges {
+                feed: vec!["kerosene".into()],
+                ..good.clone()
+            },
+            "outside the feed range",
+        );
+        refused(
+            CutRanges {
+                distillate: vec![("kerosene".into(), 0.5), ("kerosene".into(), 0.5)],
+                ..good.clone()
+            },
+            "named twice",
+        );
+        refused(
+            CutRanges {
+                feed: vec!["vgo".into()],
+                ..good.clone()
+            },
+            "not in the slate",
+        );
+        refused(
+            CutRanges {
+                distillate: vec![("kerosene".into(), 0.9)],
+                ..good.clone()
+            },
+            "sum to 0.9",
+        );
+        refused(
+            CutRanges {
+                distillate: vec![("kerosene".into(), f64::NAN)],
+                ..good.clone()
+            },
+            "a share is >= 0",
+        );
+        let mut gas = PseudoComponent {
+            ..slate.get(0).clone()
+        };
+        gas.phase = Phase::Gas;
+        gas.name = "hydrogen".into();
+        let with_hydrogen = Slate::new(vec![
+            gas,
+            slate.get(1).clone(),
+            slate.get(3).clone(),
+            slate.get(4).clone(),
+        ])
+        .unwrap();
+        let e = HydrocrackingCuts::song_2017(
+            &with_hydrogen,
+            &CutRanges {
+                gas: vec![("hydrogen".into(), 1.0)],
+                ..good.clone()
+            },
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(e.contains("not a liquid"), "{e}");
+    }
+
+    /// A member the cuts do not name keeps its mass, whatever the bed does,
+    /// and the residue above the feed's top is one.
+    #[test]
+    fn an_unnamed_member_is_inert() {
+        let slate = cut_slate(&[
+            ("light_ends", -10.0),
+            ("light_naphtha", 70.0),
+            ("kerosene", 220.0),
+            ("gas_oil", 380.0),
+            ("residue", 560.0),
+        ]);
+        let cuts = CutRanges {
+            feed: vec!["gas_oil".into()],
+            distillate: vec![("kerosene".into(), 1.0)],
+            naphtha: vec![("light_naphtha".into(), 1.0)],
+            gas: vec![("light_ends".into(), 1.0)],
+        };
+        let model = HydrocrackingCuts::song_2017(&slate, &cuts).unwrap();
+        let feed = Composition::from_weights(&[0.0, 0.0, 0.0, 0.7, 0.3]).unwrap();
+        let out = model
+            .react(&feed, Kelvin(700.0), Seconds(36_000.0), &slate)
+            .unwrap();
+        assert_eq!(
+            out.products.fractions()[4],
+            0.3,
+            "the residue passes through"
+        );
+        assert!(out.products.fractions()[3] < 0.7, "the gas oil cracks");
     }
 
     fn slate() -> Slate {

@@ -135,6 +135,8 @@ mod heat_recovery_reference;
 mod held_reboiler_reference;
 #[path = "hydrocracker_reference.rs"]
 mod hydrocracker_reference;
+#[path = "hydrocracking_cuts_plant.rs"]
+mod hydrocracking_cuts_plant;
 #[path = "hydrogen_leak_reference.rs"]
 mod hydrogen_leak_reference;
 #[path = "hydrogen_quench_reference.rs"]

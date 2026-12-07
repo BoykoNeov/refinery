@@ -325,12 +325,38 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
         // Four-lump VGO hydrocracking (M57.2), solved exactly at every
         // residence time, so it may sit in a catalyst bed (docs/DESIGN.md §62.3).
         "hydrocracking" => Box::new(refinery_solvers::Hydrocracking::song_2017(&slate)?),
+        // The same network over the slate's own cuts, by boiling range (M91.1,
+        // docs/DESIGN.md §88.1), the cuts named in `[hydrocracking_cuts]`.
+        "hydrocracking_cuts" => {
+            let Some(table) = &scenario.hydrocracking_cuts else {
+                return Err(SimError::Scenario(
+                    "reactions = \"hydrocracking_cuts\" needs a [hydrocracking_cuts] table                      naming the cuts that take part, by range (docs/DESIGN.md §88.1)"
+                        .into(),
+                ));
+            };
+            let shares = |range: &BTreeMap<String, f64>| {
+                range.iter().map(|(cut, share)| (cut.clone(), *share)).collect()
+            };
+            let cuts = refinery_solvers::CutRanges {
+                feed: table.feed.clone(),
+                distillate: shares(&table.distillate),
+                naphtha: shares(&table.naphtha),
+                gas: shares(&table.gas),
+            };
+            Box::new(refinery_solvers::HydrocrackingCuts::song_2017(&slate, &cuts)?)
+        }
         other => {
             return Err(SimError::Scenario(format!(
-                "unknown reaction model '{other}' (valid: none, lookup, fcc, hydrocracking)"
+                "unknown reaction model '{other}' (valid: none, lookup, fcc, hydrocracking,                  hydrocracking_cuts)"
             )))
         }
     };
+    if scenario.hydrocracking_cuts.is_some() && reactions.name() != "hydrocracking_cuts" {
+        return Err(SimError::Scenario(format!(
+            "a [hydrocracking_cuts] table with reactions = \"{}\": only the cracker over cuts              reads it, so it would change nothing (docs/DESIGN.md §88.1)",
+            scenario.fidelity.reactions
+        )));
+    }
     order_uptake(scenario, &slate, reactions.as_ref())?;
 
     // Read on every plant, so an unknown or unread level is refused whatever

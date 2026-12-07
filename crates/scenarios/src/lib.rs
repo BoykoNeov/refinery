@@ -21,8 +21,8 @@ mod validate;
 pub use build::build_engine;
 pub use schema::{
     load_str, ActuatorDef, CascadeDef, ComponentDef, ControlDef, DrawDef, ExchangerDef, Fidelity,
-    LoopActuatorDef, MeasurementDef, Meta, NodeDef, PipeDef, ScenarioFile, Simulation,
-    TripActionDef, TripDef,
+    HydrocrackingCutsDef, LoopActuatorDef, MeasurementDef, Meta, NodeDef, PipeDef, ScenarioFile,
+    Simulation, TripActionDef, TripDef,
 };
 
 #[cfg(test)]

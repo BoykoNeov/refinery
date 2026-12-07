@@ -38,6 +38,27 @@ pub struct ScenarioFile {
     /// snapshot field both vanish.
     #[serde(default)]
     pub trips: Vec<TripDef>,
+    /// The cuts the cracker over cuts takes, by range (M91.1, docs/DESIGN.md
+    /// §88.1): read with `reactions = "hydrocracking_cuts"` and refused with
+    /// any other model (a table that changes nothing). Absent on every file
+    /// before M91.
+    #[serde(default)]
+    pub hydrocracking_cuts: Option<HydrocrackingCutsDef>,
+}
+
+/// `[hydrocracking_cuts]` (M91.1, docs/DESIGN.md §88.1): the cuts that take
+/// part in the cracker over a slate's own cuts, by NAME under their boiling
+/// range (the feed 370–540 °C, distillate 180–370, naphtha 30–180, gas below
+/// 30). The feed's cuts are a list; each lighter range's a table of each cut's
+/// share [-] of what forms in the range, summing to one. Any member not named
+/// is inert. **`deny_unknown_fields`**.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HydrocrackingCutsDef {
+    pub feed: Vec<String>,
+    pub distillate: BTreeMap<String, f64>,
+    pub naphtha: BTreeMap<String, f64>,
+    pub gas: BTreeMap<String, f64>,
 }
 
 /// One `[[components]]` entry: a boiling-point cut.
@@ -194,7 +215,8 @@ pub struct Fidelity {
     /// permissiveness `reactions` already has toward a plant with no reactor.
     #[serde(default = "default_constant")]
     pub thermo: String,
-    /// "none" (M1) | "lookup" (M4.1) | "fcc" (M4.2) | "hydrocracking" (M57.2).
+    /// "none" (M1) | "lookup" (M4.1) | "fcc" (M4.2) | "hydrocracking" (M57.2)
+    /// | "hydrocracking_cuts" (M91.1, its cuts in `[hydrocracking_cuts]`).
     #[serde(default = "default_none")]
     pub reactions: String,
     /// "cut_point" (M3.2) | "cascade" (M7.3) | "heat_balance" (M60).

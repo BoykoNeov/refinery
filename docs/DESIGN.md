@@ -34043,3 +34043,83 @@ a pascal of the jump and returns what the step ran there (refused before the
 fix); a 100 Pa jump still refuses; a smooth drum settles within its
 tolerance as before. Every plant byte-identical on both solvers against the
 rolling baseline (the corpus).
+
+## 88. The first joined-up plant: a crude unit feeding a hydrocracker (M91)
+
+The user's pick (2026-12-08) for the first plant joining units: the drum
+plant's crude unit (`crude_unit_overhead`, §87) with its gas oil cracked in
+a hydrocracker bed in its hydrogen loop (§62, §64), so that an upset in the
+crude unit can be followed into the reactor. Plan:
+`docs/plans/crude-unit-hydrocracker.md`. The study (M91.0, scratch plants)
+found the blockers: a column's draw line holds only pumps, coolers and check
+valves (§67.13), and the four-lump cracker (§62.3) cracks only the slate
+members named as its lumps, every crude cut inert to it. The user chose
+(2026-12-08), each time over a smaller option: a cracker over the crude's
+own cuts; the draw line through a furnace and the bed, no feed drum; the
+drum plant as base; hydrogen.
+
+### 88.1 M91.1 — the cracker over a slate's own cuts (2026-12-08)
+
+`reactions = "hydrocracking_cuts"` (`HydrocrackingCuts`, beside
+`Hydrocracking` in `solvers/src/hydrocracking.rs`), its cuts in the plant
+file:
+
+```toml
+[hydrocracking_cuts]
+feed = ["gas_oil"]                                      # 370–540 °C
+distillate = { kerosene = 0.4, diesel = 0.6 }           # 180–370 °C
+naphtha = { light_naphtha = 0.4, heavy_naphtha = 0.6 }  # 30–180 °C
+gas = { light_ends = 1.0 }                              # below 30 °C
+```
+
+**Song 2017's lumps become boiling ranges.** Its four lumps (bottoms,
+distillate, naphtha, light ends) are named, not bounded, in the sources
+(§62.3); the bounds are CHOSEN at common refinery cut points (the user's
+pick): 30, 180 and 370 °C, half-open (the lower bound in), none on a shipped
+cut's boiling point (the heavy naphtha's 150 sits inside). A cut above
+540 °C, a residue, is not fed to the cracker (a gas-oil hydrocracker is not
+built for one; the user's pick): no range takes it.
+
+**The method.** A range's mass is its cuts' sum and evolves as the lump does
+(the same Bateman chains, `Hydrocracking::evolve`), so the ranges' totals
+are the four-lump model's exactly. Within a range every cut cracks at the
+range's one total rate `λ`, so each keeps `f·e^(−λτ)` of itself; what forms
+in the range from heavier ones, the range's new total less what its cuts
+kept, is shared over its cuts by the declared shares (the user's pick, over
+"like the feed's own mix", which cannot form a cut absent from the feed and
+has nothing to go by in the empty gas range, and "equal by mass"). That
+rule is chosen, not derived. A range of one cut takes the range's new total
+directly. The heat of reaction is summed over the ranges in lump order, as
+the four-lump model sums it. `paths()` is every cut to every cut of a
+lighter range, so a hydrogen uptake table (§64.12) declared per cut is
+ordered along them unchanged; the hydrogen pressure's rate factor is the
+engine's (`HydrogenKinetics::factor`), not the model's, so it reaches this
+one as it reaches the four-lump model.
+
+**Checked at load.** Every range names a cut; a cut is in the slate, named
+once, a liquid (the hydrogen is a gas and inert), and boils inside its
+range; shares are finite, non-negative and sum to one within 1e-9; the
+table needs the model and the model the table (a table with another model
+changes nothing, so it is refused); unknown keys refused. A bed admits the
+model (§62.2: it is solved exactly at every residence time).
+
+**Checked.** `hydrocracking.rs`: on the four lumps, one cut to a range, the
+model IS the four-lump model to the bit (every product fraction and the
+heat, four feeds, five temperatures, residence times 0 to ∞; the same paths
+in the same order); the load refusals; an unnamed member (the residue)
+passes through. `reference/hydrocracking_cuts.rs`, by hand at 390 °C and
+an hour: kerosene and two naphtha cuts in the feed, the distillate decaying
+alone, each naphtha cut keeping `f·e^(−0.04)` and its share of what formed
+(`0.5·(0.10/0.09)·(e^(−0.04) − e^(−0.13))`), the gas the rest, the heat by
+the formation enthalpies, within 1e-12; at `τ = ∞` all to gas.
+`hydrocracking_cuts_plant.rs`: the calm bed on the new model with its four
+lumps runs as the shipped plant to the bit for 600 ticks (the snapshots'
+JSON); a bed fed crude-like cuts (gas oil, diesel, 5 % residue) cracks them
+into its lighter cuts and passes the residue to 1e-9; the table's misuses
+refused. Eight mutations: seven caught (the kept share `e^(−λτ)` taken as
+one, the shares ignored, the boiling-range check off, its upper bound
+closed, the share sum unchecked, a range skipped in the paths, the table
+with another model let through); one not, and why: the lone cut's shortcut
+removed, the general path landed on the same bits in every case tested; it
+stays as the guarantee. Every shipped plant byte-identical on both solvers
+(none uses the model).
