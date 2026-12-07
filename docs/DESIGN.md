@@ -33561,8 +33561,12 @@ one atmosphere.
 The plan's Level 3 (`docs/plans/column-pressure-from-physics.md`). A real
 crude unit's pressure transmitter sits on the reflux drum; the column's top
 stands above it by the friction its vapour meets in the overhead line and the
-condenser (Ludwig vol. 2, §10.18 and Fig. 10-33, Henley & Seader's procedure:
-the condenser's pressure set first, the top's from it by the drops).
+condenser. Design starts from the drum: Ludwig vol. 2, §10.18 and Fig. 10-33
+(Henley & Seader's procedure) sets the distillate's pressure at the
+condenser first and estimates the column's pressures from it, though the
+figure gives no number for the overhead's drop. The plan's 0.1–0.3 bar is
+not yet cited; Ludwig vol. 1's Example 4-9 (below) is one worked overhead
+line, 0.335 bar. M90.2 cites a source before it picks a plant's number.
 
 ### 87.1 M90.1 — the drop in the engine (2026-12-07)
 
@@ -33595,7 +33599,10 @@ its bubble point (`ColumnSetup::condenser_pressure`, which every solver's
 so their arithmetic is unchanged). At the top: the trays and their
 pressures, the relief's vent, the design pressure and the ceiling, the
 network's pin and the draw lines. The search's unknown stays the top's
-pressure; the floor is raised to it by last tick's drop.
+pressure; the floor is raised to it by last tick's drop. **A simplification**:
+the distillate's line leaves the drum on a real unit, but the network pins
+the column at one pressure, the top's, so that line starts with the drop's
+0.2 bar more push than it has (DEFERRED C39).
 
 **The drum settled within the tick.** The first build held the drum a tick
 behind (the step's reflux at the top less last tick's drop): the drum rang,
@@ -33607,6 +33614,25 @@ first try at last tick's drop (one step at rest), then the secant on the
 gap between the drum the step ran at and the one its vapour's drop gives,
 to 0.1 Pa (`DRUM_TOLERANCE`), at most 12 steps. Settled, the fixture's drum
 stays within 1 Pa of its set over the first forty ticks.
+
+**Cost** (test profile, 600 ticks each, the pressure plant against the
+fixture; ms a tick, steps and trials a tick). At rest: 0.70 ms, 1.0 step,
+1.0 trial, against 4.6–5.0 ms, 6.4–7.1 steps, 3.4–4.0 trials. The water
+10 K warmer: 3.2 ms, 4.1 steps, 4.1 trials, against 10 ms, 10.9 steps, 4.1
+trials. Within the plan's gate (M75's own off-set case ran 22 ms, §86.1),
+but at rest the drop costs about seven times the plant without it. *Why*,
+printed trial by trial: within a tick the drum is very sensitive to the
+top. The trays flash vapour as the top's pressure falls (about 1 kg/s for
+a pascal in a tick, the §80.2 coupling), and the line carries it at once,
+so a top 0.012 Pa lower puts the drum 0.7 Pa lower, and 3 Pa lower puts it
+190 Pa lower. The search accepts a first trial whose residual is within
+the store's worth of a pascal, the store being the residual's least slope
+(§86.1), but here the slope is about 250 times the store. So a first trial
+0.05 Pa from its root is refused, and the bracket's first step, sized on
+the store, lands 3 Pa away. A tighter drum (0.01 Pa) changed nothing. If
+the screen needs it, M90.2 can give the search a better slope, for example
+from the last tick's bracket. That is a change to the search both levels
+share, so it is not made here.
 
 **The switch.** `[fidelity] overhead_drop = "none" | "lumped"`, a ceiling as
 §86.0's: absent, `"lumped"` where a condenser declares the drop; `"lumped"`
@@ -33623,7 +33649,7 @@ without a drop.
 **Checked.** Every plant byte-identical, 77 of 77 on both solvers. Five tests
 in `column_overhead_drop.rs` on the fixture (the pressure plant, untouched,
 with `overhead_drop_bar = 0.2` written inline): the drum within 10 Pa of its
-set and the top 0.2 bar above it from tick 1 for a minute, the alarm
+set and the top 0.2 bar above it from tick 1 for half a minute, the alarm
 `at_capacity` following the drum; the loop's measurement the drum's; the
 drop `G·ṁ²/ρ` by hand on the published flow and density every tick of five
 minutes with the feed halved (the reboiler held, so the vapour falls a

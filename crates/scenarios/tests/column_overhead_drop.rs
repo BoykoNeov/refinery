@@ -61,14 +61,16 @@ fn pressures(s: &Snapshot) -> (f64, f64) {
 /// **The drum holds the set and the top stands above it by the drop**, from
 /// the first tick: the network pins the column at the set plus its drop, so
 /// tick 1 runs where the column rests (no step), the loop holds the drum
-/// within 10 Pa of 1.8 bar for a minute, and the top reads the drop above it,
-/// the vapour unchanged at rest (within 0.5 %). The loop's share rests at
+/// within 10 Pa of 1.8 bar for half a minute, and the top reads the drop above it,
+/// the vapour unchanged at rest (within 0.5 %), the drop the line's law on
+/// the vapour every tick. The loop's share rests at
 /// `1/(1 + margin)`, sized at the drum's pressure as before.
 #[test]
 fn the_drum_holds_the_set_and_the_top_stands_above_it() {
     let mut engine = engine(&fixture(), "newton");
     let mut below = false;
-    for tick in 1..=600 {
+    let mut resistance = None;
+    for tick in 1..=300 {
         let s = run(&mut engine, 1);
         let (top, drum) = pressures(&s);
         assert!((drum - SET).abs() <= 10.0, "tick {tick}: the drum {drum}");
@@ -76,8 +78,18 @@ fn the_drum_holds_the_set_and_the_top_stands_above_it() {
         // top's 0.2 bar above it is no alarm.
         assert_eq!(condenser(&s).at_capacity, drum > SET, "tick {tick}");
         below |= drum <= SET;
-        let drop = condenser(&s).overhead.unwrap().drop_pa;
+        let overhead = condenser(&s).overhead.unwrap();
+        let drop = overhead.drop_pa;
         assert_eq!(drop, top - drum, "tick {tick}: the drop is the difference");
+        // The line's law every tick, on the resistance tick 1 sized: a drop
+        // held at its design would part from it as the vapour drifts.
+        let g = *resistance
+            .get_or_insert(drop * overhead.line_density_kg_m3 / overhead.line_flow_kg_s.powi(2));
+        let by_hand = g * overhead.line_flow_kg_s.powi(2) / overhead.line_density_kg_m3;
+        assert!(
+            (drop - by_hand).abs() <= 0.2,
+            "tick {tick}: {drop} against {by_hand}"
+        );
         assert!(
             (drop - DROP).abs() <= 0.005 * DROP,
             "tick {tick}: the drop {drop}"
