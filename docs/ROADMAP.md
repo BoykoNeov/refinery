@@ -12084,9 +12084,28 @@ line and the condenser, about 0.1–0.3 bar.
   `[fidelity] overhead_drop = "none" | "lumped"`, a ceiling, with
   `--overhead-drop` on `run` and `corpus`; unread, the plant without the key
   to the bit, the faceplate saying so. **Landed 2026-12-07** (DESIGN §87.1).
-- [ ] **M90.2** — the plant: a new file, the pressure plant with its drop,
+- [x] **M90.2** — the plant: a new file, the pressure plant with its drop,
   its stories on both solvers, a key on the column screen showing the top
   and the drum, and the key range measured again (the vacuum corners of C38
   among them: at a third of the pressure the vapour is three times less
-  dense and the drop grows). **Asked of the user** whether a plant is worth
-  shipping for this, or the tests' fixture enough.
+  dense and the drop grows). *Asked of the user* whether a plant was worth
+  shipping: "go with your recommendation" (2026-12-07). The drop from the
+  books, not the plan's 0.1–0.3 bar: Ludwig vol. 2, Table 11-14, 0.572 bar
+  (`overhead_drop_bar = 0.57`); the drum at 1.23 bar so the top runs at the
+  pressure plant's 1.8 (the user's pick). The design pressure now sized on
+  the top (an engine fix). **Landed 2026-12-07** (DESIGN §87.2):
+  `scenarios/crude_unit_overhead.toml`, seven stories a solver, the column
+  screen's `\` key. Slow while its pressure moves fast (100–186 ms a tick,
+  C40): shipped so, the faster search next. Its key range NOT measured:
+  the corners, in the slow search, had not finished in 53 minutes and were
+  stopped at the hour's cap; the screen marks its keys "not yet measured".
+- [ ] **M90.3** — the faster pressure search on a column with a drop (C40;
+  the user, 2026-12-07: next, before the light-ends probe or the joined-up
+  plant). A better first slope for the search where the drop is read (the
+  drum ~250 times as sensitive to the top as the store the step is sized
+  on, §87.1), switched on only there so every other plant stays
+  byte-identical; the water-lost stretch measured before and after; then
+  the plant's key range, which M90.2 could not afford: the 64 corners, the
+  48 random walks and the vacuum restore (C38) of
+  `tools/steptime/prototypes/m90_2/m90_2_probes.rs`, and the screen's
+  "not yet measured" mark taken off where they run.

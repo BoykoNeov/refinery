@@ -80,6 +80,12 @@
 #               pressure loop to MANUAL (its tubes held) and back; H the
 #               furnace's loop to MANUAL (its firing held) and back. Up/Down
 #               move the furnace loop's setpoint, or in MANUAL its firing.
+#   overhead    scenarios/crude_unit_overhead.toml — the pressure plant
+#               measured where a real crude unit measures it, on its reflux
+#               drum (M90, §87): the loop holds the drum at 1.23 bar and the
+#               column's top runs 0.57 bar above it, the friction its vapour
+#               meets in the overhead line and the condenser; less vapour and
+#               the gap closes. The pressure plant's keys.
 #
 # Same rule as every screen: this script computes nothing physical. Every
 # number it draws is a snapshot field — the stage temperatures and vapour, the
@@ -90,7 +96,7 @@
 # to MW (CLAUDE.md rule 4).
 #
 # Interactive:  godot --path . res://demo/column.tscn
-#               (keys listed on screen and in _input; 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 0 / - switch plants,
+#               (keys listed on screen and in _input; 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 0 / - / = / \ switch plants,
 #               Esc goes to the menu, F11 full screen)
 #               Enter: the plant map, on this same running plant (M84; the
 #               map's Enter opens this screen on a plant it draws, as it stands)
@@ -488,6 +494,47 @@ const PLANTS := {
 		"reboiler_mw": [0.0, 215.0],
 		"range_ref": "§86.3",
 	},
+	"overhead":
+	{
+		"scenario": "res://scenarios/crude_unit_overhead.toml",
+		"title": "The pressure plant measured at its reflux drum: the column's top runs above it by its overhead line's friction",
+		"furnace": "furnace",
+		"feed_pipe": "transfer_line",
+		"draws":
+		[
+			["naphtha_draw", "naphtha"],
+			["kerosene_draw", "kerosene"],
+			["diesel_draw", "diesel"],
+			["gas_oil_draw", "gas oil"],
+			["residue_draw", "residue"],
+		],
+		# Measured on the screen (M90.2, §87.2).
+		"ticks_per_frame": 2,
+		"reboiler": true,
+		# The pressure plant's overhead, loops and keys (M89.3), the drum's
+		# pressure and the top's both on the panel (M90.2).
+		"overhead": true,
+		"pressure_loop": "column_pressure",
+		"charge_loop": "charge_flow",
+		"charge_pipe": "charge_line",
+		"outlet_loop": "outlet_temperature",
+		"furnace_step_mw": 5.0,
+		"furnace_mw": [0.0, 40.0],
+		"outlet_c": [330.0, 380.0],
+		"feed_share": [0.5, 1.0],
+		"water_c": [5.0, 65.0],
+		"water_share": [0.0, 1.0],
+		"reflux": [0.5, 15.0],
+		"loop_flow": [0.0, 2.0],
+		"loop_return_k": [-60.0, 60.0],
+		"reboiler_mw": [0.0, 215.0],
+		"range_ref": "§87.2",
+		# Its keys' range is the pressure plant's (§86.3), not yet measured on
+		# this one: the run was cut at the hour, its corners in the slow
+		# search, and moves to the faster search (M90.3, C40). Every key on,
+		# saying so (the user's rule: unmeasured keys marked, not locked).
+		"unmeasured": true,
+	},
 }
 
 ## Scripted timelines for the recorded runs, in ticks. Each is replayed with the
@@ -675,12 +722,34 @@ const AUTO_PRESSURE := {
 	21000: ["outlet_manual", "feed_share_0.5", "reboiler_mw_72.5"],
 	27000: ["quit"],
 }
+## overhead (M90.2, §87.2), the pressure plant measured at its reflux drum: the
+## water 10 K warmer at 600, which the loop holds at the drum by freeing tubes;
+## 15 K warmer at 3 000, past its spare, the drum and the top above it both up;
+## back to 35 °C at 5 400; the water stopped at 7 200, the top to the relief
+## about a minute on and the drum with it (a condenser that takes nothing
+## draws no vapour down the line, so the line drops nothing), restored at
+## 8 400; the feed halved at 10 800 and the reboiler turned down to 72.5 MW,
+## less vapour up the overhead line and the gap between the top and the drum
+## closing toward half — tray 12 flooding the first half minute, the column
+## still refilling the light ends it vented; back to the full feed and
+## reboiler at 16 800.
+const AUTO_OVERHEAD := {
+	600: ["water_c_45"],
+	3000: ["water_c_50"],
+	5400: ["water_c_35"],
+	7200: ["water_share_0"],
+	8400: ["water_share_1"],
+	10800: ["feed_share_0.5", "reboiler_mw_72.5"],
+	16800: ["feed_share_1", "reboiler_mw_86.7"],
+	19800: ["quit"],
+}
 ## The reboiler key pressed every `[2]` ticks from `[0]` to `[1]` on a timeline.
 const WALKS := {"cold": [510, 2390, 10]}
 const TIMELINES := {
 	"crude": AUTO_CRUDE, "hot": AUTO_HOT, "overheated": AUTO_OVERHEATED, "stripped": AUTO_STRIPPED, "cold": AUTO_COLD,
 	"loops": AUTO_LOOPS, "trays": AUTO_TRAYS, "holdup": AUTO_HOLDUP, "overfill": AUTO_OVERFILL,
-	"pumps_grade": AUTO_PUMPS_GRADE, "pumps_lifted": AUTO_PUMPS_LIFTED, "pressure": AUTO_PRESSURE
+	"pumps_grade": AUTO_PUMPS_GRADE, "pumps_lifted": AUTO_PUMPS_LIFTED, "pressure": AUTO_PRESSURE,
+	"overhead": AUTO_OVERHEAD
 }
 const AUTO_SHOT_TICKS := {
 	"crude": [600, 1500, 2400, 3000],
@@ -695,6 +764,7 @@ const AUTO_SHOT_TICKS := {
 	"pumps_grade": [3000, 6000, 9000],
 	"pumps_lifted": [6000, 13200, 17400],
 	"pressure": [2400, 4800, 7800, 12000, 26400],
+	"overhead": [2400, 4800, 7800, 16200],
 }
 const PRINT_EVERY := 300
 
@@ -768,6 +838,9 @@ var seen_raised := false
 ## The wall time the last PRINT_EVERY ticks took [µs], tick and snapshot both:
 ## the screen's own cost, printed on the `t=` line.
 var block_usec := 0
+## The engine's cost a tick lately [ms], smoothed over about ten ticks: on the
+## overhead plant the panel says when it runs slow (M90.2, §87.2, C40).
+var tick_ms := 0.0
 ## The level chart's samples (M83), oldest first: [sample number, drum level
 ## %, base level %], one every LEVEL_SAMPLE_S of plant time; how many were
 ## taken since the load, and the plant time [s] the next is due at.
@@ -786,7 +859,7 @@ func _ready() -> void:
 	if _took_over():
 		return
 	if not PLANTS.has(plant_key):
-		_halt("no plant '%s' (crude | hot | overheated | stripped | cold | loops | trays | holdup | overfill | pumps_grade | pumps_lifted | pressure)" % plant_key)
+		_halt("no plant '%s' (crude | hot | overheated | stripped | cold | loops | trays | holdup | overfill | pumps_grade | pumps_lifted | pressure | overhead)" % plant_key)
 		return
 	_load(plant_key)
 
@@ -885,6 +958,7 @@ func _step() -> bool:
 		return false
 	snapshot = JSON.parse_string(sim.snapshot_json())
 	block_usec += Time.get_ticks_usec() - started
+	tick_ms = lerpf(tick_ms, (Time.get_ticks_usec() - started) / 1000.0, 0.1)
 	var tick := sim.tick_index()
 	if Screen.enter_due(started_tick, tick):
 		_to_map()
@@ -982,6 +1056,8 @@ func _input(event: InputEvent) -> void:
 			_load("pumps_lifted")
 		KEY_EQUAL:
 			_load("pressure")
+		KEY_BACKSLASH:
+			_load("overhead")
 		KEY_O:
 			_do("water_warmer")
 		KEY_L:
@@ -1735,6 +1811,8 @@ func _send(what: String, command: Dictionary) -> void:
 		# product pumps says so with its result.
 		if _untested() and command["cmd"] != "set_pump_on":
 			what += " — NOT TESTED here: may be unrealistic, or stop the plant"
+		elif PLANTS[plant_key].get("unmeasured", false):
+			what += " — not yet measured here (M90.3)"
 		_say(what, false)
 		if auto_run:
 			print("column: t=%d  %s  %s" % [sim.tick_index(), what, text])
@@ -2178,6 +2256,10 @@ func _readout(tick: int) -> String:
 				" AT CEILING" if bool(ran.get("at_ceiling", false)) else "", " total reflux" if _total_reflux() else "",
 				" drain shut" if _drain_shut() else "", " backed up %.0f%%" % (float(ran.get("flooded_share", 0.0)) * 100.0) if float(ran.get("flooded_share", 0.0)) > 0.0 else ""
 			]
+			# The drum the loop holds and the drop above it (M90.2, §87.2).
+			var line_ran = ran.get("overhead")
+			if line_ran is Dictionary:
+				line += "  drum=%.4f bar  drop=%.4f bar" % [float(line_ran["drum_pressure_pa"]) / 1.0e5, float(line_ran["drop_pa"]) / 1.0e5]
 			if PLANTS[plant_key].has("pressure_loop"):
 				var water = ran.get("water")
 				line += "  tubes %.1f%% free%s  water %.0f C %.0f%% out %.1f C%s  feed %.2f kg/s  outlet %.2f C%s  coil %.1f C" % [
@@ -2309,12 +2391,14 @@ func _draw() -> void:
 	# Both legends stop short of the panel, whose last lines reach this low.
 	Screen.legend(self, Vector2(30, 621), [
 		keys,
-		"start over:  1 crude unit   2 hot feed   3 overheated   4 stripped by steam   5 cold start-up   6 loops   7 trays   8 holdup   9 overfill   0 pumps at grade   - pumps lifted   = pressure",
+		"start over:  1 crude unit   2 hot feed   3 overheated   4 stripped by steam   5 cold start-up   6 loops   7 trays   8 holdup   9 overfill   0 pumps at grade   - pumps lifted   = pressure   \\ drum",
 	], DIM, 16, 20.0, PANEL_X - 30.0 - 24.0)
 	if halted != "":
 		var stop := "HALTED — %s" % halted
 		if _untested():
 			stop += "   (this plant's keys are not tested: %s starts it over)" % ("0" if plant_key == "pumps_grade" else "-")
+		elif PLANTS[plant_key].get("unmeasured", false):
+			stop += "   (this plant's key range is not yet measured: \\ starts it over)"
 		draw_multiline_string(
 			ThemeDB.fallback_font, Vector2(30, 90), stop, HORIZONTAL_ALIGNMENT_LEFT,
 			get_viewport_rect().size.x - 60, 15, 3, BAD
@@ -2432,13 +2516,29 @@ func _draw_overhead_panel(y: float) -> float:
 	elif bool(ran.get("at_capacity", false)):
 		state = "  PRESSURE HIGH"
 		color = WARN
-	elif float(ran["pressure_pa"]) < 101325.0 and PLANTS[plant_key].has("pressure_loop"):
+	# The overhead's drop (M90.2, §87.2): the loop holds the drum, and the
+	# top stands above it; the set is the drum's.
+	var line = ran.get("overhead")
+	var held_pa := float(line["drum_pressure_pa"]) if line is Dictionary else float(ran["pressure_pa"])
+	if state == "" and held_pa < 101325.0 and PLANTS[plant_key].has("pressure_loop"):
 		# Only the pressure loop in MANUAL on cold water reaches a vacuum; a
 		# sharp return from one can stop the plant (measured, §86.3; C38).
 		state = "  VACUUM: UNTESTED"
 		color = WARN
-	_text(Vector2(PANEL_X, y), "top %.2f bar (normal %.2f)%s" % [float(ran["pressure_pa"]) / 1.0e5, float(ran["set_pressure_pa"]) / 1.0e5, state], color)
-	y += 20
+	if line is Dictionary:
+		_text(Vector2(PANEL_X, y), "drum %.2f bar (set %.2f)%s" % [held_pa / 1.0e5, float(ran["set_pressure_pa"]) / 1.0e5, state], color)
+		y += 20
+		_text(Vector2(PANEL_X, y), "top %.2f bar: %.2f above the drum, its line's friction" % [float(ran["pressure_pa"]) / 1.0e5, float(line["drop_pa"]) / 1.0e5], INK, 14)
+		y += 18
+		if tick_ms > 50.0:
+			# While the pressure moves fast (the water lost, or back) the
+			# pressure search takes ~22 tries a tick here, not ~5 (measured,
+			# §87.2): the screen slows; a faster search is the next step (C40).
+			_text(Vector2(PANEL_X, y), "SLOW: %.0f ms a tick while the pressure moves fast (C40)" % tick_ms, WARN, 14)
+			y += 18
+	else:
+		_text(Vector2(PANEL_X, y), "top %.2f bar (normal %.2f)%s" % [float(ran["pressure_pa"]) / 1.0e5, float(ran["set_pressure_pa"]) / 1.0e5, state], color)
+		y += 20
 	var lost := _coolant_lost()
 	if PLANTS[plant_key].has("pressure_loop"):
 		y = _draw_loops_panel(y, ran)
@@ -3000,7 +3100,9 @@ func _draw_panel() -> void:
 		_text(Vector2(PANEL_X, y), "reboiler held  %.0f–%.0f MW, or free" % [plant["reboiler_mw"][0], plant["reboiler_mw"][1]], DIM, 14)
 		return
 	y += 24 if plant.has("pressure_loop") else 40
-	_text(Vector2(PANEL_X, y), "SAFE RANGE OF THE KEYS", DIM)
+	# On the drum plant the range is the pressure plant's, not yet measured
+	# on it (M90.2, §87.2; M90.3), and the panel says so.
+	_text(Vector2(PANEL_X, y), "KEY RANGE: THE PRESSURE PLANT'S, NOT YET MEASURED HERE" if plant.get("unmeasured", false) else "SAFE RANGE OF THE KEYS", WARN if plant.get("unmeasured", false) else DIM)
 	y += 22
 	if plant.has("pressure_loop"):
 		# Three lines, so the panel ends above the legend (M89.3).

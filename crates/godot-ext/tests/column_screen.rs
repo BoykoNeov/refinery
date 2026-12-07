@@ -1528,3 +1528,181 @@ fn slow_the_pressure_plant_timeline() {
     assert!(screen.outlet() > 273.15 + 410.0);
     assert!((pressure(&screen) - 1.8e5).abs() < 100.0);
 }
+
+impl Screen {
+    /// The overhead plant (M90.2): the pressure plant measured at its reflux
+    /// drum, the same names.
+    fn overhead() -> Self {
+        let screen = Screen::load(
+            "crude_unit_overhead.toml",
+            "furnace",
+            "transfer_line",
+            &[
+                "naphtha_draw",
+                "kerosene_draw",
+                "diesel_draw",
+                "gas_oil_draw",
+                "residue_draw",
+            ],
+        );
+        assert!(screen.session.edge_id("charge_line") >= 0);
+        screen
+    }
+}
+
+/// **The overhead plant** (`AUTO_OVERHEAD`, M90.2, DESIGN §87.2): the loop
+/// holds the drum at 1.23 bar and the top runs 0.57 bar above it. Water 10 K
+/// warmer at 600, held at the drum; 15 K warmer at 3 000, past its spare, the
+/// drum up and the top above it; back to 35 °C at 5 400 and the set; the water
+/// stopped at 7 200, the top to the relief and the drum with it (the vapour
+/// stops flowing to a condenser that takes nothing, so the line drops
+/// nothing); restored at 8 400; the feed halved at 10 800 and the reboiler
+/// turned down to 72.5 MW, the gap closing as the vapour falls, tray 12
+/// flooding the first half minute (the column still refilling what it
+/// vented) and then the trays in their window; the full feed and reboiler at
+/// 16 800, the gap reopening.
+#[test]
+fn slow_the_overhead_plant_timeline() {
+    const SET: f64 = 1.23e5;
+    const DROP: f64 = 0.57e5;
+    let mut screen = Screen::overhead();
+    let column = screen.column;
+    let top = |screen: &Screen| screen.condenser()["pressure_pa"].as_f64().unwrap();
+    let drum = |screen: &Screen| {
+        screen.condenser()["overhead"]["drum_pressure_pa"]
+            .as_f64()
+            .unwrap()
+    };
+    let drop = |screen: &Screen| screen.condenser()["overhead"]["drop_pa"].as_f64().unwrap();
+    let share = |screen: &Screen| screen.control(0)["output"].as_f64().unwrap();
+    screen.run_to(600);
+    assert!((drum(&screen) - SET).abs() < 10.0);
+    assert!((top(&screen) - SET - DROP).abs() < 500.0);
+    assert_eq!(screen.condenser()["set_pressure_pa"].as_f64(), Some(SET));
+    let rest = share(&screen);
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_inlet","node":{column},"temperature":318.15}}"#
+    ));
+    screen.run_to(3000);
+    println!(
+        "OVERHEAD 45 C: drum {} top {} Pa, tubes {}",
+        drum(&screen),
+        top(&screen),
+        share(&screen)
+    );
+    assert!((drum(&screen) - SET).abs() < 100.0, "held");
+    assert!(share(&screen) > rest && share(&screen) < 1.0);
+
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_inlet","node":{column},"temperature":323.15}}"#
+    ));
+    screen.run_to(5400);
+    println!(
+        "OVERHEAD 50 C: drum {} top {} Pa, tubes {}",
+        drum(&screen),
+        top(&screen),
+        share(&screen)
+    );
+    assert!(drum(&screen) > SET + 2000.0, "beaten");
+    assert_eq!(share(&screen), 1.0);
+
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_inlet","node":{column},"temperature":308.15}}"#
+    ));
+    screen.run_to(7200);
+    println!(
+        "OVERHEAD 35 C again: drum {} top {} Pa, tubes {}",
+        drum(&screen),
+        top(&screen),
+        share(&screen)
+    );
+    assert!((drum(&screen) - SET).abs() < 2000.0, "back toward its set");
+
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_flow","flow":0.0,"node":{column}}}"#
+    ));
+    let mut lifted = None;
+    let mut gap_lifted = 0.0;
+    for tick in 7201..=8400 {
+        screen.run_to(tick);
+        if lifted.is_none() && screen.condenser()["at_design"].as_bool().unwrap_or(false) {
+            lifted = Some(tick);
+            gap_lifted = top(&screen) - drum(&screen);
+        }
+    }
+    println!(
+        "OVERHEAD water stopped: lifted {lifted:?} (top over drum {gap_lifted} Pa), top {} drum {} Pa, vent {}",
+        top(&screen),
+        drum(&screen),
+        screen.venting()
+    );
+    assert!(lifted.is_some(), "the relief lifted");
+    assert!(screen.venting() > 1.0);
+    assert!(top(&screen) > drum(&screen), "the drum below the top");
+
+    screen.send(&format!(
+        r#"{{"cmd":"set_cooling_water_flow","flow":1000.0,"node":{column}}}"#
+    ));
+    screen.run_to(10800);
+    println!(
+        "OVERHEAD water back: drum {} top {} Pa",
+        drum(&screen),
+        top(&screen)
+    );
+    assert!((drum(&screen) - SET).abs() < 1000.0);
+    assert_eq!(screen.venting(), 0.0);
+
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":1,"value":{"kg_per_s":51.7846,"variable":"flow"}}"#,
+    );
+    screen.send(&format!(
+        r#"{{"cmd":"set_reboiler_duty","duty":72500000.0,"node":{column}}}"#
+    ));
+    // Half a minute in, tray 12 floods: the column, still refilling the
+    // light ends it vented, takes the step from a top at ~1.76 bar (from
+    // rest it does not, measured, §87.2). After that, none floods, and
+    // settled, none weeps.
+    let (mut first, mut flooded, mut wept) = (Vec::new(), Vec::new(), Vec::new());
+    for tick in (11100..=16800).step_by(300) {
+        screen.run_to(tick);
+        let (flooding, weeping) = screen.trays_named();
+        if tick == 11100 {
+            first = flooding;
+        } else {
+            flooded.extend(flooding);
+        }
+        if tick >= 13800 {
+            wept.extend(weeping);
+        }
+    }
+    let halved = drop(&screen);
+    println!(
+        "OVERHEAD feed halved: drum {} top {} Pa, drop {halved} Pa, flooding at 11 100 {first:?}, after {flooded:?}, wept {wept:?}",
+        drum(&screen),
+        top(&screen)
+    );
+    assert!(first.iter().all(|&t| t == 12), "{first:?}");
+    assert!(flooded.is_empty(), "the reboiler turned down with the feed");
+    assert!(wept.is_empty(), "but not below the trays' window");
+    assert!((drum(&screen) - SET).abs() < 100.0);
+    assert!(halved < 0.7 * DROP, "the gap closing: {halved}");
+
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":1,"value":{"kg_per_s":103.5692,"variable":"flow"}}"#,
+    );
+    screen.send(&format!(
+        r#"{{"cmd":"set_reboiler_duty","duty":86700000.0,"node":{column}}}"#
+    ));
+    screen.run_to(19800);
+    println!(
+        "OVERHEAD full feed: drum {} top {} Pa, drop {} Pa",
+        drum(&screen),
+        top(&screen),
+        drop(&screen)
+    );
+    // The gap reopening with the vapour, not yet all the way: five minutes on,
+    // the column is still regaining what half an hour of faults cost it
+    // (0.47 of 0.57 bar, measured).
+    assert!((drum(&screen) - SET).abs() < 500.0);
+    assert!(drop(&screen) > 1.5 * halved, "the gap reopening");
+}

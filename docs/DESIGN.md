@@ -33771,3 +33771,65 @@ vent-at-rest check on the drum.
 pressure-driven, and this plant's distillate line is a plain pipe to its
 tank: the 0.57 bar the network gives the line's start moves no flow. It
 shows only as that line's pressure. C39's trigger is not met.
+
+**On the screen** (`demo/column.gd`, key `\`, `--plant=overhead`; replayed
+by `column_screen.rs`'s `slow_the_overhead_plant_timeline`). The pressure
+plant's panel and keys; on a column with a drop the overhead's first line is
+the drum (`drum 1.23 bar (set 1.23)`), the one the loop holds, with its
+alarms, and the second the top (`top 1.80 bar: 0.57 above the drum, its
+line's friction`). `VACUUM: UNTESTED` reads the drum, which reaches one
+atmosphere 0.57 bar before the top does. The `t=` line prints `drum=` and
+`drop=` beside `top=`.
+
+*The timeline* (`AUTO_OVERHEAD`): the water 10 K warmer at 600, held at the
+drum (1.2300 bar, the top 1.7998, the tubes 0.98 free); 15 K at 3 000,
+beaten (the drum 1.3144, the top 1.8559, every tube free); back to 35 °C at
+5 400 (the drum 1.2284 at 7 200, a 160 Pa undershoot still closing); the
+water stopped at 7 200 and the relief lifting at 7 803, the drum with the
+top (597 Pa below it at the lift: a condenser that takes nothing draws no
+vapour down its line, so the line drops nothing), the top at 3.662 bar, the
+relief venting 81.8 kg/s; restored at 8 400; the feed halved at 10 800 with
+the reboiler turned down to 72.5 MW, the gap closing to 0.243 bar and the
+top to 1.473; the full feed and reboiler at 16 800, the gap reopening (0.470
+bar at 19 800, the column still regaining what half an hour of faults cost
+it). *Tray 12 floods for the first half minute of the half feed* (ticks
+10 801–11 108): from rest the same step floods nothing (the worst tray 83 %
+of jet flood), but here the column, still refilling the light ends it
+vented, takes it from a top at 1.76 bar. Pinned, not hidden: tray 12 only,
+only then.
+
+*The trays' window on half feed*, measured as §86.3's (the reboiler held at
+each duty, the trays read over ticks 6 000–9 000): 55–75 MW clean, 80 MW
+and up flooding tray 12 — no weeping at all down to 55 MW, where the
+pressure plant wept at 65 MW and below. The loop holds the drum, so with
+less vapour the top falls (to 1.39–1.56 bar) and the same vapour takes more
+room: the window moves up with it. The timeline's 72.5 MW sits inside both.
+
+*The frame budget.* Two ticks a frame, as the pressure plant: at rest 6.5–7.5
+ms a tick, the water warmer 16.5 ms. With the water stopped, and again once
+it is back, the pressure search takes 20–27 trials a tick (the pressure
+plant's ~5), each 2–3 steps as the drum settles: 100–186 ms a tick
+(printed in 100-tick blocks; the screen's own `t=` lines read 151 ms at
+7 500, 76 ms at 9 600), about 3–5 frames a second for some three minutes of
+watching. Put to the user (2026-12-07): ship the plant so, the panel saying
+`SLOW: … ms a tick while the pressure moves fast (C40)` above 50 ms a tick,
+and the faster search next, M90.3 (DEFERRED C40). In the corpus the plant
+runs 6 000 ticks in 42 s on Newton and 45 s on the game solver (the
+pressure plant 6.3 and 6.6), now the corpus's slowest.
+
+**The key range: not measured on this plant** (moved to M90.3). M89.3's
+probes, carried over (`tools/steptime/prototypes/m90_2/m90_2_probes.rs`,
+reading the drum and the drop beside the top), were started on 16 threads:
+the half-feed window above ran (ten duties, ~10 minutes); the 64 corners
+had not finished after 53 minutes, most of them spending their twenty
+minutes in the slow search (C40), so at the user's one-hour cap on a
+measurement batch the run was stopped, and the 15-case vacuum restore,
+started alone, was stopped at 20 minutes too. They print only at the
+end, so the stopped runs left no results. The corners, the 48 random walks and the
+vacuum restore (C38's corners on this plant) are M90.3's, on the faster
+search, where they cost a fraction. Until then the screen marks every key
+on this plant with its result: "not yet measured here (M90.3)"; the panel's
+range heading reads "KEY RANGE: THE PRESSURE PLANT'S, NOT YET MEASURED
+HERE", and a halt says `\` starts it over (the user's rule: unmeasured keys
+marked, not locked). The stories above are this
+plant's measured cases.
