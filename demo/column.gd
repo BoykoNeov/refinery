@@ -528,12 +528,9 @@ const PLANTS := {
 		"loop_flow": [0.0, 2.0],
 		"loop_return_k": [-60.0, 60.0],
 		"reboiler_mw": [0.0, 215.0],
-		"range_ref": "§87.2",
-		# Its keys' range is the pressure plant's (§86.3), not yet measured on
-		# this one: the run was cut at the hour, its corners in the slow
-		# search; they run on M90.3's faster search (§87.3). Every key on,
-		# saying so (the user's rule: unmeasured keys marked, not locked).
-		"unmeasured": true,
+		# The pressure plant's key range, measured on this plant (M90.3,
+		# §87.4): every corner, vacuum restore and walk ran.
+		"range_ref": "§87.4",
 	},
 }
 
@@ -1446,7 +1443,7 @@ func _set_loop_mode(key: String, mode: String) -> void:
 	var what := ""
 	match [key, mode]:
 		["pressure_loop", "manual"]:
-			what = "the pressure loop to MANUAL: its condenser's tubes held %.0f %% free (untested on cold water: a vacuum, §86.3)" % (float(control["output"]) * 100.0)
+			what = "the pressure loop to MANUAL: its condenser's tubes held %.0f %% free (untested on cold water: a vacuum, %s)" % [float(control["output"]) * 100.0, PLANTS[plant_key]["range_ref"]]
 		["pressure_loop", "auto"]:
 			what = "the pressure loop to AUTO: it takes the tubes from where they stand"
 		["outlet_loop", "manual"]:
@@ -1811,8 +1808,6 @@ func _send(what: String, command: Dictionary) -> void:
 		# product pumps says so with its result.
 		if _untested() and command["cmd"] != "set_pump_on":
 			what += " — NOT TESTED here: may be unrealistic, or stop the plant"
-		elif PLANTS[plant_key].get("unmeasured", false):
-			what += " — not yet measured here (M90.3)"
 		_say(what, false)
 		if auto_run:
 			print("column: t=%d  %s  %s" % [sim.tick_index(), what, text])
@@ -2397,8 +2392,6 @@ func _draw() -> void:
 		var stop := "HALTED — %s" % halted
 		if _untested():
 			stop += "   (this plant's keys are not tested: %s starts it over)" % ("0" if plant_key == "pumps_grade" else "-")
-		elif PLANTS[plant_key].get("unmeasured", false):
-			stop += "   (this plant's key range is not yet measured: \\ starts it over)"
 		draw_multiline_string(
 			ThemeDB.fallback_font, Vector2(30, 90), stop, HORIZONTAL_ALIGNMENT_LEFT,
 			get_viewport_rect().size.x - 60, 15, 3, BAD
@@ -2522,7 +2515,9 @@ func _draw_overhead_panel(y: float) -> float:
 	var held_pa := float(line["drum_pressure_pa"]) if line is Dictionary else float(ran["pressure_pa"])
 	if state == "" and held_pa < 101325.0 and PLANTS[plant_key].has("pressure_loop"):
 		# Only the pressure loop in MANUAL on cold water reaches a vacuum; a
-		# sharp return from one can stop the plant (measured, §86.3; C38).
+		# sharp return from one can stop the pressure plant (measured, §86.3;
+		# C38). The drum plant's returns all ran (§87.4), still untested as a
+		# real column under a vacuum it was not built for.
 		state = "  VACUUM: UNTESTED"
 		color = WARN
 	if line is Dictionary:
@@ -3101,9 +3096,7 @@ func _draw_panel() -> void:
 		_text(Vector2(PANEL_X, y), "reboiler held  %.0f–%.0f MW, or free" % [plant["reboiler_mw"][0], plant["reboiler_mw"][1]], DIM, 14)
 		return
 	y += 24 if plant.has("pressure_loop") else 40
-	# On the drum plant the range is the pressure plant's, not yet measured
-	# on it (M90.2, §87.2; M90.3), and the panel says so.
-	_text(Vector2(PANEL_X, y), "KEY RANGE: THE PRESSURE PLANT'S, NOT YET MEASURED HERE" if plant.get("unmeasured", false) else "SAFE RANGE OF THE KEYS", WARN if plant.get("unmeasured", false) else DIM)
+	_text(Vector2(PANEL_X, y), "SAFE RANGE OF THE KEYS", DIM)
 	y += 22
 	if plant.has("pressure_loop"):
 		# Three lines, so the panel ends above the legend (M89.3).

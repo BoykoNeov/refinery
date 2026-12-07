@@ -12099,7 +12099,7 @@ line and the condenser, about 0.1–0.3 bar.
   C40): shipped so, the faster search next. Its key range NOT measured:
   the corners, in the slow search, had not finished in 53 minutes and were
   stopped at the hour's cap; the screen marks its keys "not yet measured".
-- [ ] **M90.3** — the faster pressure search on a column with a drop (C40;
+- [x] **M90.3** — the faster pressure search on a column with a drop (C40;
   the user, 2026-12-07: next, before the light-ends probe or the joined-up
   plant). A better first slope for the search where the drop is read (the
   drum ~250 times as sensitive to the top as the store the step is sized
@@ -12119,4 +12119,13 @@ line and the condenser, about 0.1–0.3 bar.
     the new, 56 Pa), so the plant's figures moved: accepted by the user.
     The twice-a-tick search every condenser column runs while its pressure
     moves logged as C42.
-  - [ ] *The key range* — the probes above, printing each case as it ends.
+  - [x] *The key range* — **landed 2026-12-07** (DESIGN §87.4):
+    `tools/steptime/prototypes/m90_3/m90_3_probes.rs`, one queue on 16
+    threads under the hour's cap (51.1 minutes, the 12 walks it left 5.9
+    more). 64 of 64 corners (the pressure plant's 62), 15 of 15 vacuum
+    restores (the drum 0.211–0.362 bar, monotonic; `VACUUM: UNTESTED`
+    kept, C38), 47 of 48 walks. Seed 8 refused at 3.59 bar: the drum's
+    gap jumping 1.06 Pa across zero, no guess inside the settle's 0.1 Pa
+    (C43). Fixed in the engine: the nearer side of a pair either side of
+    zero within 1 Pa; seed 8 then ran its 30 minutes; every plant
+    byte-identical. The screen's "not yet measured" mark taken off.

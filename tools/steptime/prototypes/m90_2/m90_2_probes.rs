@@ -12,9 +12,9 @@
 //! not finished in 53 minutes, in the slow search (C40), and was stopped at the
 //! hour's cap; `probe_vacuum_restore` was stopped at 20 minutes; the walks did
 //! not start (the transient ran earlier, from the stories' file, §87.2). The rest
-//! is M90.3's, on the faster search. BEFORE RUNNING AGAIN: make each probe print
-//! every case as it finishes (they print only at the end, so a run stopped at
-//! the hour's cap left nothing).
+//! is M90.3's, on the faster search. Superseded by `../m90_3/m90_3_probes.rs`:
+//! the same cases in one queue, each printed as it finishes (these print only
+//! at the end, so a run stopped at the hour's cap left nothing).
 
 use refinery_core::engine::Engine;
 use refinery_core::graph::{ControlMode, ControlledValue, LoopId, NodeKind};

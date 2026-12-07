@@ -248,6 +248,6 @@ which CLAUDE.md requires anyway.
 - [x] 1b.1 the controller (M89.1, 2026-11-26; the share over the whole [0, 1], Kister giving no figures)
 - [x] 1b.2 the cooling water (M89.2, 2026-11-30: both ratings, a switch; boiling water capped)
 - [x] 1b.3 the plant, the screen key, the measured table (M89.3, 2026-12-04; the vacuum restore deferred, C38)
-- [ ] 3 the overhead's own drops (M90; M90.1 the engine landed 2026-12-07, DESIGN §87.1; M90.2 the plant landed 2026-12-07, `crude_unit_overhead`, §87.2, the drop 0.57 bar from Ludwig vol. 2 Table 11-14; M90.3 the faster search, C40, next)
+- [x] 3 the overhead's own drops (M90, closed 2026-12-07; M90.1 the engine, DESIGN §87.1; M90.2 the plant, `crude_unit_overhead`, §87.2, the drop 0.57 bar from Ludwig vol. 2 Table 11-14; M90.3 the faster search, C40, §87.3, and the plant's key range, §87.4)
 - [ ] 2.0 the light-ends probe, put to the user
 - [ ] 2.x vented control (sliced after 2.0)

@@ -12,6 +12,37 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M90 is CLOSED (2026-12-07): the overhead's own pressure drops — the loop
+reads the drum, the column's top stands above it (plan
+`docs/plans/column-pressure-from-physics.md` Level 3).** On a real crude unit
+the pressure is measured at the reflux drum, and the top runs above it by
+the friction its vapour meets on the way down to the drum.
+- **The engine** (M90.1, DESIGN §87.1): `overhead_drop_bar` on a condenser,
+  `[fidelity] overhead_drop`; each trial top pressure settles its drum within
+  the tick (held a tick behind, the drum rang). Older plants byte-identical.
+- **The plant** (M90.2, §87.2): `scenarios/crude_unit_overhead.toml`, the
+  drum at 1.23 bar, the top 0.57 bar above it (Ludwig vol. 2, Table 11-14);
+  seven stories a solver; the column screen's `\` key.
+- **The faster search** (M90.3, §87.3; C40 closed): the cooling cut
+  59.7 → 22.0 ms a tick; the old search had strayed up to 0.1 bar at the
+  drum mid-fault, the plant's figures moved (the user accepted them). The
+  twice-a-tick search logged, C42.
+- **The key range** (M90.3, §87.4): 64 of 64 corners (the pressure plant's
+  62), 15 of 15 vacuum restores (the drum down to 0.211 bar, monotonic in
+  the water), 48 of 48 walks once one engine fix was in: walk seed 8 had
+  refused at 3.59 bar, the drum's gap jumping 1.06 Pa across zero so no
+  guess met the settle's 0.1 Pa; now the nearer side of a pair either side
+  of zero within 1 Pa is taken (C43, closed). The screen's "not yet
+  measured" mark taken off; `VACUUM: UNTESTED` kept (C38: the vacuum is
+  reached in eight cold-water corners and 13 walks too, each in MANUAL).
+  The 47 other walks, the corners and the vacuum cases were measured before
+  the fix (it changes only a drum that did not settle; none met on the
+  plant's stories, screen replay or corpus, counted).
+- **Checked**: every plant byte-identical on both solvers against the
+  rolling baseline; FULL tier, clippy, fmt; the screen's drum-plant run.
+- **Next**: 2.0 (the light-ends probe) or the joined-up plant; C38 (a vacuum
+  breaker or make-up gas) as its own item — put to the user.
+
 **M89 is CLOSED (2026-12-04): a column's pressure from physics — a loop on a
 flooded condenser holds it, its level switchable (plan
 `docs/plans/column-pressure-from-physics.md` Level 1b).** Asked by the user

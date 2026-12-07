@@ -33956,3 +33956,88 @@ story's pin) all caught; two not, and why: the drum's guess back to last
 tick's drop costs only steps (a tenth), its answers within the settle's
 0.1 Pa; the slope read where the drop is unread is never reached, as
 nothing writes it there.
+
+### 87.4 M90.3 — the drum plant's key range, measured (2026-12-07)
+
+The pressure plant's key range (§86.3) run on `crude_unit_overhead` (probes,
+not tests: `tools/steptime/prototypes/m90_3/m90_3_probes.rs`, one queue on
+16 threads, each case printed as it ends, none started past 45 minutes;
+51.1 minutes for 115 cases, the 12 walks the cap left a second run of 5.9).
+The same cases as §86.3, each line the run's extremes.
+
+- *Corners*: 64 of 64 ran (the pressure plant's 62). With the water flowing
+  and the pressure loop in AUTO the drum holds 1.21–1.23 bar and the top
+  stands 1.51–2.43 bar (2.43 on 65 °C water at full feed, MANUAL 40 MW).
+  The water stopped: the relief vents 60–86 kg/s, the top peaks at 3.67
+  bar, never at the ceiling; the drum stays at its set while the condenser
+  takes nothing and the line drops little. The coil's hottest 546.6 °C,
+  MANUAL at 40 MW on half the feed, under its 550: no tubes burst. *The
+  vacuum outside the vacuum cases*: with the pressure loop MANUAL on 5 °C
+  water at full flow, all eight corners pull the drum below the air's
+  pressure, 0.21–0.75 bar (half the feed the deepest, 0.21–0.28), and on
+  65 °C water at half the feed to 0.93–1.12; the pressure plant's two
+  refused corners among them, now running through their restore.
+- *The vacuum, swept* (as §86.3: the pressure loop MANUAL at rest, the
+  furnace MANUAL at 0 MW, half the feed; the drum at the restore, 12 600
+  ticks; then 3 000 ticks):
+
+  | inlet | the drum plant's drum | water | AUTO | both | the pressure plant's top (§86.3) |
+  |---|---|---|---|---|---|
+  | 5 °C | 0.211 bar | ran | ran | ran | 0.305 bar, all three refused |
+  | 10 °C | 0.243 bar | ran | ran | ran | 0.349 bar, AUTO alone ran |
+  | 15 °C | 0.278 bar | ran | ran | ran | 0.400 bar, both refused |
+  | 20 °C | 0.317 bar | ran | ran | ran | 0.459 bar, AUTO refused |
+  | 25 °C | 0.362 bar | ran | ran | ran | 0.525 bar, all ran |
+
+  Deeper than the pressure plant's, and monotonic in the water. "Ran" says
+  only that the five minutes after the restore were not refused: the
+  extremes printed (the drum at the restore, its low, the top's high) are
+  the same for all three restores, so they were reached before it, and
+  nothing printed says how far each restore brought the plant back. The
+  screen keeps `VACUUM: UNTESTED` (C38): a real column pulled to a fifth of
+  an atmosphere it was not built for is a hazard of its own.
+- *Random walks*: 48 of 30 minutes, a random key each minute over every key
+  (§86.3's list). 47 ran on the first engine; *seed 8 was refused* at tick
+  8 540 (below). The top 0.79–4.05 bar, the drum's lowest 0.33 bar (13
+  walks below the air's pressure, each with the pressure loop in MANUAL);
+  the drop at most 1.19 bar (seed 12, against the design's 0.57); three
+  walks at the ceiling for 270–1 861 ticks, each after the cooling was cut,
+  the relief at full lift, the §80.5 alarm, as designed. The coil at most
+  412 °C.
+
+**The refused walk, and the drum's settle fixed.** Seed 8, at tick 8 540
+(the top at 3.593 bar, the relief venting): "the column's drum did not
+settle below its top … within 12 steps". Printed step by step, the drum's
+gap (the drum the step's vapour drops it to, less the drum it ran at) lies
+on two parallel lines of slope −1.08, the upper 1.06 Pa above the lower, the
+step's own solves landing on one answer or the other either side of a guess
+near 295 798.9 Pa. The lower line's zero (295 798.825 Pa) is on the upper
+line's side: no guess has a gap inside the settle's 0.1 Pa. Every secant
+through two lower points projected onto that zero, which returned the upper
+line's +0.942 Pa (three times), and the lower points closed on the jump
+(−0.93, −0.45, … −0.11 Pa) until the twelve steps ran out. Not a slow
+search: a gap that jumps across zero.
+
+The settle (`settle_drum_secant`, pulled out of `settle_drum` to be tested on
+its own) now, when its twelve steps did not settle, takes the narrowest pair
+of steps whose gaps lie either side of zero; within `DRUM_BRACKET`, 1 Pa
+(the top pressure's own tolerance), the drum is located to it, the step is
+run once more at the pair's side with the smaller gap, and that is the
+answer (seed 8: within 0.11 Pa). A wider pair still refuses. A settle that
+converges never reaches it, so every run that settled is unchanged.
+
+But a trial refused is not a plant refused: the pressure search retreats
+from a trial that does not converge (§80.7). So a run that ran could have
+met an unsettled drum and stepped around it; the fix would then move it.
+Counted on the overhead plant before the fix (a line on the give-up path):
+none in its fifteen stories, the screen's replay, or 6 000 ticks of the
+corpus on either solver. The 47 walks, the corners and the vacuum cases were
+not counted, and were measured before the fix; seed 8 alone was run again on
+it, and ran its 30 minutes (the top to 4.05 bar, 1 221 ticks at the ceiling
+after its cooling was cut at minute 25).
+
+**Checked.** `heat_balance.rs`: the gap on seed 8's two lines settles within
+a pascal of the jump and returns what the step ran there (refused before the
+fix); a 100 Pa jump still refuses; a smooth drum settles within its
+tolerance as before. Every plant byte-identical on both solvers against the
+rolling baseline (the corpus).
