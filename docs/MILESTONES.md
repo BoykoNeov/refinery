@@ -35,9 +35,8 @@ the friction its vapour meets on the way down to the drum.
   of zero within 1 Pa is taken (C43, closed). The screen's "not yet
   measured" mark taken off; `VACUUM: UNTESTED` kept (C38: the vacuum is
   reached in eight cold-water corners and 13 walks too, each in MANUAL).
-  The 47 other walks, the corners and the vacuum cases were measured before
-  the fix (it changes only a drum that did not settle; none met on the
-  plant's stories, screen replay or corpus, counted).
+  All 127 run again on the fixed engine with the fix's uses counted: only
+  seed 8's; the other 126 the same to the digit.
 - **Checked**: every plant byte-identical on both solvers against the
   rolling baseline; FULL tier, clippy, fmt; the screen's drum-plant run.
 - **Next**: 2.0 (the light-ends probe) or the joined-up plant; C38 (a vacuum

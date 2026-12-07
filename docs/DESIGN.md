@@ -34031,10 +34031,12 @@ from a trial that does not converge (§80.7). So a run that ran could have
 met an unsettled drum and stepped around it; the fix would then move it.
 Counted on the overhead plant before the fix (a line on the give-up path):
 none in its fifteen stories, the screen's replay, or 6 000 ticks of the
-corpus on either solver. The 47 walks, the corners and the vacuum cases were
-not counted, and were measured before the fix; seed 8 alone was run again on
-it, and ran its 30 minutes (the top to 4.05 bar, 1 221 ticks at the ceiling
-after its cooling was cut at minute 25).
+corpus on either solver. Then the whole key range run again on the fixed
+engine (the user's pick; two batches, 18.9 and 19.6 minutes), counting the
+settles the fix took: only seed 8's, once. Seed 8 ran its 30 minutes (the
+top to 4.05 bar, 1 221 ticks at the ceiling after its cooling was cut at
+minute 25); the other 126 cases printed the same line as before, to the
+digit. So the range above is the fixed engine's, every case run.
 
 **Checked.** `heat_balance.rs`: the gap on seed 8's two lines settles within
 a pascal of the jump and returns what the step ran there (refused before the

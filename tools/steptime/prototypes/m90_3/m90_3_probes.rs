@@ -7,13 +7,17 @@
 //! after `CAP_MINUTES` (default 45), so the batch stays inside the hour. To
 //! run, add this file to `crates/scenarios/tests/suite.rs` as a module and run
 //! `cargo test -p refinery-scenarios --test suite m90_3_probes:: -- --ignored --nocapture`
-//! at below-normal priority. `ONLY` = vacuum | corners | walks limits the
+//! at below-normal priority. `ONLY` = vacuum | corners | walks (or a list, `corners,vacuum`) limits the
 //! queue; `RUNS`, `MINUTES` as M75.4's walks; `SEEDS` (e.g. `8,36,37`) runs those walks only.
 //!
 //! RUN (2026-12-07, DESIGN §87.4): 16 threads, 51.1 minutes; 115 cases ran,
 //! the cap skipping walks 36–47 (run again with `SEEDS`, 5.9 minutes). 64 of
 //! 64 corners, 15 of 15 vacuum restores, 47 of 48 walks: seed 8 refused at
 //! tick 8 540 (the drum's settle, C43, fixed; then ran its 30 minutes).
+//! RUN AGAIN on the fixed engine (2026-12-07), all 127 in two batches
+//! (`ONLY=walks`, 18.9 minutes; `ONLY=vacuum,corners`, 19.6), with a
+//! temporary count of the settles the fix took: only seed 8's (one); the
+//! other 126 cases printed the same line as before, to the digit.
 
 use refinery_core::engine::Engine;
 use refinery_core::graph::{ControlMode, ControlledValue, LoopId, NodeKind};
@@ -498,14 +502,14 @@ enum Case {
 fn probe_key_range() {
     let only = std::env::var("ONLY").unwrap_or_default();
     let mut cases = Vec::new();
-    if only.is_empty() || only == "vacuum" {
+    if only.is_empty() || only.split(',').any(|o| o == "vacuum") {
         for inlet in [5.0, 10.0, 15.0, 20.0, 25.0] {
             for restore in ["water", "auto", "both"] {
                 cases.push(Case::Vacuum(inlet, restore));
             }
         }
     }
-    if only.is_empty() || only == "corners" {
+    if only.is_empty() || only.split(',').any(|o| o == "corners") {
         for inlet in [5.0, 65.0] {
             for flow in [0.0, 1.0] {
                 for feed in [0.5, 1.0] {
@@ -518,7 +522,7 @@ fn probe_key_range() {
             }
         }
     }
-    if only.is_empty() || only == "walks" {
+    if only.is_empty() || only.split(',').any(|o| o == "walks") {
         match std::env::var("SEEDS") {
             Ok(list) => {
                 for seed in list.split(',') {

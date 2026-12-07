@@ -207,7 +207,7 @@ godot --headless --path . res://demo/column.tscn --quit-after 40000 -- --auto [-
 ## Current milestone
 
 Work only on the current milestone unless asked. **Current: none — M90 closed; next put to the user: plan Level 2.0 (the light-ends probe) or the joined-up plant, DEFERRED C38 (a vacuum breaker or make-up gas) as its own item** (C30's base side is still open; C37, the six older crude units' product pumps; `docs/plans/` lists the review's plans; the user's aim, 2026-11-19: one complex plant that shows a fault spreading — next would be a screen finding its unit inside a bigger plant, and a plant joining the units).
-**Latest closed: M90 (2026-12-07)**: the overhead's own pressure drops — the loop holds the reflux drum, the column's top 0.57 bar above it (`crude_unit_overhead`, the column screen's `\` key); the faster pressure search (C40); the key range measured: 126 of 127 cases ran, and the one refused walk ran on the engine fixed for it (C43; the 126 measured before the fix, every shipped plant unchanged by it). Every close-out report is at the top of `docs/MILESTONES.md`; read the relevant one
+**Latest closed: M90 (2026-12-07)**: the overhead's own pressure drops — the loop holds the reflux drum, the column's top 0.57 bar above it (`crude_unit_overhead`, the column screen's `\` key); the faster pressure search (C40); the key range measured: all 127 cases run on the fixed engine, the one refused walk freed by a fix to the drum's settle that touched no other case (C43). Every close-out report is at the top of `docs/MILESTONES.md`; read the relevant one
 before touching that milestone's code. When a milestone closes, write its box at
 the top of `docs/MILESTONES.md` and update only the line above.
 
