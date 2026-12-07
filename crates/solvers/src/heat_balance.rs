@@ -2075,9 +2075,8 @@ impl ColumnTrials<'_, '_> {
         drum_before: f64,
         venting: Option<Venting>,
     ) -> Result<(Separation, OverheadReading), SimError> {
-        let mut guess = self.drum_guess(pressure, drum_before);
-        let mut last: Option<(f64, f64)> = None;
-        for _ in 0..MAX_DRUM_SOLVES {
+        let start = self.drum_guess(pressure, drum_before);
+        let ((separation, line), drum) = settle_drum_secant(start, pressure, |guess| {
             let separation = self.step_at(pressure, guess, venting)?;
             let (Some(next), Some(profile)) =
                 (separation.holdup.as_ref(), separation.profile.as_ref())
@@ -2106,36 +2105,90 @@ impl ColumnTrials<'_, '_> {
                     pressure / 1.0e5
                 )));
             }
-            let gap = drum - guess;
-            if gap.abs() <= DRUM_TOLERANCE {
-                return Ok((
-                    separation,
-                    OverheadReading {
-                        drum_pressure: Pascal(guess),
-                        drop: Pascal(pressure - guess),
-                        line_flow: KgPerSec(line.flow),
-                        line_density: KgPerM3(line.density),
-                    },
-                ));
-            }
-            let next_guess = match last {
-                Some((before, gap_before)) if gap != gap_before => {
-                    guess - gap * (guess - before) / (gap - gap_before)
-                }
-                _ => drum,
-            };
-            last = Some((guess, gap));
-            guess = if next_guess.is_finite() && next_guess > 0.0 && next_guess <= pressure {
-                next_guess
-            } else {
-                0.5 * (guess + drum)
-            };
-        }
-        Err(SimError::Numerical(format!(
-            "the column's drum did not settle below its top at {:.4} bar within              {MAX_DRUM_SOLVES} steps (docs/DESIGN.md §87).",
-            pressure / 1.0e5
-        )))
+            Ok(((separation, line), drum))
+        })?;
+        Ok((
+            separation,
+            OverheadReading {
+                drum_pressure: Pascal(drum),
+                drop: Pascal(pressure - drum),
+                line_flow: KgPerSec(line.flow),
+                line_density: KgPerM3(line.density),
+            },
+        ))
     }
+}
+
+/// The drum's settle within a trial at top pressure `pressure` [Pa]
+/// (M90.1, docs/DESIGN.md §87.1): `step` runs the column's step with its
+/// drum at a guess [Pa] and returns what it ran with the drum its vapour's
+/// drop puts it at [Pa]; the settle starts at `start` [Pa], then takes the
+/// secant on the gap between the two, to `DRUM_TOLERANCE`, at most
+/// `MAX_DRUM_SOLVES` steps. Returns what the step ran at the settled guess,
+/// and the guess.
+///
+/// Not settled, the gap may jump across zero (M90.3's key range, §87.4: the
+/// step's own solves landing on another answer a pascal off, so no guess
+/// has a gap inside the tolerance). If two steps with gaps of opposite sign
+/// stand within `DRUM_BRACKET` of each other, the drum is located to it: the
+/// step is run again at the one with the smaller gap, and that is the
+/// answer. A settle that converges never reaches this.
+fn settle_drum_secant<T>(
+    start: f64,
+    pressure: f64,
+    mut step: impl FnMut(f64) -> Result<(T, f64), SimError>,
+) -> Result<(T, f64), SimError> {
+    let mut guess = start;
+    let mut last: Option<(f64, f64)> = None;
+    let mut tried = [(0.0, 0.0); MAX_DRUM_SOLVES as usize];
+    for slot in tried.iter_mut() {
+        let (ran, drum) = step(guess)?;
+        let gap = drum - guess;
+        if gap.abs() <= DRUM_TOLERANCE {
+            return Ok((ran, guess));
+        }
+        *slot = (guess, gap);
+        let next_guess = match last {
+            Some((before, gap_before)) if gap != gap_before => {
+                guess - gap * (guess - before) / (gap - gap_before)
+            }
+            _ => drum,
+        };
+        last = Some((guess, gap));
+        guess = if next_guess.is_finite() && next_guess > 0.0 && next_guess <= pressure {
+            next_guess
+        } else {
+            0.5 * (guess + drum)
+        };
+    }
+    // The narrowest pair of steps whose gaps lie either side of zero (the
+    // first on a tie), and its side with the smaller gap.
+    let mut jump: Option<(f64, (f64, f64))> = None;
+    for (i, &(at, gap)) in tried.iter().enumerate() {
+        for &(other, other_gap) in &tried[i + 1..] {
+            if (gap > 0.0) != (other_gap > 0.0) {
+                let width = (at - other).abs();
+                let nearer = if gap.abs() <= other_gap.abs() {
+                    (at, gap)
+                } else {
+                    (other, other_gap)
+                };
+                if jump.is_none_or(|(narrowest, _)| width < narrowest) {
+                    jump = Some((width, nearer));
+                }
+            }
+        }
+    }
+    if let Some((width, (at, _))) = jump {
+        if width <= DRUM_BRACKET {
+            let (ran, _) = step(at)?;
+            return Ok((ran, at));
+        }
+    }
+    Err(SimError::Numerical(format!(
+        "the column's drum did not settle below its top at {:.4} bar within              {MAX_DRUM_SOLVES} steps (docs/DESIGN.md §87).",
+        pressure / 1.0e5
+    )))
 }
 
 impl ColumnTrials<'_, '_> {
@@ -2186,6 +2239,11 @@ const MAX_DRUM_SOLVES: u32 = 12;
 /// The drum's pressure's tolerance within a trial [Pa] (M90.1): the drum the
 /// step ran at against the one its vapour's drop puts it at.
 const DRUM_TOLERANCE: f64 = 0.1;
+
+/// The widest a jump in the drum's gap across zero may be bracketed and
+/// still be the drum's answer [Pa] (M90.3, docs/DESIGN.md §87.4): the top
+/// pressure's own tolerance (`column_pressure`'s, 1 Pa).
+const DRUM_BRACKET: f64 = 1.0;
 
 impl PressureTrials for ColumnTrials<'_, '_> {
     fn previous(&self) -> Pascal {
@@ -5412,6 +5470,63 @@ mod tests {
     use refinery_core::components::{Phase, PseudoComponent};
     use refinery_core::graph::{ColumnDraw, NodeId};
     use refinery_core::units::{JPerKgK, KgPerM3, KgPerMol, KgPerSec, P_ATM};
+
+    /// A drum whose gap jumps by `jump` [Pa] at `switch` [Pa]: below it the
+    /// upper line, above it the lower, both of slope `slope` [Pa/Pa]; the
+    /// lower line's zero at `zero` [Pa]. The step's echo is the guess it ran.
+    fn jumping_drum(
+        zero: f64,
+        switch: f64,
+        jump: f64,
+        slope: f64,
+    ) -> impl FnMut(f64) -> Result<(f64, f64), SimError> {
+        move |guess| {
+            let gap = slope * (guess - zero) + if guess < switch { jump } else { 0.0 };
+            Ok((guess, guess + gap))
+        }
+    }
+
+    /// M90.3's key range, walk seed 8 at tick 8 540 (docs/DESIGN.md §87.4):
+    /// the gap, printed step by step, on two parallel lines of slope -1.08,
+    /// the upper 1.06 Pa above, the lower's zero (295 798.825 Pa) on the
+    /// upper's side of the jump, so no guess has a gap inside 0.1 Pa. The
+    /// jump located within a pascal, the settle takes its nearer side.
+    #[test]
+    fn a_drum_whose_gap_jumps_across_zero_settles_at_the_jump() {
+        let switch = 295_798.9;
+        let mut steps = 0;
+        let mut drum = jumping_drum(295_798.825, switch, 1.06, -1.083);
+        let (ran, settled) = settle_drum_secant(295_799.685, 359_314.178, |guess| {
+            steps += 1;
+            drum(guess)
+        })
+        .expect("the jump is bracketed within a pascal");
+        assert_eq!(ran, settled, "what is returned ran at the settled guess");
+        assert!((settled - switch).abs() < 1.0, "settled at {settled}");
+        let gap = drum(settled).unwrap().1 - settled;
+        assert!(gap.abs() < 0.5, "its gap {gap} Pa: the pair's nearer side");
+        assert!(steps <= MAX_DRUM_SOLVES + 1, "{steps} steps");
+    }
+
+    /// A jump the settle cannot bracket within a pascal still refuses: the
+    /// gap jumps 100 Pa, the lower line's zero 10 Pa below the jump.
+    #[test]
+    fn a_drum_whose_gap_jumps_wide_is_refused() {
+        let refused =
+            settle_drum_secant(1.5e5, 2.0e5, jumping_drum(1.0e5, 1.0e5 + 10.0, 100.0, -1.0))
+                .expect_err("a 100 Pa jump is refused");
+        assert!(refused.to_string().contains("did not settle"), "{refused}");
+    }
+
+    /// A smooth drum settles as before, the fix never reached: the drum at
+    /// half the guess plus 1 bar settles at 2 bar within the tolerance.
+    #[test]
+    fn a_smooth_drum_settles_within_its_tolerance() {
+        let (ran, settled) =
+            settle_drum_secant(1.5e5, 3.0e5, |guess| Ok((guess, 0.5 * guess + 1.0e5))).unwrap();
+        assert_eq!(ran, settled);
+        assert!((settled - 2.0e5).abs() <= 2.0 * DRUM_TOLERANCE, "{settled}");
+    }
 
     /// Three cuts — light, middle, heavy — all at one liquid `cp` [J/(kg·K)].
     fn slate_with_cp(cp: f64) -> Slate {
