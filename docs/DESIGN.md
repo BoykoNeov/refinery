@@ -33705,3 +33705,69 @@ relief's own check that it would not vent at rest now reads the top at rest
 (the drum's set plus the drop), and the tests' 1.8 bar drop (a top at
 3.6 bar against a relief set at 3.52) is refused there. No shipped plant
 declared a drop: 77 of 77 byte-identical on both solvers.
+
+**The plant.** A NEW file, `scenarios/crude_unit_overhead.toml`: the
+pressure plant (§86.3, untouched) with `pressure_bar = 1.23` (the drum's),
+the pressure loop's `setpoint_bar = 1.23`, `overhead_drop_bar = 0.57` on its
+condenser, and `[fidelity] overhead_drop = "lumped"` written (a ceiling, so
+writing it changes nothing but what a reader sees). Everything else is the
+pressure plant's: the margin, the water, the three loops and their tuning.
+Its map layout is the pressure plant's (`demo/layout/crude_unit_overhead.json`).
+
+*At rest*, beside the pressure plant: the drum within 10 Pa of 1.23 bar, the
+top within 100 Pa of the pressure plant's 1.8 bar, the drop within 0.5 % of
+0.57 bar, the charge within 0.01 kg/s, the feed valve where its loop rests in
+both (0.51323), the loop's share at 1/1.15. The condenser, condensing at the
+drum, is sized larger at rest (48.7 MW against 45.1 MW: the condensate's
+bubble point lower, so less temperature difference to the water).
+
+*Under every cap* it loads and runs ten minutes: `overhead_drop = "none"`,
+`column_pressure = "limit"` or `"held"` leave the drop unread, and then this
+plant is not the pressure plant: it is a column whose top runs at its drum's
+1.23 bar. `condenser_rating = "one_temperature"` keeps the drop read (top
+1.8002, drum 1.2300 bar).
+
+**The stories** (`column_overhead_plant.rs`, each one test per solver, the
+books closed every tick, ≤ 2.6e-10 kg/s and ≤ 5.6 W, the drop the top less
+the drum and the line's law by hand on the first tick's resistance within
+0.103 Pa every tick; both solvers alike to the printed digit):
+
+- *Its spare*, the pressure plant's ladder kept: 10 K warmer held (the drum
+  peaks at 1.2402 bar and is back at its set, the loop 0.870 → 0.983 free);
+  15 K beaten (every tube free, the drum settled at 1.3188 bar, the top at
+  1.8602).
+- *Winter water* (1 °C): the drum dips to 1.2017 bar and the loop floods
+  tubes (0.870 → 0.626 free) to hold it.
+- *The water lost and restored*, the relief lifting with the drop read (the
+  untested branch of §87.1): one minute takes the top only to 3.51 bar,
+  below the relief's 3.52 (the pressure plant's reached 3.58), so the story
+  cuts it for two. The top to 3.66 bar, the relief venting up to 81.5 kg/s:
+  at full lift it takes nearly all the top's 81.52 kg/s, the line carries
+  0.02 kg/s and drops nothing, the drum standing at the top. Every tick the
+  line's flow plus the vent is the top's vapour (by its stage's moles at the
+  vented vapour's molar mass) within 1 % of the vent. Restored, the drum is
+  1.2311 bar at five minutes and 1.2304 at ten, while the top climbs back
+  from 1.74 bar: the column refills the light ends it vented, its vapour and
+  the drop rising with them, so the loop follows a moving plant. Slower than
+  the pressure plant's five minutes; the story waits ten.
+- *The feed halved, the gap closing*: the charge loop to half, the firing
+  following. The line carries 81.9 kg/s at 5.16 kg/m³ and drops 0.328 bar,
+  the top falling to 1.558 bar while the loop holds the drum (flooding tubes,
+  0.870 → 0.537 free).
+- *The pressure loop in manual*: water 10 K warmer takes the drum to 1.4635
+  bar (the top 1.9614); back in AUTO without a bump, the drum at its set in
+  five minutes.
+- *In manual on cold water*, the floor the drop raises (the other untested
+  branch): water at 5 °C, twenty minutes; the drum falls below one
+  atmosphere, to 0.62 bar, while the top stays at 1.44; the vapour thinner
+  (4.69 kg/m³), the drop grows past its rest, to 0.762 bar.
+
+*Checked.* Seven mutations, all caught: the drop, the drum at 1.8, the drop
+unread in the file, the loop's setpoint off the drum, the margin at 0.25,
+the design pressure on the drum (the plant refused), the relief's
+vent-at-rest check on the drum.
+
+**C39, measured.** A draw's flow is prescribed (`splitᵢ·ṁ_feed`, §5), not
+pressure-driven, and this plant's distillate line is a plain pipe to its
+tank: the 0.57 bar the network gives the line's start moves no flow. It
+shows only as that line's pressure. C39's trigger is not met.
