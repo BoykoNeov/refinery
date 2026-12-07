@@ -73,7 +73,7 @@ scenarios/    # *.toml plant definitions
 ```
 cargo build --workspace
 cargo test  --workspace -- --skip slow_       # FAST tier: every commit (~1 min)
-cargo test  --workspace                       # FULL: + the slow_ tier (~3 min)
+cargo test  --workspace                       # FULL: + the slow_ tier (~3 min; ~20 min since M90.2's screen replay, DEFERRED C40, until M90.3)
 cargo test  -p refinery-scenarios --test suite crude_unit::   # one file's tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all

@@ -33821,13 +33821,14 @@ pressure plant 6.3 and 6.6), now the corpus's slowest.
 probes, carried over (`tools/steptime/prototypes/m90_2/m90_2_probes.rs`,
 reading the drum and the drop beside the top), were started on 16 threads:
 the half-feed window above ran (ten duties, ~10 minutes); the 64 corners
-had not finished after 53 minutes, most of them spending their twenty
-minutes in the slow search (C40), so at the user's one-hour cap on a
-measurement batch the run was stopped, and the 15-case vacuum restore,
+had not finished after 53 minutes (the slow search, C40, the likely cause),
+so at the user's one-hour cap on a measurement batch the run was stopped, and the 15-case vacuum restore,
 started alone, was stopped at 20 minutes too. They print only at the
 end, so the stopped runs left no results. The corners, the 48 random walks and the
 vacuum restore (C38's corners on this plant) are M90.3's, on the faster
-search, where they cost a fraction. Until then the screen marks every key
+search, expected to cost far less (not yet measured). Before they run
+again the probes must print each case as it ends: these printed only at
+the end, so the 73 minutes spent left nothing but the half-feed window. Until then the screen marks every key
 on this plant with its result: "not yet measured here (M90.3)"; the panel's
 range heading reads "KEY RANGE: THE PRESSURE PLANT'S, NOT YET MEASURED
 HERE", and a halt says `\` starts it over (the user's rule: unmeasured keys
