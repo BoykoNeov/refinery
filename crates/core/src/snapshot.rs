@@ -956,6 +956,29 @@ pub struct CondenserOperation {
     /// serialized, on a condenser that declares no water flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water: Option<CondenserWaterOperation>,
+    /// Its overhead's drop (M90.1, docs/DESIGN.md §87): the drum's pressure
+    /// under the top's. Absent, not serialized, where the column runs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overhead: Option<OverheadOperation>,
+    /// The overhead's drop declared but unread, the column run below the
+    /// level that reads it — said so. Absent, not serialized, while off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub overhead_unread: bool,
+}
+
+/// A column's overhead line's faceplate (M90.1, docs/DESIGN.md §87) — see
+/// `CondenserOperation::overhead`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OverheadOperation {
+    /// The reflux drum's pressure [Pa], what the pressure loop reads.
+    pub drum_pressure_pa: f64,
+    /// The top's pressure over the drum's [Pa]: the line's and the
+    /// condenser's friction on the vapour.
+    pub drop_pa: f64,
+    /// The vapour through the line [kg/s].
+    pub line_flow_kg_s: f64,
+    /// The vapour's density at the top [kg/m³].
+    pub line_density_kg_m3: f64,
 }
 
 /// A column's condenser's cooling water's faceplate (M89.2, docs/DESIGN.md

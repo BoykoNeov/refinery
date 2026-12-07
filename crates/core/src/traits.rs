@@ -942,6 +942,26 @@ pub struct CondenserReading {
     /// Its cooling water this pass (M89.2, docs/DESIGN.md §86.2), where the
     /// condenser declares a water flow.
     pub water: Option<CondenserWater>,
+    /// The overhead's drop this pass (M90.1, docs/DESIGN.md §87), where the
+    /// column runs one.
+    pub overhead: Option<OverheadReading>,
+    /// The overhead's drop declared but unread: the column run below the
+    /// level that reads it (`"controlled"` and `[fidelity] overhead_drop =
+    /// "lumped"`), said so.
+    pub overhead_unread: bool,
+}
+
+/// A column's overhead line as it ran a pass (M90.1, docs/DESIGN.md §87).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverheadReading {
+    /// The reflux drum's pressure [Pa]: the top's less `drop`.
+    pub drum_pressure: Pascal,
+    /// The line's and the condenser's drop [Pa], `G·ṁ²/ρ`.
+    pub drop: Pascal,
+    /// The vapour through the line [kg/s]: the top's, less any relief vent.
+    pub line_flow: KgPerSec,
+    /// The vapour's density at the top [kg/m³], ideal gas.
+    pub line_density: KgPerM3,
 }
 
 /// A column's condenser's cooling water as it ran a pass (M89.2,

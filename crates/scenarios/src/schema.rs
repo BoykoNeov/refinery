@@ -322,6 +322,18 @@ pub struct Fidelity {
     /// never refused for lowering nothing. Never read from a file.
     #[serde(skip)]
     pub condenser_rating_cap: Option<String>,
+    /// Whether a column's overhead drop is read (M90.1, docs/DESIGN.md §87):
+    /// `"none"` (the top at the drum's pressure) or `"lumped"` (the line and
+    /// the condenser one Darcy–Weisbach resistance). **A ceiling, as
+    /// `column_pressure` is**: absent, `"lumped"` where a condenser declares
+    /// `overhead_drop_bar`; written, it may only lower. `"lumped"` with no
+    /// drop declared is refused; `"none"` builds anywhere.
+    #[serde(default)]
+    pub overhead_drop: Option<String>,
+    /// A frontend's cap on the same (the CLI's `--overhead-drop`): never
+    /// refused for lowering nothing. Never read from a file.
+    #[serde(skip)]
+    pub overhead_drop_cap: Option<String>,
 }
 
 impl Fidelity {
@@ -863,6 +875,14 @@ pub struct CondenserDef {
     /// temperature (M75's law).
     #[serde(default)]
     pub water_flow_kg_per_s: Option<f64>,
+    /// The overhead's own pressure drop at rest [bar] (M90.1,
+    /// docs/DESIGN.md §87): the column's top over its reflux drum, the
+    /// friction its vapour meets in the line and the condenser. The
+    /// column's `pressure_bar` is then the drum's, which its pressure loop
+    /// reads; the line's resistance is sized on the first tick and the drop
+    /// follows the vapour after (`Δp = G·ṁ²/ρ`). Needs the pressure loop.
+    #[serde(default)]
+    pub overhead_drop_bar: Option<f64>,
     /// A relief valve on the column's top before the condenser (M75.3,
     /// docs/DESIGN.md §80.5, §80.6): `relief = { valve = "column_psv" }`,
     /// naming a `relief_valve` node on the map. Absent, the pressure is held

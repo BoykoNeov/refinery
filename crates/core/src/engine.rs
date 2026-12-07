@@ -4434,6 +4434,15 @@ impl Engine {
                                                 rating: water.rating,
                                             }
                                         }),
+                                        overhead: condenser.overhead.map(|overhead| {
+                                            crate::snapshot::OverheadOperation {
+                                                drum_pressure_pa: overhead.drum_pressure.value(),
+                                                drop_pa: overhead.drop.value(),
+                                                line_flow_kg_s: overhead.line_flow.value(),
+                                                line_density_kg_m3: overhead.line_density.value(),
+                                            }
+                                        }),
+                                        overhead_unread: condenser.overhead_unread,
                                     }
                                 }),
                             }),

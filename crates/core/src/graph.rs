@@ -1073,6 +1073,36 @@ pub struct ColumnCondenser {
     /// `Command::SetCoolingWaterFlow` moves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_flow: Option<KgPerSec>,
+    /// The overhead's own pressure drop (M90.1, docs/DESIGN.md §87): the
+    /// friction the top vapour meets in the line and the condenser, so the
+    /// column's top stands above its drum, which the pressure loop reads.
+    /// `None`, and not serialized, on a condenser that declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overhead_drop: Option<OverheadDrop>,
+}
+
+/// A condenser's overhead drop as its file declares it (M90.1,
+/// docs/DESIGN.md §87): the drop at rest, which sizes the line's resistance
+/// on the first tick, and whether the column runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OverheadDrop {
+    /// The top's pressure over the drum's at rest [Pa], > 0: on the first
+    /// tick, the vapour the column settled on through the line.
+    pub design: Pascal,
+    /// Whether the column runs it: only under its pressure loop
+    /// (`"controlled"`, which reads the drum) with `[fidelity]
+    /// overhead_drop` at `"lumped"`. Unread, the column is the plant
+    /// without the key, to the bit, and its faceplate says so.
+    pub read: bool,
+}
+
+impl ColumnCondenser {
+    /// The overhead's drop at rest [Pa], where the column runs it (M90.1).
+    pub fn running_drop(&self) -> Option<Pascal> {
+        self.overhead_drop
+            .filter(|drop| drop.read)
+            .map(|drop| drop.design)
+    }
 }
 
 /// A condenser's tubes all free (M89.1): `ColumnCondenser::free_share`'s
@@ -1208,18 +1238,66 @@ pub struct HoldupState {
     /// coolant's. `None`, not serialized, without a declared condenser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condenser_ua: Option<WattPerKelvin>,
+    /// The reflux drum's pressure the column ran at [Pa] (M90.1,
+    /// docs/DESIGN.md §87): its top's less the overhead's drop, what its
+    /// pressure loop reads and its condenser condenses at. `None`, and not
+    /// serialized, without an overhead drop: the drum at the top's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drum_pressure: Option<Pascal>,
+    /// The overhead line's resistance [1/m⁴] (M90.1), sized on the first
+    /// tick: `G = Δp₀·ρ₀/ṁ₀²`. `None`, not serialized, without a drop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overhead_resistance: Option<crate::units::PerMeter4>,
 }
 
 /// The pressure a column runs at [Pa] (M75.1, docs/DESIGN.md §80.1): its
 /// condenser's running pressure where it declares one and has run a tick,
 /// else `declared` — the column's own. What the network pins the column at,
 /// what its draw lines start at and what its stages are solved from.
+///
+/// **With an overhead drop** (M90.1, docs/DESIGN.md §87) the declared
+/// pressure is the drum's: before its first tick the column's top stands
+/// above it by the drop at rest, so the first tick runs where it rests.
 pub fn running_column_pressure(declared: Pascal, cascade: Option<&CascadeSpec>) -> Pascal {
-    cascade
+    let Some(holdup) = cascade
         .and_then(|spec| spec.holdup.as_deref())
         .filter(|holdup| holdup.condenser.is_some())
-        .and_then(|holdup| holdup.state.as_ref())
+    else {
+        return declared;
+    };
+    match holdup
+        .state
+        .as_ref()
         .and_then(|state| state.column_pressure)
+    {
+        Some(pressure) => pressure,
+        None => match holdup
+            .condenser
+            .as_ref()
+            .and_then(ColumnCondenser::running_drop)
+        {
+            Some(drop) => declared + drop,
+            None => declared,
+        },
+    }
+}
+
+/// The pressure a column's reflux drum stands at [Pa] (M90.1,
+/// docs/DESIGN.md §87): with an overhead drop the one its last tick solved,
+/// and before its first tick the declared (set) pressure; without one the
+/// top's, [`running_column_pressure`]. What its pressure loop reads.
+pub fn running_drum_pressure(declared: Pascal, cascade: Option<&CascadeSpec>) -> Pascal {
+    let holdup = cascade.and_then(|spec| spec.holdup.as_deref());
+    let dropping = holdup
+        .and_then(|holdup| holdup.condenser.as_ref())
+        .and_then(ColumnCondenser::running_drop)
+        .is_some();
+    if !dropping {
+        return running_column_pressure(declared, cascade);
+    }
+    holdup
+        .and_then(|holdup| holdup.state.as_ref())
+        .and_then(|state| state.drum_pressure)
         .unwrap_or(declared)
 }
 
@@ -3927,9 +4005,11 @@ impl PlantGraph {
                     .as_ref()
                     .and_then(|spec| spec.holdup.as_deref())
                     .is_some_and(|holdup| holdup.condenser.is_some());
+                // Read at the reflux drum (M90.1, docs/DESIGN.md §87): the top's
+                // where the overhead declares no drop.
                 if condensing {
                     Ok(Some(ControlledValue::Pressure {
-                        pa: running_column_pressure(*pressure, cascade.as_ref()),
+                        pa: running_drum_pressure(*pressure, cascade.as_ref()),
                     }))
                 } else {
                     Err(SimError::Scenario(format!(

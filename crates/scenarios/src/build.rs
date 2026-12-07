@@ -278,7 +278,8 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // "controlled": below it, the loop's keys are unread and its condenser's
     // faceplate says so (M89.1, docs/DESIGN.md §86.1).
     let column_level = column_pressure_level(scenario)?;
-    let controls = declare_column_loops(&mut graph, scenario, column_level)?;
+    let drop_level = overhead_drop_level(scenario)?;
+    let controls = declare_column_loops(&mut graph, scenario, column_level, drop_level)?;
     build_controls(&mut graph, &slate, &controls, &scenario.pipes)?;
     // A loop's cooler is its column's to drive (M72.2, docs/DESIGN.md §77.2).
     for control in graph.controls() {
@@ -590,10 +591,15 @@ fn column_loop_column(scenario: &ScenarioFile, def: &ControlDef) -> Option<Strin
 /// a PI loop's `initial_output`; below it the loop is left out — its keys
 /// unread, its condenser all free, M75's exactly — and the faceplate's
 /// `level` says so.
+///
+/// **An overhead drop** (M90.1, docs/DESIGN.md §87) is read only on a column
+/// whose loop is built and with `drop` at `"lumped"`: the loop is what reads
+/// the drum. A drop on a condenser with no pressure loop is refused.
 fn declare_column_loops(
     graph: &mut PlantGraph,
     scenario: &ScenarioFile,
     level: ColumnPressureLevel,
+    drop: OverheadDropLevel,
 ) -> Result<Vec<ControlDef>, SimError> {
     let mut kept = Vec::with_capacity(scenario.controls.len());
     for def in &scenario.controls {
@@ -637,10 +643,110 @@ fn declare_column_loops(
             if let Some(start) = def.initial_output.filter(|u| (0.0..=1.0).contains(u)) {
                 condenser.free_share = start;
             }
+            if drop >= OverheadDropLevel::Lumped {
+                if let Some(overhead) = condenser.overhead_drop.as_mut() {
+                    overhead.read = true;
+                }
+            }
             kept.push(def.clone());
         }
     }
+    // A drop with no loop to read the drum (M90.1).
+    for id in graph.node_ids() {
+        if let NodeKind::Column {
+            cascade: Some(spec),
+            ..
+        } = &graph.node(id).kind
+        {
+            let condenser = spec
+                .holdup
+                .as_deref()
+                .and_then(|holdup| holdup.condenser.as_ref());
+            if let Some(condenser) = condenser {
+                if condenser.overhead_drop.is_some()
+                    && condenser.declared < ColumnPressureLevel::Controlled
+                {
+                    return Err(SimError::Scenario(format!(
+                        "column '{}' declares condenser_limit.overhead_drop_bar but no pressure \
+                         loop on its condenser: the drop puts its top above its reflux drum, and \
+                         only the loop reads the drum (docs/DESIGN.md §87) — declare the loop \
+                         (a [[controls]] loop whose measurement and actuator are the column), or \
+                         drop the key",
+                        graph.node(id).name
+                    )));
+                }
+            }
+        }
+    }
     Ok(kept)
+}
+
+/// Whether a column's overhead drop is read (M90.1, docs/DESIGN.md §87):
+/// `[fidelity] overhead_drop`, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OverheadDropLevel {
+    /// The top at its drum's pressure, as before M90.
+    Unread,
+    /// The line and the condenser one Darcy–Weisbach resistance.
+    Lumped,
+}
+
+impl OverheadDropLevel {
+    const ALL: [OverheadDropLevel; 2] = [OverheadDropLevel::Unread, OverheadDropLevel::Lumped];
+
+    fn name(self) -> &'static str {
+        match self {
+            OverheadDropLevel::Unread => "none",
+            OverheadDropLevel::Lumped => "lumped",
+        }
+    }
+}
+
+/// The level `[fidelity] overhead_drop` and a frontend's cap select (M90.1,
+/// docs/DESIGN.md §87): the lowest of the two and the highest the plant
+/// declares — `"lumped"` where a condenser declares `overhead_drop_bar`.
+/// `"lumped"` written with no drop declared is refused; a cap never is. An
+/// unknown level is refused either way.
+fn overhead_drop_level(scenario: &ScenarioFile) -> Result<OverheadDropLevel, SimError> {
+    let parse = |key: &str, name: &str| {
+        OverheadDropLevel::ALL
+            .into_iter()
+            .find(|level| level.name() == name)
+            .ok_or_else(|| {
+                let valid: Vec<&str> = OverheadDropLevel::ALL.iter().map(|l| l.name()).collect();
+                SimError::Scenario(format!(
+                    "unknown {key} '{name}' (valid: {})",
+                    valid.join(", ")
+                ))
+            })
+    };
+    let declared = scenario.nodes.values().any(|node| {
+        matches!(
+            node,
+            NodeDef::Column { cascade: Some(def), .. }
+                if def.condenser_limit.as_ref().is_some_and(|c| c.overhead_drop_bar.is_some())
+        )
+    });
+    let mut level = if declared {
+        OverheadDropLevel::Lumped
+    } else {
+        OverheadDropLevel::Unread
+    };
+    if let Some(name) = &scenario.fidelity.overhead_drop {
+        let written = parse("overhead_drop", name)?;
+        if written > level {
+            return Err(SimError::Scenario(format!(
+                "[fidelity] overhead_drop = \"{name}\", but no column on this plant declares \
+                 condenser_limit.overhead_drop_bar: nothing would read it (docs/DESIGN.md §87) \
+                 — declare the drop, or drop the key"
+            )));
+        }
+        level = written;
+    }
+    if let Some(name) = &scenario.fidelity.overhead_drop_cap {
+        level = level.min(parse("overhead drop cap", name)?);
+    }
+    Ok(level)
 }
 
 fn select_boiloff(name: &str) -> Result<(Box<dyn BoilOffModel>, bool), SimError> {
@@ -5016,6 +5122,38 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                         let design_pressure = refinery_core::units::Pascal(
                             (1.1 * set_pressure.value()).max(set_pressure.value() + 1.72e5),
                         );
+                        let overhead_drop = match condenser.overhead_drop_bar {
+                            None => None,
+                            Some(bar) => {
+                                if !bar.is_finite() || bar <= 0.0 {
+                                    return Err(SimError::Scenario(format!(
+                                        "column '{name}' declares \
+                                         condenser_limit.overhead_drop_bar = {bar}: the top's \
+                                         pressure over its drum at rest, finite and above zero \
+                                         (docs/DESIGN.md §87)."
+                                    )));
+                                }
+                                let design = bar_to_pa(bar);
+                                if set_pressure.value() + design.value() >= design_pressure.value()
+                                {
+                                    return Err(SimError::Scenario(format!(
+                                        "column '{name}' declares \
+                                         condenser_limit.overhead_drop_bar = {bar}: its top \
+                                         would stand at {:.3} bar, at or past its design \
+                                         pressure {:.3} bar, before anything goes wrong \
+                                         (docs/DESIGN.md §87).",
+                                        (set_pressure.value() + design.value()) / 1.0e5,
+                                        design_pressure.value() / 1.0e5
+                                    )));
+                                }
+                                // Read only once its pressure loop is built
+                                // at "lumped" (`declare_column_loops`).
+                                Some(refinery_core::graph::OverheadDrop {
+                                    design,
+                                    read: false,
+                                })
+                            }
+                        };
                         Some(refinery_core::graph::ColumnCondenser {
                             margin: condenser.margin,
                             coolant: c_to_k(condenser.coolant_c),
@@ -5033,6 +5171,7 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                             free_share: 1.0,
                             declared: refinery_core::traits::ColumnPressureLevel::Limit,
                             water_flow: condenser.water_flow_kg_per_s.map(KgPerSec),
+                            overhead_drop,
                         })
                     }
                 };

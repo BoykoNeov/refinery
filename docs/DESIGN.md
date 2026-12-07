@@ -33555,3 +33555,84 @@ the trays read 46–76 % of jet flood, none flooding or weeping, pinned too.
 The screen marks the untested corner where it happens: the M key says MANUAL
 is untested on cold water, and the top line reads `VACUUM: UNTESTED` below
 one atmosphere.
+
+## 87. The overhead's own pressure drops (M90)
+
+The plan's Level 3 (`docs/plans/column-pressure-from-physics.md`). A real
+crude unit's pressure transmitter sits on the reflux drum; the column's top
+stands above it by the friction its vapour meets in the overhead line and the
+condenser (Ludwig vol. 2, §10.18 and Fig. 10-33, Henley & Seader's procedure:
+the condenser's pressure set first, the top's from it by the drops).
+
+### 87.1 M90.1 — the drop in the engine (2026-12-07)
+
+**The key.** `condenser_limit.overhead_drop_bar` [bar], above zero: the top's
+pressure over the drum's at rest. The column's `pressure_bar` is then the
+drum's, the loop's setpoint; its top starts at the set plus the drop
+(`running_column_pressure` before the first tick), so tick 1 runs where the
+column rests. Refused: not finite or not above zero; the top at rest at or
+past the column's design pressure; a drop on a condenser with no pressure
+loop (`declared < "controlled"`) — only the loop reads the drum, and M75's
+`"limit"` holds the top at its set, so a drop there would be read nowhere.
+
+**The law.** One lumped Darcy–Weisbach resistance on a mass flow:
+`Δp = G·ṁ²/ρ`, `G = K/(2·A²)` (`elements::line_drop`; `PerMeter4`, a new
+unit). Checked against Ludwig, *Applied Process Design* vol. 1, 4th ed.,
+Example 4-9 (pp. 212–213): a debutanizer's 8-in overhead line, 84.7 m,
+`K = 8.5152`, 17 kg/s of 35.2 kg/m³ vapour, 0.335 bar. `G` is sized on the
+first tick from the declared drop and the vapour the column settled on,
+`G = Δp₀·ρ₀/ṁ₀²`, as `UA` is from the margin (§80.1); `ṁ` is the top stage's
+vapour less what the relief vents before the condenser, `ρ` its equilibrium
+vapour's as an ideal gas at the top's pressure and temperature
+(`vapour_over`, the relief's).
+
+**Which pressure is which.** At the drum: the condensate's bubble point and
+the condenser's capacity, the overhead's store `(P − P₀)` (drum to drum, so
+a drop that moves between ticks is not taken for vapour stored), the floor,
+the loop's measurement, `at_capacity`; and the reflux, the drum's liquid at
+its bubble point (`ColumnSetup::condenser_pressure`, which every solver's
+"condenser pressure" now reads — the top's on every column without a drop,
+so their arithmetic is unchanged). At the top: the trays and their
+pressures, the relief's vent, the design pressure and the ceiling, the
+network's pin and the draw lines. The search's unknown stays the top's
+pressure; the floor is raised to it by last tick's drop.
+
+**The drum settled within the tick.** The first build held the drum a tick
+behind (the step's reflux at the top less last tick's drop): the drum rang,
+each tick about three times the last, past ±70 kPa in fifteen ticks. The
+drum's liquid follows its pressure within the tick (its bubble point), and
+its heat moves the column's vapour — the coupling §80.2 found in the trays'
+boiling. So each trial top pressure settles its drum with the step: the
+first try at last tick's drop (one step at rest), then the secant on the
+gap between the drum the step ran at and the one its vapour's drop gives,
+to 0.1 Pa (`DRUM_TOLERANCE`), at most 12 steps. Settled, the fixture's drum
+stays within 1 Pa of its set over the first forty ticks.
+
+**The switch.** `[fidelity] overhead_drop = "none" | "lumped"`, a ceiling as
+§86.0's: absent, `"lumped"` where a condenser declares the drop; `"lumped"`
+written with none declared is refused; `--overhead-drop` on `run` and
+`corpus` caps and is never refused. Below its level — `"none"`, or the
+column's pressure below `"controlled"` — the drop is unread, the run the
+plant's without the key to the bit (a test, three ways, snapshot by
+snapshot), and the faceplate says `overhead_unread`.
+
+**Published.** `CondenserOperation::overhead`: the drum's pressure, the drop
+(the top's less the drum's), the line's flow and density; off the wire
+without a drop.
+
+**Checked.** Every plant byte-identical, 77 of 77 on both solvers. Five tests
+in `column_overhead_drop.rs` on the fixture (the pressure plant, untouched,
+with `overhead_drop_bar = 0.2` written inline): the drum within 10 Pa of its
+set and the top 0.2 bar above it from tick 1 for a minute, the alarm
+`at_capacity` following the drum; the loop's measurement the drum's; the
+drop `G·ṁ²/ρ` by hand on the published flow and density every tick of five
+minutes with the feed halved (the reboiler held, so the vapour falls a
+fifth and the drop to 0.128 bar), the books closed every tick; unread
+three ways, to the bit; the refusals. Two reference tests on Ludwig's
+line. Twelve mutations, all caught (the law's square and its density, the
+sizing, the first pin, the loop's measurement, the store's drum, the drum
+held a tick behind, the alarm at the top, the switch, the no-loop refusal,
+the settle's and the step's condensate at the top). **Not yet reached by a
+test**: the floor raised by the drop (a column near vacuum) and the relief's
+vent taken off the line's flow (the relief lifting) — both stories of a
+plant, M90.2.

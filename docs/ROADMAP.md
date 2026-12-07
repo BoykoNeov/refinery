@@ -12063,3 +12063,30 @@ controller that can run out of reach either way.
   62 of 64 corners and all 48 random walks ran; the two refused are a sharp
   return from a deep vacuum with the pressure loop in MANUAL on cold water —
   marked on screen, DEFERRED C38.
+
+## M90 — the overhead's own pressure drops: the loop reads the drum, the top stands above it; plan `docs/plans/column-pressure-from-physics.md` Level 3
+
+Taken 2026-12-07 ("what is next" → the recommendation: Level 3 first, small,
+then the light-ends probe 2.0 or the joined-up plant, put to the user). On a
+real crude unit the pressure transmitter sits on the reflux drum, and the
+column's top runs above it by the friction its vapour meets in the overhead
+line and the condenser, about 0.1–0.3 bar.
+
+- [x] **M90.1** — the drop in the engine. `condenser_limit.overhead_drop_bar`,
+  the top's pressure over the drum's at rest: the column's `pressure_bar` is
+  then the drum's, the line's resistance sized on the first tick (`G =
+  Δp₀·ρ₀/ṁ₀²`) and the drop following the vapour after, `Δp = G·ṁ²/ρ`
+  (Darcy–Weisbach on a mass flow; Ludwig vol. 1, Example 4-9, an overhead
+  line, 0.335 bar, the reference test). The pressure loop reads the drum,
+  the condenser condenses at it, the reflux leaves it at its bubble point;
+  the trays, the relief and the network's pin read the top. Read only under
+  the pressure loop (`"controlled"`); a drop with no loop refused.
+  `[fidelity] overhead_drop = "none" | "lumped"`, a ceiling, with
+  `--overhead-drop` on `run` and `corpus`; unread, the plant without the key
+  to the bit, the faceplate saying so. **Landed 2026-12-07** (DESIGN §87.1).
+- [ ] **M90.2** — the plant: a new file, the pressure plant with its drop,
+  its stories on both solvers, a key on the column screen showing the top
+  and the drum, and the key range measured again (the vacuum corners of C38
+  among them: at a third of the pressure the vapour is three times less
+  dense and the drop grows). **Asked of the user** whether a plant is worth
+  shipping for this, or the tests' fixture enough.

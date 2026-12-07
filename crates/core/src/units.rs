@@ -127,6 +127,15 @@ unit!(
     WattPerPascal
 );
 unit!(
+    /// A line's friction resistance on a mass flow [1/m⁴] (M90.1,
+    /// docs/DESIGN.md §87): Darcy–Weisbach, `Δp = G·ṁ²/ρ`, `G = K/(2·A²)`
+    /// with `K` the line's whole loss coefficient (`f·L/D` and its
+    /// fittings') and `A` its bore (Ludwig, *Applied Process Design* vol. 1,
+    /// 4th ed., Example 4-9) — a column's overhead line and condenser, one
+    /// lumped resistance.
+    PerMeter4
+);
+unit!(
     /// Heat capacity of a body [J/K] — mass times specific heat, lumped.
     ///
     /// One number for the same reason `WattPerKelvin` is one: a furnace's tube

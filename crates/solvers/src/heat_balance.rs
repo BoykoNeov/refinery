@@ -35,13 +35,13 @@ use refinery_core::graph::{
 use refinery_core::traits::{
     CascadeProfile, ColumnPass, ColumnPressureLevel, ColumnPressureModel, CondenserRating,
     CondenserRatingModel, CondenserReading, CondenserWater, CondensingSide, CoolingWater,
-    CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun, PressureBalance,
-    PressureTrials, ReliefVent, Separation, SeparationModel, ShortDraw, SlopFlow, SlopVessel,
-    ThermoModel, STOPPED_DRAW_SHARE,
+    CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun, OverheadReading,
+    PressureBalance, PressureTrials, ReliefVent, Separation, SeparationModel, ShortDraw, SlopFlow,
+    SlopVessel, ThermoModel, STOPPED_DRAW_SHARE,
 };
 use refinery_core::units::{
-    CubicMeter, Kelvin, Kg, KgPerSec, Pascal, Seconds, Watt, WattPerKelvin, WattPerPascal, R_GAS,
-    T_AMBIENT,
+    CubicMeter, Kelvin, Kg, KgPerM3, KgPerSec, Pascal, PerMeter4, Seconds, Watt, WattPerKelvin,
+    WattPerPascal, R_GAS, T_AMBIENT,
 };
 
 use crate::bubble::dew_temperature;
@@ -445,6 +445,33 @@ struct ColumnSetup<'a> {
     /// Every stage's K-values and bubble point read their own; the condenser
     /// the column's (`pass.pressure`).
     pressures: Vec<Pascal>,
+    /// The condenser's and reflux drum's pressure [Pa] (M90.1,
+    /// docs/DESIGN.md §87): `pass.pressure`, the top's, unless the overhead
+    /// runs a drop — then the drum's, which the condensate's bubble point
+    /// and the reflux read.
+    condenser_pressure: Pascal,
+}
+
+/// The pressure a column's condenser and reflux drum stand at for a pass
+/// [Pa] (M90.1, docs/DESIGN.md §87): with an overhead drop the drum's its
+/// last tick solved — on its first tick the top's less the drop at rest —
+/// else the column's own, `pass.pressure`.
+fn condenser_pressure_of(pass: &ColumnPass<'_>, spec: &CascadeSpec) -> Pascal {
+    let Some(holdup) = spec.holdup.as_deref() else {
+        return pass.pressure;
+    };
+    match holdup
+        .condenser
+        .as_ref()
+        .and_then(ColumnCondenser::running_drop)
+    {
+        None => pass.pressure,
+        Some(design) => holdup
+            .state
+            .as_ref()
+            .and_then(|state| state.drum_pressure)
+            .unwrap_or(pass.pressure - design),
+    }
 }
 
 impl SeparationModel for HeatBalanceCascade {
@@ -781,6 +808,7 @@ impl HeatBalanceCascade {
                     sharp_seed: SHARP_SEED_ITERATIONS,
                     pressures,
                     plan,
+                    condenser_pressure: condenser_pressure_of(pass, spec),
                 };
                 return stepped_pass(
                     self.column_pressure.as_ref(),
@@ -971,6 +999,7 @@ impl HeatBalanceCascade {
             continuation,
             sharp_seed: SHARP_SEED_ITERATIONS,
             pressures,
+            condenser_pressure: condenser_pressure_of(pass, spec),
         };
 
         // A column that holds liquid, past its first tick: one step from the
@@ -1015,7 +1044,7 @@ impl HeatBalanceCascade {
                 slate,
                 thermo,
                 draws[0].moles.fractions(),
-                pass.pressure,
+                setup.condenser_pressure,
                 "the total condenser",
             )?,
             Some(water) => condenser_temperature(
@@ -1025,7 +1054,7 @@ impl HeatBalanceCascade {
                 profile.flows.vapour[0],
                 water,
                 profile.water_vapour[0],
-                pass.pressure,
+                setup.condenser_pressure,
             )?,
         };
         let last = draws.len() - 1;
@@ -1172,7 +1201,7 @@ impl HeatBalanceCascade {
                         slate,
                         thermo: setup.thermo,
                         x: &x,
-                        pressure: pass.pressure,
+                        pressure: setup.condenser_pressure,
                         bubble: condenser_t,
                     };
                     let ua = condenser_ua(
@@ -1184,6 +1213,40 @@ impl HeatBalanceCascade {
                     )?;
                     state.condenser_ua = Some(ua);
                     state.column_pressure = Some(pass.pressure);
+                    // The overhead line sized on the vapour the column settled
+                    // on (M90.1, docs/DESIGN.md §87): `G = Δp₀·ρ₀/ṁ₀²`.
+                    let overhead = match condenser.running_drop() {
+                        None => None,
+                        Some(design) => {
+                            let line = overhead_line(
+                                slate,
+                                thermo,
+                                state,
+                                pass.pressure,
+                                profile.flows.vapour[0],
+                                0.0,
+                            )?;
+                            if line.flow.is_nan() || line.flow <= 0.0 {
+                                return Err(SimError::Numerical(format!(
+                                    "the column's overhead line cannot be sized: its top sent \
+                                     {:.4e} kg/s of vapour up on its first tick, and a drop of \
+                                     {:.3} bar needs some (docs/DESIGN.md §87).",
+                                    line.flow,
+                                    design.value() / 1.0e5
+                                )));
+                            }
+                            state.overhead_resistance = Some(PerMeter4(
+                                design.value() * line.density / (line.flow * line.flow),
+                            ));
+                            state.drum_pressure = Some(setup.condenser_pressure);
+                            Some(OverheadReading {
+                                drum_pressure: setup.condenser_pressure,
+                                drop: pass.pressure - setup.condenser_pressure,
+                                line_flow: KgPerSec(line.flow),
+                                line_density: KgPerM3(line.density),
+                            })
+                        }
+                    };
                     Some(CondenserReading {
                         pressure: pass.pressure,
                         set_pressure: condenser.set_pressure,
@@ -1208,6 +1271,8 @@ impl HeatBalanceCascade {
                                 )
                             })
                             .flatten(),
+                        overhead,
+                        overhead_unread: overhead_unread(condenser),
                     })
                 }
                 None => None,
@@ -1351,6 +1416,8 @@ fn starting_holdup(
         // Set by the settled pass where the column declares its condenser.
         column_pressure: None,
         condenser_ua: None,
+        drum_pressure: None,
+        overhead_resistance: None,
     })
 }
 
@@ -1804,6 +1871,17 @@ fn stepped_pass(
         None => None,
     };
     let upper = relief.map_or(design, |(relief, _)| relief.ceiling.value());
+    // The overhead's drop (M90.1, docs/DESIGN.md §87): the line's
+    // resistance, and the drum's pressure last tick.
+    let line = condenser
+        .running_drop()
+        .and(state.overhead_resistance)
+        .map(|resistance| {
+            (
+                resistance,
+                state.drum_pressure.map_or(previous, Pascal::value),
+            )
+        });
     let mut trials = ColumnTrials {
         setup,
         holdup,
@@ -1815,10 +1893,11 @@ fn stepped_pass(
         relief,
         previous,
         upper,
+        line,
         tried: Vec::new(),
     };
     let solved = pressure.top_pressure(&mut trials)?.value();
-    let Some(index) = trials.tried.iter().rposition(|(at, _, _)| *at == solved) else {
+    let Some(index) = trials.tried.iter().rposition(|(at, _, _, _)| *at == solved) else {
         return Err(SimError::Numerical(format!(
             "internal: the column's pressure model ({}) answered {:.4} bar, a pressure it \
              never tried (docs/DESIGN.md §86)",
@@ -1826,15 +1905,20 @@ fn stepped_pass(
             solved / 1.0e5
         )));
     };
-    let (_, mut separation, balance) = trials.tried.swap_remove(index);
+    let (_, mut separation, balance, overhead) = trials.tried.swap_remove(index);
+    let drum = overhead.map_or(solved, |overhead| overhead.drum_pressure.value());
     if let Some(next) = separation.holdup.as_mut() {
         next.column_pressure = Some(Pascal(solved));
+        if overhead.is_some() {
+            next.drum_pressure = Some(Pascal(drum));
+        }
     }
     let reading = CondenserReading {
         pressure: Pascal(solved),
         set_pressure: condenser.set_pressure,
         capacity: Watt(balance.capacity),
-        at_capacity: solved > set,
+        // Read at the drum, where the loop holds the set (M90.1).
+        at_capacity: drum > set,
         at_design: solved >= design,
         at_ceiling: relief.is_some() && solved >= upper,
         flooded_share: separation
@@ -1855,6 +1939,8 @@ fn stepped_pass(
                 )
             })
             .flatten(),
+        overhead,
+        overhead_unread: overhead_unread(condenser),
     };
     separation.holdup_reading = separation.holdup_reading.map(|before| HoldupReading {
         condenser: Some(reading),
@@ -1893,9 +1979,133 @@ struct ColumnTrials<'s, 'a> {
     previous: f64,
     /// The design pressure, or the relief's ceiling [Pa].
     upper: f64,
-    /// Each trial: its pressure [Pa], its step and its balance.
-    tried: Vec<(f64, Separation, Balance)>,
+    /// The overhead's drop where the column runs one (M90.1, docs/DESIGN.md
+    /// §87): the line's resistance, and the drum's pressure last tick [Pa].
+    line: Option<(PerMeter4, f64)>,
+    /// Each trial: its top pressure [Pa], its step, its balance and, with a
+    /// drop, its overhead line.
+    tried: Vec<(f64, Separation, Balance, Option<OverheadReading>)>,
 }
+
+impl ColumnTrials<'_, '_> {
+    /// The column's step at top pressure `pressure` [Pa], its drum at
+    /// `drum` [Pa]: every stage moved with the top (the tray drops held).
+    fn step_at(
+        &self,
+        pressure: f64,
+        drum: f64,
+        venting: Option<Venting>,
+    ) -> Result<Separation, SimError> {
+        let shift = pressure - self.previous;
+        let pass = ColumnPass {
+            pressure: Pascal(pressure),
+            ..*self.setup.pass
+        };
+        let moved = ColumnSetup {
+            pass: &pass,
+            pressures: self
+                .setup
+                .pressures
+                .iter()
+                .map(|stage| Pascal(stage.value() + shift))
+                .collect(),
+            condenser_pressure: Pascal(drum),
+            ..self.setup.clone()
+        };
+        stepped_pass_at(
+            &moved,
+            self.holdup,
+            self.state,
+            self.feed_vapour_fraction,
+            venting,
+        )
+    }
+
+    /// The step at top pressure `pressure` [Pa] with its drum settled
+    /// within the tick (M90.1, docs/DESIGN.md §87): the drum stands below
+    /// the top by the line's friction on the vapour the step sends up, and
+    /// the step's reflux is the drum's liquid at its bubble point there.
+    /// Held a tick behind, the drum rang, each tick three times the last:
+    /// the drum's liquid follows its pressure within the tick, and its heat
+    /// moves the vapour (the coupling §80.2 found in the column's boiling).
+    /// So the drum is solved with the step: the first try at last tick's
+    /// drop (one step at rest), then the secant on the drum's gap.
+    fn settle_drum(
+        &self,
+        pressure: f64,
+        resistance: PerMeter4,
+        drum_before: f64,
+        venting: Option<Venting>,
+    ) -> Result<(Separation, OverheadReading), SimError> {
+        let mut guess = pressure - (self.previous - drum_before);
+        let mut last: Option<(f64, f64)> = None;
+        for _ in 0..MAX_DRUM_SOLVES {
+            let separation = self.step_at(pressure, guess, venting)?;
+            let (Some(next), Some(profile)) =
+                (separation.holdup.as_ref(), separation.profile.as_ref())
+            else {
+                return Err(SimError::Numerical(
+                    "internal: a column's step published no state or profile for its overhead                      line (docs/DESIGN.md §87)"
+                        .into(),
+                ));
+            };
+            let line = overhead_line(
+                self.setup.pass.slate,
+                self.setup.thermo,
+                next,
+                Pascal(pressure),
+                profile.vapour.first().copied().unwrap_or(0.0),
+                venting.map_or(0.0, |venting| venting.mol_s),
+            )?;
+            let drop =
+                crate::elements::line_drop(resistance, KgPerSec(line.flow), KgPerM3(line.density))
+                    .value();
+            let drum = pressure - drop;
+            if !drum.is_finite() || drum <= 0.0 {
+                return Err(SimError::Numerical(format!(
+                    "the column's overhead line drops {:.4} bar of its top's {:.4}: its drum                      would stand at no pressure (docs/DESIGN.md §87).",
+                    drop / 1.0e5,
+                    pressure / 1.0e5
+                )));
+            }
+            let gap = drum - guess;
+            if gap.abs() <= DRUM_TOLERANCE {
+                return Ok((
+                    separation,
+                    OverheadReading {
+                        drum_pressure: Pascal(guess),
+                        drop: Pascal(pressure - guess),
+                        line_flow: KgPerSec(line.flow),
+                        line_density: KgPerM3(line.density),
+                    },
+                ));
+            }
+            let next_guess = match last {
+                Some((before, gap_before)) if gap != gap_before => {
+                    guess - gap * (guess - before) / (gap - gap_before)
+                }
+                _ => drum,
+            };
+            last = Some((guess, gap));
+            guess = if next_guess.is_finite() && next_guess > 0.0 && next_guess <= pressure {
+                next_guess
+            } else {
+                0.5 * (guess + drum)
+            };
+        }
+        Err(SimError::Numerical(format!(
+            "the column's drum did not settle below its top at {:.4} bar within              {MAX_DRUM_SOLVES} steps (docs/DESIGN.md §87).",
+            pressure / 1.0e5
+        )))
+    }
+}
+
+/// The most steps a trial top pressure takes to settle its drum (M90.1).
+const MAX_DRUM_SOLVES: u32 = 12;
+
+/// The drum's pressure's tolerance within a trial [Pa] (M90.1): the drum the
+/// step ran at against the one its vapour's drop puts it at.
+const DRUM_TOLERANCE: f64 = 0.1;
 
 impl PressureTrials for ColumnTrials<'_, '_> {
     fn previous(&self) -> Pascal {
@@ -1919,11 +2129,17 @@ impl PressureTrials for ColumnTrials<'_, '_> {
     }
 
     fn floor(&mut self) -> Result<Pascal, SimError> {
-        self.setup.thermo.bubble_pressure(
+        let floor = self.setup.thermo.bubble_pressure(
             self.setup.pass.slate,
             &self.state.drum_composition,
             self.condenser.coolant,
-        )
+        )?;
+        // The drum's floor, raised to the top by last tick's drop (M90.1):
+        // where the condenser condenses nothing, as the search's lower end.
+        Ok(match self.line {
+            Some((_, drum)) => floor + Pascal(self.previous - drum),
+            None => floor,
+        })
     }
 
     fn trial(&mut self, pressure: Pascal) -> Result<PressureBalance, SimError> {
@@ -1932,37 +2148,31 @@ impl PressureTrials for ColumnTrials<'_, '_> {
         let venting = self
             .relief
             .map(|(relief, top)| relief_vent(relief, &top, pressure));
-        let separation = if pressure == previous {
-            stepped_pass_at(
-                self.setup,
-                self.holdup,
-                self.state,
-                self.feed_vapour_fraction,
-                venting,
-            )?
-        } else {
-            let shift = pressure - previous;
-            let pass = ColumnPass {
-                pressure: Pascal(pressure),
-                ..*self.setup.pass
-            };
-            let moved = ColumnSetup {
-                pass: &pass,
-                pressures: self
-                    .setup
-                    .pressures
-                    .iter()
-                    .map(|stage| Pascal(stage.value() + shift))
-                    .collect(),
-                ..self.setup.clone()
-            };
-            stepped_pass_at(
-                &moved,
-                self.holdup,
-                self.state,
-                self.feed_vapour_fraction,
-                venting,
-            )?
+        let (separation, drum, drum_before, overhead) = match self.line {
+            None => {
+                let separation = if pressure == previous {
+                    stepped_pass_at(
+                        self.setup,
+                        self.holdup,
+                        self.state,
+                        self.feed_vapour_fraction,
+                        venting,
+                    )?
+                } else {
+                    self.step_at(pressure, pressure, venting)?
+                };
+                (separation, pressure, previous, None)
+            }
+            Some((resistance, drum_before)) => {
+                let (separation, overhead) =
+                    self.settle_drum(pressure, resistance, drum_before, venting)?;
+                (
+                    separation,
+                    overhead.drum_pressure.value(),
+                    drum_before,
+                    Some(overhead),
+                )
+            }
         };
         // The share of the tubes backed up (M75.2, §80.3): the step's
         // reading of the start-of-tick drum, so every trial's is the same.
@@ -1977,15 +2187,15 @@ impl PressureTrials for ColumnTrials<'_, '_> {
             self.ua,
             flooded,
             &separation,
-            Pascal(pressure),
-            Pascal(previous),
+            Pascal(drum),
+            Pascal(drum_before),
             self.holdup.tick,
         )?;
         let reading = PressureBalance {
             residual: Watt(balance.residual),
             store: WattPerPascal(balance.store),
         };
-        self.tried.push((pressure, separation, balance));
+        self.tried.push((pressure, separation, balance, overhead));
         Ok(reading)
     }
 }
@@ -2038,7 +2248,7 @@ fn stepped_pass_at(
         state,
         slate,
         thermo: setup.thermo,
-        pressure: pass.pressure,
+        pressure: setup.condenser_pressure,
         stage_pressures: &setup.pressures,
         feed: &setup.feed,
         feed_mass: setup.feed_mass,
@@ -2270,6 +2480,48 @@ struct Venting {
     mol_s: f64,
 }
 
+/// A column's overhead line at its top's pressure (M90.1, docs/DESIGN.md
+/// §87): the vapour through it [kg/s] and its density at the top [kg/m³].
+struct OverheadLine {
+    flow: f64,
+    density: f64,
+}
+
+/// The overhead line off a column's state at top pressure `top` [Pa]: the
+/// top stage's equilibrium vapour ([`vapour_over`]), `vapour` [mol/s] of it
+/// less the relief's `vent` [mol/s], which leaves before the condenser; its
+/// density an ideal gas's at the top, `ρ = P·M/(R·T)`.
+fn overhead_line(
+    slate: &Slate,
+    thermo: &dyn ThermoModel,
+    state: &HoldupState,
+    top: Pascal,
+    vapour: f64,
+    vent: f64,
+) -> Result<OverheadLine, SimError> {
+    let (Some(liquid), Some(&temperature)) = (
+        state.stage_composition.first(),
+        state.stage_temperature.first(),
+    ) else {
+        return Err(SimError::Numerical(
+            "the column's top stage is missing from its state: its overhead line cannot be \
+             followed (docs/DESIGN.md §87)."
+                .into(),
+        ));
+    };
+    let over = vapour_over(slate, thermo, liquid, temperature, top)?;
+    Ok(OverheadLine {
+        flow: (vapour - vent).max(0.0) * over.molar_mass,
+        density: top.value() * over.molar_mass / (R_GAS * over.temperature),
+    })
+}
+
+/// Whether a condenser's overhead drop is declared and unread (M90.1): the
+/// faceplate's saying so.
+fn overhead_unread(condenser: &ColumnCondenser) -> bool {
+    condenser.overhead_drop.is_some_and(|drop| !drop.read)
+}
+
 /// The vapour a column's top sends its relief, as last tick left it (M75.3,
 /// docs/DESIGN.md §80.5): the top stage's equilibrium vapour, `y = K·x`
 /// normalised at its temperature and the pressure it ran at — its molar
@@ -2475,7 +2727,7 @@ impl HeatBalanceCascade {
                         liquid: &liquid,
                         k: &k,
                         temperatures: &stage_t,
-                        pressure: pass.pressure,
+                        pressure: setup.condenser_pressure,
                         previous_vapour: last_vapour.as_deref(),
                         water: setup.water.as_ref().zip(dry_water.as_deref()),
                     },
@@ -2602,7 +2854,7 @@ impl HeatBalanceCascade {
                 liquid: &state.liquid,
                 k: &state.k,
                 temperatures: &state.temperatures,
-                pressure: pass.pressure,
+                pressure: setup.condenser_pressure,
                 previous_vapour: None,
                 water: setup.water.as_ref().zip(dry_water.as_deref()),
             },
@@ -2644,7 +2896,7 @@ impl HeatBalanceCascade {
             spec: setup.spec,
             slate,
             thermo: setup.thermo,
-            pressure: pass.pressure,
+            pressure: setup.condenser_pressure,
             stage_pressures: &setup.pressures,
             feed: &setup.feed,
             feed_composition: &setup.feed_composition,
@@ -3022,6 +3274,7 @@ impl HeatBalanceCascade {
             continuation: setup.continuation,
             sharp_seed: setup.sharp_seed,
             pressures: setup.pressures.clone(),
+            condenser_pressure: setup.condenser_pressure,
         };
         let base_equations = ColumnEquations {
             plan: &base_plan,
@@ -3125,6 +3378,7 @@ impl HeatBalanceCascade {
             continuation: setup.continuation,
             sharp_seed: setup.sharp_seed,
             pressures: setup.pressures.clone(),
+            condenser_pressure: setup.condenser_pressure,
         };
         let base_equations = ColumnEquations {
             plan: &base_plan,

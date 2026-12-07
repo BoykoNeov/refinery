@@ -1259,6 +1259,8 @@ impl ColumnStep<'_> {
             // `heat_balance::next_column_pressure`).
             column_pressure: state.column_pressure,
             condenser_ua: state.condenser_ua,
+            drum_pressure: state.drum_pressure,
+            overhead_resistance: state.overhead_resistance,
         };
         Ok(Stepped {
             temperatures: u[..n].to_vec(),

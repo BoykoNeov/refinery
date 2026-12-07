@@ -51,6 +51,20 @@ pub fn pipe_resistance(friction_factor: f64, length_m: f64, diameter_m: f64, rho
     friction_factor * length_m * rho / (2.0 * diameter_m * area * area)
 }
 
+/// A line's friction drop on a mass flow [Pa] (M90.1, docs/DESIGN.md §87):
+/// Darcy–Weisbach as [`pipe_resistance`] writes it, with the volumetric flow
+/// `Q = ṁ/ρ`, so `Δp = (K/(2·A²))·ṁ²/ρ = G·ṁ²/ρ` — `resistance` the line's
+/// `G` [1/m⁴], `flow` [kg/s], `density` [kg/m³] (Ludwig, *Applied Process
+/// Design* vol. 1, 4th ed., Example 4-9: an overhead line, 0.335 bar). One
+/// direction only: the vapour a column's top sends to its condenser.
+pub fn line_drop(
+    resistance: refinery_core::units::PerMeter4,
+    flow: refinery_core::units::KgPerSec,
+    density: refinery_core::units::KgPerM3,
+) -> refinery_core::units::Pascal {
+    refinery_core::units::Pascal(resistance.value() * flow.value() * flow.value() / density.value())
+}
+
 /// Pipe flow from pressure drop (inverse of dP = k·Q·|Q|), smooth at 0:
 /// Q = smooth_signed_sqrt(dP, eps)/sqrt(k).
 pub fn pipe_flow(dp: f64, k: f64, eps: f64) -> f64 {
