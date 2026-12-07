@@ -5116,12 +5116,6 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                             }
                         }
                         let set_pressure = bar_to_pa(*pressure_bar);
-                        // GAME VALUE: the larger of 110 % of the operating
-                        // pressure and it plus 25 psi (1.72 bar), the common
-                        // design-pressure rule.
-                        let design_pressure = refinery_core::units::Pascal(
-                            (1.1 * set_pressure.value()).max(set_pressure.value() + 1.72e5),
-                        );
                         let overhead_drop = match condenser.overhead_drop_bar {
                             None => None,
                             Some(bar) => {
@@ -5134,18 +5128,6 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                                     )));
                                 }
                                 let design = bar_to_pa(bar);
-                                if set_pressure.value() + design.value() >= design_pressure.value()
-                                {
-                                    return Err(SimError::Scenario(format!(
-                                        "column '{name}' declares \
-                                         condenser_limit.overhead_drop_bar = {bar}: its top \
-                                         would stand at {:.3} bar, at or past its design \
-                                         pressure {:.3} bar, before anything goes wrong \
-                                         (docs/DESIGN.md §87).",
-                                        (set_pressure.value() + design.value()) / 1.0e5,
-                                        design_pressure.value() / 1.0e5
-                                    )));
-                                }
                                 // Read only once its pressure loop is built
                                 // at "lumped" (`declare_column_loops`).
                                 Some(refinery_core::graph::OverheadDrop {
@@ -5154,6 +5136,20 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                                 })
                             }
                         };
+                        // GAME VALUE: the larger of 110 % of the operating
+                        // pressure and it plus 25 psi (1.72 bar), the common
+                        // design-pressure rule. The operating pressure is the
+                        // vessel's, its top's: the drum's set plus the
+                        // overhead's drop the file declares (M90.2, DESIGN
+                        // §87.2), read or not: the vessel's strength is a
+                        // fact of the plant, not of the level it runs at.
+                        let top_at_rest = set_pressure.value()
+                            + overhead_drop
+                                .as_ref()
+                                .map_or(0.0, |drop| drop.design.value());
+                        let design_pressure = refinery_core::units::Pascal(
+                            (1.1 * top_at_rest).max(top_at_rest + 1.72e5),
+                        );
                         Some(refinery_core::graph::ColumnCondenser {
                             margin: condenser.margin,
                             coolant: c_to_k(condenser.coolant_c),
@@ -5517,12 +5513,19 @@ fn resolve_column_reliefs(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Re
                 design / 1e5
             )));
         }
-        if set <= condenser.set_pressure.value() {
+        // The top's pressure at rest: the drum's set and the overhead's
+        // declared drop above it (M90.2, DESIGN §87.2).
+        let top_at_rest = condenser.set_pressure.value()
+            + condenser
+                .overhead_drop
+                .as_ref()
+                .map_or(0.0, |drop| drop.design.value());
+        if set <= top_at_rest {
             return Err(says(format!(
-                "its set, {:.5} bar, is not above the {:.5} bar the column runs at: it \
-                 would vent at rest",
+                "its set, {:.5} bar, is not above the {:.5} bar the column's top runs at: \
+                 it would vent at rest",
                 set / 1e5,
-                condenser.set_pressure.value() / 1e5
+                top_at_rest / 1e5
             )));
         }
         if full_lift - atmosphere > 1.10 * gauge + room {

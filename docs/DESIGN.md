@@ -33564,9 +33564,9 @@ stands above it by the friction its vapour meets in the overhead line and the
 condenser. Design starts from the drum: Ludwig vol. 2, §10.18 and Fig. 10-33
 (Henley & Seader's procedure) sets the distillate's pressure at the
 condenser first and estimates the column's pressures from it, though the
-figure gives no number for the overhead's drop. The plan's 0.1–0.3 bar is
-not yet cited; Ludwig vol. 1's Example 4-9 (below) is one worked overhead
-line, 0.335 bar. M90.2 cites a source before it picks a plant's number.
+figure gives no number for the overhead's drop. The plan's 0.1–0.3 bar was
+not cited; the books give about twice it on a crude unit (§87.2: 0.57 bar,
+Ludwig vol. 2, Table 11-14).
 
 ### 87.1 M90.1 — the drop in the engine (2026-12-07)
 
@@ -33575,7 +33575,8 @@ pressure over the drum's at rest. The column's `pressure_bar` is then the
 drum's, the loop's setpoint; its top starts at the set plus the drop
 (`running_column_pressure` before the first tick), so tick 1 runs where the
 column rests. Refused: not finite or not above zero; the top at rest at or
-past the column's design pressure; a drop on a condenser with no pressure
+past the column's design pressure (from M90.2, at or past its relief's set:
+§87.2); a drop on a condenser with no pressure
 loop (`declared < "controlled"`) — only the loop reads the drum, and M75's
 `"limit"` holds the top at its set, so a drop there would be read nowhere.
 
@@ -33640,7 +33641,10 @@ written with none declared is refused; `--overhead-drop` on `run` and
 `corpus` caps and is never refused. Below its level — `"none"`, or the
 column's pressure below `"controlled"` — the drop is unread, the run the
 plant's without the key to the bit (a test, three ways, snapshot by
-snapshot), and the faceplate says `overhead_unread`.
+snapshot), and the faceplate says `overhead_unread`. *From M90.2* the
+column's declared strength stays the file's (§87.2): unread, its design
+pressure and its relief's ceiling read as sized on the declared top, and
+every number that runs is still the plant's without the key to the bit.
 
 **Published.** `CondenserOperation::overhead`: the drum's pressure, the drop
 (the top's less the drum's), the line's flow and density; off the wire
@@ -33662,3 +33666,42 @@ the settle's and the step's condensate at the top). **Not yet reached by a
 test**: the floor raised by the drop (a column near vacuum) and the relief's
 vent taken off the line's flow (the relief lifting) — both stories of a
 plant, M90.2.
+
+### 87.2 M90.2 — the plant: `crude_unit_overhead` (2026-12-07)
+
+**The number, from the books.** Ludwig vol. 2 (Coker, 2010), ch. 11, the
+crude unit's case study: Table 11-14, *Atmospheric Tower Operating
+Conditions* (p. 296, PDF 312), the reflux drum at 2.0 psig and the tower top
+at 10.3 psig, 8.3 psi apart: **0.572 bar**, the plant's
+`overhead_drop_bar = 0.57` (rounded down, 0.0023 bar). The same case's
+column model (p. 293–294) puts its condenser at 19.7 psia and its top stage
+at 28.7 psia, "the condenser therefore experiences a pressure drop of 9 psi"
+(0.62 bar). The plan's 0.1–0.3 bar was a guess, not a source.
+
+**Where the plant sits** (the user, 2026-12-07: the top at 1.8 bar, the drum
+at 1.23, the recommendation). Table 11-14's top stands at 1.72 bar
+absolute, the pressure plant's 1.8 near it; so the new plant keeps the top
+where the pressure plant runs and puts the drum 0.57 bar below it, at
+1.23 bar, the column's `pressure_bar` and the loop's setpoint. The network
+pins the column at the top, so the feed, the furnace, the draws and the
+trays start where the pressure plant's do (tick 1: the same feed valve,
+0.513). The other way, the drum at 1.8 and the top at 2.37 bar, would have
+moved every tray and product, and the trays' turndown window (§86.3)
+measured again. Probed on both before the choice, the water's ladder
+(§86.3) held on each: 10 K warmer held, 15 K beaten.
+
+**The design pressure is the top's** (an engine change, before the plant).
+The design rule, the larger of 110 % of the operating pressure and it plus
+1.72 bar (§80.6), read the column's `pressure_bar`, which with a drop is the
+drum's. On the new plant it put the vessel's design at 2.95 bar, below the
+relief's 3.52 — refused at load. The vessel is the column; its operating
+pressure is its top's. So the rule now reads the drum's set plus the drop
+the file declares, *whether or not the drop is read*: the vessel's strength
+is a fact of the plant, so a plant capped to `overhead_drop = "none"` (or
+its pressure capped below `"controlled"`), which the CLI promises never to
+refuse, is not refused by its own relief. Consequences: M90.1's refusal of a
+top at or past the design pressure can no longer fire, so it went; the
+relief's own check that it would not vent at rest now reads the top at rest
+(the drum's set plus the drop), and the tests' 1.8 bar drop (a top at
+3.6 bar against a relief set at 3.52) is refused there. No shipped plant
+declared a drop: 77 of 77 byte-identical on both solvers.

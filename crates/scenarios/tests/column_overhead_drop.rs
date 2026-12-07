@@ -172,7 +172,9 @@ fn slow_the_drop_is_the_line_friction_on_the_vapour_it_carries() {
 /// **Below its level the drop is not built, to the bit.** `[fidelity]
 /// overhead_drop = "none"` (or the CLI's cap) leaves the key unread: the run
 /// is the pressure plant's, every tick, and the condenser's faceplate says
-/// the drop is unread. So is a column run below `"controlled"`: the drop
+/// the drop is unread. The column's declared strength stays the file's (its
+/// design pressure on the top the file declares, M90.2), so its design
+/// pressure and its relief's ceiling read higher; nothing that runs differs. So is a column run below `"controlled"`: the drop
 /// needs the loop that reads the drum.
 #[test]
 fn below_its_level_the_drop_is_unbuilt_to_the_bit() {
@@ -202,12 +204,20 @@ fn below_its_level_the_drop_is_unbuilt_to_the_bit() {
             let said = condenser(&a);
             assert!(said.overhead_unread, "case {case}: said unread");
             assert!(said.overhead.is_none(), "case {case}: no overhead read");
-            // What differs is the saying: the faceplate's flag, and the
-            // declared drop in the column's own description.
+            // What differs is the saying: the faceplate's flag, the
+            // declared drop in the column's own description, and the
+            // vessel's strength, sized on the top the file declares (M90.2):
+            // its design pressure 0.2 bar higher, and its relief's ceiling,
+            // 121 % of it gauge, with it. Nothing that runs.
             let a = serde_json::to_string(&a)
                 .unwrap()
                 .replace(",\"overhead_unread\":true", "")
-                .replace(",\"overhead_drop\":{\"design\":20000.0,\"read\":false}", "");
+                .replace(",\"overhead_drop\":{\"design\":20000.0,\"read\":false}", "")
+                .replace(
+                    "\"design_pressure\":372000.0",
+                    "\"design_pressure\":352000.0",
+                )
+                .replace("\"ceiling\":428841.75", "\"ceiling\":404641.75");
             assert_eq!(
                 a,
                 serde_json::to_string(&b).unwrap(),
@@ -218,10 +228,11 @@ fn below_its_level_the_drop_is_unbuilt_to_the_bit() {
 }
 
 /// **Refused at load**: a drop not above zero or not finite; one whose top
-/// would stand at or past the column's design pressure; one on a condenser
-/// with no pressure loop (nothing reads the drum); `[fidelity] overhead_drop
-/// = "lumped"` on a plant that declares no drop (nothing would read it); an
-/// unknown level.
+/// would stand at rest at or past its relief's set (it would vent at rest:
+/// the design pressure is the top's, so no drop reaches it, M90.2); one on a
+/// condenser with no pressure loop (nothing reads the drum); `[fidelity]
+/// overhead_drop = "lumped"` on a plant that declares no drop (nothing would
+/// read it); an unknown level.
 #[test]
 fn the_drop_refused_at_load() {
     for bad in ["0.0", "-0.1", "nan", "inf"] {
@@ -229,7 +240,7 @@ fn the_drop_refused_at_load() {
         assert!(e.contains("overhead_drop_bar"), "{bad}: {e}");
     }
     let e = refused(&with_condenser("overhead_drop_bar = 1.8, "));
-    assert!(e.contains("design pressure"), "{e}");
+    assert!(e.contains("would vent at rest"), "{e}");
     // The overfill plant: the same condenser, no pressure loop.
     let overfill =
         include_str!("../../../scenarios/crude_unit_overfill.toml").replace("\r\n", "\n");
