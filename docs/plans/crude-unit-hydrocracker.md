@@ -63,62 +63,76 @@ unit with the bed's four lumps added to its components and `reactions =
 7. **The preheat is small.** The draw leaves the column at 356 °C; the bed's
    design feed is 365 °C.
 
-## The choices (ASK FIRST, all four before M91.1)
+## The choices, ANSWERED by the user (2026-12-08)
 
-Each with what it changes and the recommendation.
+The four were put with their costs and a recommendation each (the small
+option every time); the user chose the larger, more realistic one each time:
 
-1. **How the crude's cuts reach the cracker.**
-   - (a) *The gas oil cut is the cracker's feed* (finding 3). No engine
-     change. The diesel and residue in the draw pass uncracked; the products
-     are the cracker's own distillate, naphtha and gas, which a column
-     downstream could still separate (they are ordinary components).
-   - (b) *A cracker over the crude's own cuts*: every cut above a boiling
-     point cracks, into the crude's lighter cuts. More realistic, one
-     component list end to end. Model work through `ReactionModel` (a new
-     model, never an `if`), with its own reference test.
-   - Recommended: (a) now, (b) as its own later slice if wanted.
-2. **The feed drum.** Required by today's engine (finding 2). A real
-   hydrocracker has a feed surge drum, so it is realistic, but a drum delays
-   an upset: a change in the gas oil reaches the bed only as the drum turns
-   over. Kept small (minutes of hold-up), the upset still arrives. The
-   alternative, letting a draw line run through a furnace and a bed, is an
-   engine change to the column's draw lines (DESIGN §67.13) and much larger.
-   Recommended: a small drum with its level held by a loop.
-3. **Which crude unit.** The plain `crude_unit.toml` (fast, simplest), or a
-   later one (holdup, product pumps, the pressure plants: more to follow, but
-   slower, the overhead plant 22–47 ms a tick while its pressure moves).
-   Recommended: the plain crude unit, its column screen fast.
-4. **Hydrogen.** The bed as shipped is liquid-full and has no hydrogen
-   (§62.7); the hydrogen plants (M59) exist, but hydrogen would then be a
-   component the crude unit's column carries too. Recommended: no hydrogen
-   in the first plant.
+1. **A cracker over the crude's own cuts** (not the gas oil cut renamed as
+   the cracker's feed). Every cut heavy enough cracks, into the crude's
+   lighter cuts: one component list end to end. A new model through
+   `ReactionModel`, never an `if`, with its reference test.
+2. **No feed drum: the engine changed** so a column's draw line can run
+   through a furnace and the bed (DESIGN §67.13's draw lines), an upset in
+   the column reaching the bed at once.
+3. **On the newest crude unit, the drum plant** (`crude_unit_overhead.toml`,
+   M90: its pressure from physics, measured at its reflux drum). Its column
+   screen runs 22–47 ms a tick while its pressure moves (§87.3).
+4. **With hydrogen**: the bed in its hydrogen loop as M59's plants have it
+   (`hydrocracker_hydrogen.toml`, DESIGN §64: a gas pass beside the oil,
+   sharing the bed's temperature), so `hydrogen` (and the loop's `water`)
+   join the plant's component list, which the crude column carries too.
 
 ## Slices (each its own sub-milestone; FULL tier and both corpora wherever
 `crates/*/src` changes, CLAUDE.md "Which tests run when")
 
-- **M91.1 the bed's window at its new size.** A probe (not a test, under
-  `tools/steptime/prototypes/m91_1/`): the bed alone, fed the crude's gas oil
-  draw as it leaves the column (its mixture, 356 °C, its heat capacities), at
-  ~15 kg/s, swept over catalyst volume and bed heat capacity. Report the calm
-  window (feed temperature and flow either side) per size, as §62.9 did.
-  **ASK FIRST** with the table: which size (the window's width decides how
-  easily the crude unit's upsets run it away).
-- **M91.2 the plant.** A NEW file, `scenarios/crude_unit_hydrocracker.toml`
-  (never edit the shipped plants): the crude unit, its gas oil to a feed drum,
-  a pump, a flow loop on the bed's feed, a level loop on the drum, the small
-  preheat furnace, the bed at the chosen size, its product to a sink (or a
-  tank). Stories, one test per solver: the calm day; the crude unit's furnace
-  fired harder (the column's draws heavier and hotter, the bed warming); the
-  crude's feed halved (the drum's level loop cuts the bed's feed, the bed's
-  residence time grows); the bed's own trip. Each story pins what spreads and
-  how far. Corpus: the new plant runs on both solvers, every other plant
-  byte-identical.
-- **M91.3 the screens.** The column screen and the reactor screen each find
-  their unit inside the joined plant (a screen's `PLANTS` entry naming the
-  new file, its nodes by name), and Enter on the map hands the running plant
-  between them (M84). The map lays the plant out (a layout file). Unmeasured
-  keys marked, not locked (the user's rule).
-- **M91.4 the key range** on the joined plant (probes printing each case as
+Engine first, each slice proven on a small fixture or a new test plant
+before the joined plant exists; no shipped plant's fingerprint may move.
+
+- **M91.1 the cracker over cuts.** A new reaction model (a name such as
+  `reactions = "hydrocracking_cuts"`): Song 2017's four lumps (§62.3) become
+  boiling RANGES; each cut of the slate belongs to the range its boiling
+  point falls in; a range's cracking is Song's first-order network, its
+  products spread over the cuts of the lighter ranges. Study first, then
+  **ASK FIRST**: the range boundaries (from Song's lump definitions) and the
+  rule spreading a product range over its cuts (by the feed's own
+  proportions, by mass equally, or by a declared table), with what each
+  does to the products. Reference test: on a slate of exactly the four lumps
+  the new model reproduces `Hydrocracking::song_2017` to the bit; mass and
+  energy closed on a crude slate; a cut lighter than every range inert.
+  The crude slates have no gas cut lighter than light naphtha (70 °C): the
+  joined plant's file declares one.
+- **M91.2 a draw line through a furnace and a bed.** Today a draw line is
+  marched from the column through pumps, coolers and check valves to its
+  store (§67.13, §84.3). Study the march and the load-time check first;
+  extend them to a furnace (the coil heating the line) and a bed reactor
+  (its residence time from the draw's prescribed flow, its heat and
+  reaction). **ASK FIRST** if the study finds the change reaches past the
+  draw lines (e.g. into the column's own solve). Proven on a small test
+  plant; every shipped plant byte-identical.
+- **M91.3 hydrogen beside the crude.** The hydrogen loop (§64) on a bed whose
+  oil comes down a draw line, and `hydrogen`/`water` in a crude slate under
+  the column's heat model (`trouton`, `heat_balance`): probe that the column
+  runs unchanged with them at zero (Trouton's rule on a component boiling at
+  −253 °C), and what reaches the column if any does.
+- **M91.4 the bed's window at its new size.** A probe (not a test, under
+  `tools/steptime/prototypes/m91_4/`): the bed on the new model fed the
+  drum plant's gas oil as it leaves the column, at its ~15 kg/s, with its
+  hydrogen, swept over catalyst volume and heat capacity; the calm window
+  per size, as §62.9. **ASK FIRST** with the table: which size.
+- **M91.5 the plant.** A NEW file, `scenarios/crude_unit_hydrocracker.toml`
+  (the drum plant's crude unit; its gas oil down a draw line through the
+  preheat furnace and the bed in its hydrogen loop; the product to a sink or
+  a tank). Stories, one test per solver: the calm day; the crude unit's
+  furnace fired harder (the draw heavier and hotter, the bed warming); the
+  crude's feed halved (the draw and the bed's flow with it, its residence
+  time growing); the cooling water lost (the column's pressure up); the
+  bed's trip and depressuring. Each pins what spreads and how far.
+- **M91.6 the screens.** The column screen and the reactor screen each find
+  their unit inside the joined plant, Enter on the map handing the running
+  plant between them (M84); the map's layout file. Unmeasured keys marked,
+  not locked (the user's rule).
+- **M91.7 the key range** on the joined plant (probes printing each case as
   it ends, under the hour; DESIGN section, the screens' marks).
 
 ## Checks at the end

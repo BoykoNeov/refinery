@@ -12147,10 +12147,20 @@ it inside the bigger plant.
   and its heat capacity 1 950 against the lumps' 3 200: the bed must be
   resized and its calm window measured again. Four choices put to the
   user (the cuts into the cracker, the drum, which crude unit, hydrogen).
-- [ ] **M91.1** — the bed's window at its new size (a probe; the size put
+  *Answered by the user* (2026-12-08), the larger option each time: a
+  cracker over the crude's own cuts; no feed drum, the engine changed so a
+  draw line runs through a furnace and the bed; on the drum plant
+  (`crude_unit_overhead`); with hydrogen (the bed's loop, M59).
+- [ ] **M91.1** — the cracker over cuts: Song 2017's lumps as boiling
+  ranges, a new reaction model (its range bounds and product spread put to
+  the user); reproducing `song_2017` on the four lumps to the bit.
+- [ ] **M91.2** — a draw line through a furnace and a bed (DESIGN §67.13).
+- [ ] **M91.3** — hydrogen beside the crude: the loop on a draw-line bed,
+  hydrogen and water in a crude slate under the column's heat model.
+- [ ] **M91.4** — the bed's window at its new size (a probe; the size put
   to the user).
-- [ ] **M91.2** — the plant, `scenarios/crude_unit_hydrocracker.toml`, and
+- [ ] **M91.5** — the plant, `scenarios/crude_unit_hydrocracker.toml`, and
   its stories.
-- [ ] **M91.3** — the column and reactor screens on the joined plant; the
+- [ ] **M91.6** — the column and reactor screens on the joined plant; the
   map's layout.
-- [ ] **M91.4** — the key range.
+- [ ] **M91.7** — the key range.
