@@ -73,7 +73,7 @@ scenarios/    # *.toml plant definitions
 ```
 cargo build --workspace
 cargo test  --workspace -- --skip slow_       # FAST tier: every commit (~1 min)
-cargo test  --workspace                       # FULL: + the slow_ tier (~3 min; ~20 min since M90.2's screen replay, DEFERRED C40, until M90.3)
+cargo test  --workspace                       # FULL: + the slow_ tier (~10 min since M90.2's overhead plant; its screen replay at most ~4 min after M90.3)
 cargo test  -p refinery-scenarios --test suite crude_unit::   # one file's tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
@@ -206,7 +206,7 @@ godot --headless --path . res://demo/column.tscn --quit-after 40000 -- --auto [-
 
 ## Current milestone
 
-Work only on the current milestone unless asked. **Current: M90 — the overhead's own pressure drops (plan `docs/plans/column-pressure-from-physics.md` Level 3): M90.1 the engine landed (the loop reads the drum, the top above it by `overhead_drop_bar`, `[fidelity] overhead_drop`); M90.2 the plant landed (`crude_unit_overhead`: the drum at 1.23 bar, the top 0.57 bar above it, Ludwig vol. 2 Table 11-14; the column screen's `\` key); M90.3 next, the faster pressure search on a column with a drop (C40: 100–186 ms a tick while its pressure moves fast); then 2.0 (the light-ends probe) or the joined-up plant; DEFERRED C38 (a vacuum breaker or make-up gas) offered as its own item** (C30's base side is still open; C37, the six older crude units' product pumps; `docs/plans/` lists the review's plans; the user's aim, 2026-11-19: one complex plant that shows a fault spreading — next would be a screen finding its unit inside a bigger plant, and a plant joining the units).
+Work only on the current milestone unless asked. **Current: M90 — the overhead's own pressure drops (plan `docs/plans/column-pressure-from-physics.md` Level 3): M90.1 the engine landed (the loop reads the drum, the top above it by `overhead_drop_bar`, `[fidelity] overhead_drop`); M90.2 the plant landed (`crude_unit_overhead`: the drum at 1.23 bar, the top 0.57 bar above it, Ludwig vol. 2 Table 11-14; the column screen's `\` key); M90.3 the faster pressure search landed (C40 closed: the cooling cut 151 → 47 ms a tick on the screen; the old search had strayed up to 0.1 bar mid-fault; the twice-a-tick search logged, C42), its key range next (the probes printing each case as it ends, under the hour); then 2.0 (the light-ends probe) or the joined-up plant; DEFERRED C38 (a vacuum breaker or make-up gas) offered as its own item** (C30's base side is still open; C37, the six older crude units' product pumps; `docs/plans/` lists the review's plans; the user's aim, 2026-11-19: one complex plant that shows a fault spreading — next would be a screen finding its unit inside a bigger plant, and a plant joining the units).
 **Latest closed: M89 (2026-12-04)**: a column's pressure from physics — a loop on a flooded condenser holds 1.8 bar against its cooling water (`crude_unit_pressure`, the column screen's `=` key; its feed and furnace on loops; the vacuum restore deferred, C38). Every close-out report is at the top of `docs/MILESTONES.md`; read the relevant one
 before touching that milestone's code. When a milestone closes, write its box at
 the top of `docs/MILESTONES.md` and update only the line above.

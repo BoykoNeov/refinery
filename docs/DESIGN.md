@@ -33896,7 +33896,17 @@ it in every window):
 | restored (3 000) | 34.6 | 7.8 | 29.7 | 14.3 | 6.6 | 17.6 | 5.5 |
 
 The worst tick of the cut 242 → 77 ms. `column_overhead_plant.rs` (both
-solvers, 16 threads): 390 s → 148 s.
+solvers, 16 threads): 390 s → 148 s. The screen's replay of the plant's
+timeline (`slow_the_overhead_plant_timeline`): at most about 4 minutes (its
+suite's 234 s, run in parallel), from 17. The full tier about 10 minutes.
+
+*On the screen* (the `godot` profile the editor loads, rebuilt; `--auto
+--plant=overhead`, its own `t=` lines, 300-tick blocks): the cooling cut
+47 ms a tick at 7 500 (151 before, §87.2), restored 28 ms at 9 600 (76);
+at rest 5–6 ms. Two ticks a frame: the worst stretch about ten frames a
+second, from three to five. The `SLOW` mark (above 50 ms, smoothed over
+about ten ticks) may still show for moments in the cut; it now names
+C42.
 
 **What stays slow, and why.** At rest the plant takes four trials a tick
 where the pressure plant takes one: its first trial lies about 0.04 Pa from
@@ -33918,7 +33928,11 @@ search strayed from it by up to 10.4 kPa at the drum and 4.2 kPa at the top
 (at tick 1 532, mid-fall; the two agree again by twenty minutes, 67 668
 against 67 643 Pa), the new by at most 56 Pa and 22 Pa. Every figure the six
 Newton stories print, run at 0.01 Pa, is the new search's to its last
-printed digit. Why the old one strayed was not traced; the likely cause,
+printed digit. And the control, the old search itself at 0.01 Pa: within
+103 Pa of the new search's run at 0.01 Pa at the drum (52 Pa at the top),
+its lowest 67 458 Pa, while at its own 1 Pa it strayed 10.4 kPa from that
+run. Both searches converge to the same answer; the old one, at the
+tolerance it shipped with, did not reach it. Why the old one strayed was not traced; the likely cause,
 not confirmed, is its first steps landing far past the root, where trials
 did not converge and the search retreated, on a balance hundreds of times
 steeper than the step it was sized on. The new figures are written
