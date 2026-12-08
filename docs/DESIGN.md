@@ -34798,8 +34798,28 @@ sensible datum `h = cp·(T − 273.15)`, hydrogen turned into oil mass leaves at
 hydrogen's 14.3 kJ/(kg·K) and arrives at the lumps' 2.4–2.8, so
 `D·(cp_H2 − cp_lumps)·(T − 273.15)` appears as heat: **4.76 MJ per kg of
 hydrogen consumed** at the test plant's 401 °C, **1.32 MW, about 27 % on top
-of that bed's reaction heat, and 12 K on its outlet** (the hand script's
-last line). It is not simply an artefact: a real reaction's heat moves with
+of that bed's reaction heat** (the hand script's last line; its "12 K on the
+outlet" is that one tick's heat over the stream's heat capacity, a
+first-order estimate that leaves out the oil it evaporates and the
+kinetics' answer to a hotter bed).
+
+**Measured to steady state** (the test file's straight-in plant with a
+20 m³ bed, 1 500 ticks per run, with and without a temporary patch that
+cancels the term, `released += ṁ·(h(after) − h(before))` at the bed's
+temperature; not committed):
+
+| inlet | bed's rise, as built | bed's rise, term cancelled |
+|---|---|---|
+| 340 °C | 2.95 K | 2.06 K |
+| 350 °C | 5.18 K | 3.44 K |
+| 360 °C | 9.82 K | 5.88 K |
+| 370 °C | runs away (refused at tick 124, B69) | 10.66 K |
+| 375 °C | runs away (refused at tick 48) | 15.20 K |
+
+Where the bed settles the term adds 43–67 % to its rise; the 150 kJ/mol
+Arrhenius feedback multiplies it, and near the edge of stability it decides
+whether the bed holds: as built the edge lies between 360 and 370 °C inlets,
+cancelled above 375 °C. It is not simply an artefact: a real reaction's heat moves with
 temperature by the difference of its products' and reactants' heat
 capacities (Kirchhoff's law), and this is that term on the engine's constant
 heat capacities. Whether it counts twice depends on the temperature the
