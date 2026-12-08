@@ -218,7 +218,16 @@ and why, before changing it.
   component, energy); both solvers agree; a hand calculation of the split.
   Every shipped plant byte-identical.
 
-- [ ] **M92.2 a furnace and a bed on a mixed line.** *(M92.2a, the furnace, landed 2026-12-08, DESIGN §89.2: a coil in cells wherever liquid reaches it, a lumped hydrogen heater allowed, an open hole in a mixed line halting by name pending the user; M92.2b the bed next.)* The furnace heats both
+- [ ] **M92.2 a furnace and a bed on a mixed line.** *(M92.2a, the furnace, landed 2026-12-08, DESIGN §89.2: a coil in cells wherever liquid reaches it, a lumped hydrogen heater allowed, an open hole in a mixed line halting by name pending the user; M92.2b the bed next.)*
+  *Asked 2026-12-08 after M92.2a, the user's answers:* **(5) the hydrogen
+  the bed consumes goes INTO the products the same tick** (taken from the
+  stream's hydrogen, total mass kept; over §64.11's pressure-driven sink,
+  which lags a tick and would need the flow solve to take hydrogen alone
+  from a mixed node; the product then weighs about 0.4 % more than the oil
+  fed, so M92.4's comparison with the side-by-side plant differs by that);
+  **(6) a hole in a mixed line is MODELLED NOW** (over halting by name), a
+  sub-slice before the bed. Re-cut: **M92.2b the mixed leak**, **M92.2c the
+  trickle bed**. The furnace heats both
   phases (the vapour share moving with the temperature): decision (b)'s
   "mix, then heat". A junction just before the bed, a heated gas meeting a
   heated oil: "heat, then mix" (M92.1's junction, its settle at bed
