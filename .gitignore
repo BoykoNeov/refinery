@@ -33,3 +33,7 @@ export_presets.cfg
 # Reference books and papers (copyrighted; local only)
 /articles/
 /booksandarticles/
+
+# Python bytecode from the prototype probes
+__pycache__/
+*.pyc
