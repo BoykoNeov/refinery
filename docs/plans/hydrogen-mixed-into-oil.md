@@ -229,7 +229,13 @@ and why, before changing it.
   **ASK FIRST**: does the oil that evaporated into the hydrogen crack (both
   phases at the liquid's residence time, or the liquid only; study item 1
   says how much it moves the conversion), and whatever new parameter the
-  study finds the bed's heat or residence rule needs. Test plant: a supply of oil and hydrogen, a furnace, the
+  study finds the bed's heat or residence rule needs.
+  *Asked 2026-12-08 with the hand split at the bed (395 °C, 150 bar, the
+  joined plant's feed: 14.7 % of the gas oil and 37.9 % of the diesel
+  vapour, about 19.5 % of the oil):* **the user: both phases crack, at the
+  liquid's residence time.** The same day the user confirmed the hold rule
+  as built: each cut held at its own paraffin's hottest measured point
+  (137.75 °C, 150.05 °C), not one 200 °C for all. Test plant: a supply of oil and hydrogen, a furnace, the
   bed, a destination; the bed's steady state against a hand calculation;
   the shipped hydrogen plants byte-identical.
 
