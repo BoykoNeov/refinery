@@ -355,6 +355,13 @@ fn divided_difference(x: &[f64], tau: f64) -> f64 {
 }
 
 impl ReactionModel for Hydrocracking {
+    /// 390 °C ([`T_REF_K`]): the formation enthalpies are chosen at the
+    /// temperature the calibration's yields and rate constants are quoted at
+    /// (M92.2d, docs/DESIGN.md §89.4).
+    fn heat_reference_temperature(&self) -> Option<Kelvin> {
+        Some(Kelvin(T_REF_K))
+    }
+
     fn name(&self) -> &'static str {
         "hydrocracking"
     }
@@ -595,6 +602,13 @@ impl HydrocrackingCuts {
 }
 
 impl ReactionModel for HydrocrackingCuts {
+    /// 390 °C ([`T_REF_K`]): the formation enthalpies are chosen at the
+    /// temperature the calibration's yields and rate constants are quoted at
+    /// (M92.2d, docs/DESIGN.md §89.4).
+    fn heat_reference_temperature(&self) -> Option<Kelvin> {
+        Some(Kelvin(T_REF_K))
+    }
+
     fn name(&self) -> &'static str {
         "hydrocracking_cuts"
     }

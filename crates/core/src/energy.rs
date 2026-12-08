@@ -4306,8 +4306,10 @@ fn mixed_bed_reactor(
     let mass = totals.mass_rate;
     let released = 0.0 - mass * reaction.dh_rxn.value();
 
-    // The hydrogen consumed, into the products (§89.4).
-    let (products, consumed) = match &hydrogen.uptake {
+    // The hydrogen consumed, into the products (§89.4), and the heat its
+    // move between heat capacities brings on the sensible datum, taken off at
+    // the model's reference temperature (M92.2d, below).
+    let (products, consumed, datum_heat) = match &hydrogen.uptake {
         Some(uptake) => {
             let demand = uptake_demand(name, slate, uptake, (feed, &reaction.products, mass))?;
             let arriving = mass * feed.fractions()[hydrogen.gas];
@@ -4319,16 +4321,36 @@ fn mixed_bed_reactor(
                 )));
             }
             if demand > 0.0 {
+                let reference = reactions.heat_reference_temperature().ok_or_else(|| {
+                    SimError::Scenario(format!(
+                        "catalyst bed '{name}' moves its consumed hydrogen into its products,                          but the reaction model '{}' states no temperature its heat of                          reaction holds at (docs/DESIGN.md §89.4)",
+                        reactions.name()
+                    ))
+                })?;
+                let consumed_into =
+                    consume_into_products(&reaction.products, demand / mass, uptake, hydrogen.gas)?;
+                let before =
+                    enthalpy_model.specific_enthalpy(slate, &reaction.products, reference)?;
+                let after = enthalpy_model.specific_enthalpy(slate, &consumed_into, reference)?;
                 (
-                    consume_into_products(&reaction.products, demand / mass, uptake, hydrogen.gas)?,
+                    consumed_into,
                     demand,
+                    mass * (before.value() - after.value()),
                 )
             } else {
-                (reaction.products, 0.0)
+                (reaction.products, 0.0, 0.0)
             }
         }
-        None => (reaction.products, 0.0),
+        None => (reaction.products, 0.0, 0.0),
     };
+    // The calibrated heat holds at the model's reference temperature, the
+    // consumed hydrogen's heat already folded into it (M92.2d, §89.4). On the
+    // sensible datum, the D kg/s moved from the hydrogen's heat capacity to
+    // the lumps' would bring `D·(cp_H2 − cp_lumps)·(T − 273.15)` on top;
+    // taking the products' enthalpy change at the reference temperature off
+    // leaves `D·(cp_H2 − cp_lumps)·(T_b − T_ref)`: Kirchhoff's law, the heat
+    // moving with temperature by the products' and reactants' heat capacities.
+    let released = released - datum_heat;
 
     // The inflow's enthalpy with the latent heat its vapour carries in, and the
     // products' at the bed temperature with theirs (§89.4).

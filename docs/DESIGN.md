@@ -34793,40 +34793,70 @@ mixed hydrogen on such a model is an `Err`). In order:
    alone, nothing consumed (the demand scales with the flow), nothing
    settled, as §62.1's no-flow step.
 
-**The heat the datum makes from consumed hydrogen (measured).** On the
+**The heat of reaction holds at 390 °C (M92.2d, the user's decision
+2026-12-08: "we are aiming at models, that are closer to reality").** On the
 sensible datum `h = cp·(T − 273.15)`, hydrogen turned into oil mass leaves at
 hydrogen's 14.3 kJ/(kg·K) and arrives at the lumps' 2.4–2.8, so
-`D·(cp_H2 − cp_lumps)·(T − 273.15)` appears as heat: **4.76 MJ per kg of
-hydrogen consumed** at the test plant's 401 °C, **1.32 MW, about 27 % on top
-of that bed's reaction heat** (the hand script's last line; its "12 K on the
-outlet" is that one tick's heat over the stream's heat capacity, a
-first-order estimate that leaves out the oil it evaporates and the
-kinetics' answer to a hotter bed).
+`D·(cp_H2 − cp_lumps)·(T − 273.15)` appeared as heat as M92.2c built it:
+**4.76 MJ per kg of hydrogen consumed** at the test plant's 401 °C, 1.32 MW,
+about 27 % on top of that bed's reaction heat. Part of it counted twice — the
+formation enthalpies already fold in the heat of the hydrogen each path adds
+(§62.3, `hydrocracking.rs`) — and its size hung on 273.15 K, the enthalpy
+datum, a number the chemistry does not know. So the heat is anchored where
+the calibration is quoted: `ReactionModel::heat_reference_temperature` (the
+hydrocracking models: `T_REF_K`, 390 °C), and the bed takes the products'
+enthalpy change from the consumption at that temperature off:
+`Q = −ṁ·Δh_rxn − ṁ·(h(before, T_ref) − h(after, T_ref))`, `before` the
+network's products and `after` them with the consumed hydrogen joined. What
+the datum still brings is then `D·(cp_H2 − cp_lumps)·(T_b − T_ref)`.
+At 390 °C the bed gives the calibrated heat exactly; away from it the heat
+moves by the products' and reactants' heat capacities, Kirchhoff's law. A
+consuming bed whose reaction model states no reference temperature is an
+`Err`. Fully cancelling the term was the other option and was not taken: it
+would drop the real slope too.
 
 **Measured to steady state** (the test file's straight-in plant with a
-20 m³ bed, 1 500 ticks per run, with and without a temporary patch that
-cancels the term, `released += ṁ·(h(after) − h(before))` at the bed's
-temperature; not committed):
+20 m³ bed, 1 500 ticks per run; the first two columns from temporary
+patches, not committed):
 
-| inlet | bed's rise, as built | bed's rise, term cancelled |
-|---|---|---|
-| 340 °C | 2.95 K | 2.06 K |
-| 350 °C | 5.18 K | 3.44 K |
-| 360 °C | 9.82 K | 5.88 K |
-| 370 °C | runs away (refused at tick 124, B69) | 10.66 K |
-| 375 °C | runs away (refused at tick 48) | 15.20 K |
+| inlet | bed's rise, M92.2c as built | term cancelled outright | **anchored at 390 °C (M92.2d)** |
+|---|---|---|---|
+| 340 °C | 2.95 K | 2.06 K | **1.94 K** |
+| 350 °C | 5.18 K | 3.44 K | **3.28 K** |
+| 360 °C | 9.82 K | 5.88 K | **5.67 K** |
+| 370 °C | runs away (refused at tick 124, B69) | 10.66 K | **10.46 K** |
+| 375 °C | runs away (refused at tick 48) | 15.20 K | **15.21 K** |
 
-Where the bed settles the term adds 43–67 % to its rise; the 150 kJ/mol
-Arrhenius feedback multiplies it, and near the edge of stability it decides
-whether the bed holds: as built the edge lies between 360 and 370 °C inlets,
-cancelled above 375 °C. It is not simply an artefact: a real reaction's heat moves with
-temperature by the difference of its products' and reactants' heat
-capacities (Kirchhoff's law), and this is that term on the engine's constant
-heat capacities. Whether it counts twice depends on the temperature the
-calibration's formation enthalpies hold at, which §62.3 does not say ("the
-formation enthalpies chosen"). Kept, stated, ledger row **B70**; the joined
-plant's re-measurement (M92.5, its bed's room about 10 K) is where it would
-matter.
+Below 390 °C the anchored bed sits a little under the cancelled one (the
+slope is negative there), level with it at 390 °C. The 150 kJ/mol Arrhenius
+feedback multiplied the old term: it moved the runaway edge from above
+375 °C inlet to between 360 and 370 °C.
+
+**Checked (M92.2d)**: the hand script anchored the same way and re-pinned at
+the new tick 11 (the reaction heat to 7e-12 of itself, the bed's temperature
+to 4e-13 K, the outlet to 1e-12 K); four of four mutations of the anchor
+caught by it (at the bed's temperature, at the datum, its sign flipped, the
+feed's heat capacities for the network's products); the books still close;
+FULL tier 1 551 passed; every shipped plant byte-identical on both solvers.
+
+**What is left, stated** (the hand script's last three lines):
+
+- **The bed's heat per kilogram of hydrogen is at the low end of published
+  figures**: 12.76 MJ/kg, 25.7 kJ per mol of H2, against about 48 Btu per
+  standard cubic foot of hydrogen consumed (≈ 42 kJ/mol) for a sample
+  hydrocracker in the US Department of Energy's refining bandwidth study
+  (2015) and 5–12 kcal/mol (21–50 kJ/mol) for hydrocracking reactions
+  (ScienceDirect topic overview, "Hydrocracking Reaction"). Inside the
+  range, 60 % of the DOE figure. The formation enthalpies and the uptake
+  table are chosen values (§62.3, §64.11); ledger row **B71**. The as-built
+  term happened to land nearer (≈ 35 kJ/mol): two errors cancelling, not a
+  reason to keep it.
+- **The slope is somewhat overstated**: on constant heat capacities the
+  hydrogen absorbed into the oil takes the lumps' mean heat capacity, less
+  than a real bound hydrogen carries, so `cp_H2 − cp_lumps` (11.9 kJ/(kg·K)
+  of hydrogen) is an upper bound on the true difference. At 390 ± 30 °C the
+  whole slope is 0.36 MJ per kg of hydrogen, 2.8 % of the bed's heat, so
+  the error is a fraction of that; ledger row **B72**.
 
 **Snapshot**: a mixed bed publishes `hydrogen_factor` (as a pass's bed does),
 and two new keys, `hydrogen_partial_pressure_pa` and

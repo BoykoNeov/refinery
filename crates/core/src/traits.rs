@@ -1935,6 +1935,19 @@ pub trait ReactionModel: Send {
     fn paths(&self) -> Vec<(usize, usize)> {
         Vec::new()
     }
+
+    /// The temperature its heat of reaction holds at [K] (M92.2d,
+    /// docs/DESIGN.md §89.4): where `Δh_rxn` is the calibrated figure, the
+    /// hydrogen a reaction adds folded into it. A bed whose consumed hydrogen
+    /// becomes product mass moves its heat by the products-minus-reactants
+    /// heat capacity away from this temperature only (Kirchhoff's law), not
+    /// from the enthalpy datum's 273.15 K.
+    ///
+    /// `None` by default: a model that states no such temperature. A bed on a
+    /// line of hydrogen and oil with an uptake table refuses one.
+    fn heat_reference_temperature(&self) -> Option<Kelvin> {
+        None
+    }
 }
 
 /// One control algorithm — the regulation seam (docs/DESIGN.md §10 fork 2).

@@ -12230,11 +12230,15 @@ pressurised two-phase drum), D14, D16.
   settled at its pressure. Both layouts on test plants, the books closed
   every tick, the tick against a hand calculation to 1e-9 K, the outlet at
   the bed's temperature at steady state, eight of eight mutations caught.
-  The heat the datum makes from consumed hydrogen measured (4.76 MJ/kg;
-  to steady state it adds 43–67 % to a settled bed's rise and moves the
-  runaway edge from above 375 °C inlet to below 370; DEFERRED B70), two
-  refused states stated (B69).
-  Every shipped plant byte-identical on both solvers.
+  The heat the datum made from consumed hydrogen measured (4.76 MJ/kg;
+  to steady state it added 43–67 % to a settled bed's rise and moved the
+  runaway edge from above 375 °C inlet to below 370), two refused states
+  stated (B69). Every shipped plant byte-identical on both solvers.
+  M92.2d, landed 2026-12-08 (the user: "closer to reality"): the bed's
+  reaction heat anchored at the calibration's 390 °C, Kirchhoff's slope
+  from there (DEFERRED B70 closed); its heat per kg of hydrogen at the low
+  end of published figures (B71), the slope an upper bound (B72); four of
+  four mutations caught, every shipped plant byte-identical.
 - [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).
 - [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
   plants, one per layout.

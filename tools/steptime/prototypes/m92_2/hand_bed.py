@@ -18,11 +18,14 @@ bed's pressure (plain bisection). Heat capacities constant, latent heats
 Trouton's (88 J/(mol K) x Tb), the gas carrying none; a dissolved gas takes
 no volume. Standard library only.
 
-It also sizes the heat the datum makes when hydrogen mass becomes oil mass:
+The heat of reaction holds at the calibration's 390 C (M92.2d, DESIGN 89.4):
 on the sensible datum h = cp (T - 273.15), D kilograms leave the hydrogen at
 its cp and arrive in the lumps at theirs, so D (cp_H2 - cp_oil)(T - 273.15)
-shows up as heat. Printed per kilogram of hydrogen consumed, and as the warming
-of this plant's outlet.
+would show up as heat on top of formation enthalpies that already hold the
+hydrogen's. The products' enthalpy change at 390 C is taken off, leaving
+D (cp_H2 - cp_oil)(T_b - 663.15 K), Kirchhoff's slope. Printed: the bed's heat
+per kilogram of hydrogen consumed, the datum heat the anchor removes, and the
+slope's size over 390 +/- 30 C.
 
 Run: python hand_bed.py
 """
@@ -191,12 +194,15 @@ def bed_tick(t_start, mass, w_in, t_in, lat_in, friction, p_bed):
     tau = VOLUME * rho_l / (mass * (1.0 - q))
     w_r = crack(w_in, t_start, factor * tau)
     dh = sum((a - b) * hf for a, b, hf in zip(w_r[:4], w_in[:4], H_FORM))
-    released = -mass * dh
     demand = mass * sum((a - b) * u for a, b, u in zip(w_r, w_in, UPTAKE))
     held = sum(a * u for a, u in zip(w_r, UPTAKE))
     share = demand / mass
     w_out = [a + share * a * u / held for a, u in zip(w_r, UPTAKE)]
     w_out[H2] = w_r[H2] - share
+    # The heat at 390 C is the calibrated one: the datum's move of D between
+    # heat capacities taken off there (Kirchhoff from T_K_REF, not from 0 C).
+    released = -mass * dh + mass * (h(w_out, T_K_REF) - h(w_r, T_K_REF))
+    cp_lumps = sum(wc * c[6] for wc, c in zip(w_out[:4], SLATE[:4])) / sum(w_out[:4])
     inflow = mass * (h(w_in, t_in) + lat_in) + friction
     lat_bed = flash(w_out, t_start, p_bed)[4]
     out_at_bed = mass * (h(w_out, t_start) + lat_bed)
@@ -208,9 +214,8 @@ def bed_tick(t_start, mass, w_in, t_in, lat_in, friction, p_bed):
     t_out, q_out, lat_out = settle(w_out, t_le, p_bed)
     return dict(p_h2=p_h2, factor=factor, tau=tau, released=released, demand=demand,
                 end=end, t_out=t_out, q_out=q_out, lat_out=lat_out, w_out=w_out,
-                shift=demand * (SLATE[H2][6] - sum(
-                    wc * c[6] for wc, c in zip(w_out[:4], SLATE[:4])) / sum(w_out[:4]))
-                * (t_out - T_REF))
+                removed=mass * (h(w_r, T_K_REF) - h(w_out, T_K_REF)),
+                slope=(SLATE[H2][6] - cp_lumps))
 
 
 if __name__ == "__main__":
@@ -220,19 +225,22 @@ if __name__ == "__main__":
     # at its dormant hole), whose temperature is its outlet's, its friction
     # heat already in it: no friction term on top.
     r = bed_tick(
-        t_start=674.1464035322936,
-        mass=37.670132759253754,
-        w_in=[0.9555629996452019, 0.0, 0.0, 0.0, 0.04443700035479817],
-        t_in=690.6303396714156,
-        lat_in=4660.024574350333,
+        t_start=673.9398723008118,
+        mass=37.66247302184807,
+        w_in=[1.0 - 0.04443700035479815, 0.0, 0.0, 0.0, 0.04443700035479815],
+        t_in=690.631972230399,
+        lat_in=4659.955570658669,
         friction=0.0,
-        p_bed=14765313.4389367,
+        p_bed=14765827.433863476,
     )
     for key in ("p_h2", "factor", "tau", "released", "demand", "end", "t_out", "q_out",
                 "lat_out"):
         print(f"{key} = {r[key]!r}")
     print(f"w_out = {r['w_out']!r}")
-    per_kg = r["shift"] / r["demand"]
-    print(f"datum heat from consumed hydrogen: {r['shift']:.6e} W, "
-          f"{per_kg / 1e6:.4f} MJ per kg of hydrogen, "
-          f"warming the outlet by {r['shift'] / (37.670132759253754 * cp(r['w_out'])):.4f} K")
+    d = r["demand"]
+    print(f"bed heat per kg of hydrogen consumed: {r['released'] / d / 1e6:.4f} MJ/kg, "
+          f"{r['released'] / d * 2.016e-3 / 1e3:.2f} kJ per mol of H2")
+    print(f"datum heat the 390 C anchor removes: {r['removed']:.6e} W, "
+          f"{r['removed'] / d / 1e6:.4f} MJ per kg of hydrogen")
+    print(f"Kirchhoff slope left: {r['slope'] * 30.0 / 1e6:.4f} MJ per kg of hydrogen "
+          f"at 390 +/- 30 C ({r['slope']:.0f} J/(kg K) of hydrogen consumed)")

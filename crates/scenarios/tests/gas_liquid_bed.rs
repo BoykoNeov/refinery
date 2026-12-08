@@ -355,7 +355,8 @@ fn the_mixed_bed_closes_its_books_heat_then_mix() {
 /// (`tools/steptime/prototypes/m92_2/hand_bed.py`): the feed flashed at the
 /// bed's temperature and pressure, the liquid's residence time, the factor at
 /// the hydrogen's partial pressure, the network solved by Parlett's
-/// recurrence, the hydrogen consumed into the products, the exact step and
+/// recurrence, the hydrogen consumed into the products, the heat of reaction
+/// anchored at the calibration's 390 °C (M92.2d), the exact step and
 /// the isenthalpic settle — tick 11 of the mix-then-heat plant, the inputs
 /// pinned so a change upstream of the bed shows here first.
 #[test]
@@ -372,67 +373,67 @@ fn the_bed_tick_matches_the_hand_calculation() {
     let close = |x: f64, y: f64, rel: f64, what: &str| {
         assert!((x - y).abs() <= rel * y.abs(), "{what}: {x} against {y}");
     };
-    close(bed_temperature(&a), 674.1464035322936, 1e-13, "start");
+    close(bed_temperature(&a), 673.9398723008118, 1e-13, "start");
     close(
         into.stream.mass_flow.value(),
-        37.670132759253754,
+        37.66247302184807,
         1e-12,
         "mass",
     );
     close(
         into.stream.composition.fractions()[H2],
-        0.04443700035479817,
+        0.04443700035479815,
         1e-12,
         "hydrogen",
     );
     close(
         into.stream.temperature.value(),
-        690.6303396714156,
+        690.631972230399,
         1e-13,
         "inlet",
     );
-    close(latent(into), 4660.024574350333, 1e-10, "inlet latent");
-    close(bed.pressure_pa, 14765313.4389367, 1e-12, "pressure");
+    close(latent(into), 4659.955570658669, 1e-10, "inlet latent");
+    close(bed.pressure_pa, 14765827.433863476, 1e-12, "pressure");
     // What the hand script gives.
     close(
         bed.hydrogen_partial_pressure_pa.unwrap(),
-        14727033.757539313,
+        14727681.016057495,
         1e-12,
         "partial pressure",
     );
     close(
         bed.hydrogen_factor.unwrap(),
-        1.213549906577365,
+        1.2135765742654023,
         1e-12,
         "factor",
     );
-    close(bed.residence_time_s.unwrap(), 512.0391050740037, 1e-12, "τ");
-    close(bed.reaction_heat_w.unwrap(), 4793225.873814975, 1e-10, "Q");
+    close(bed.residence_time_s.unwrap(), 512.0999339288213, 1e-12, "τ");
+    close(bed.reaction_heat_w.unwrap(), 3503226.518158679, 1e-10, "Q");
     close(
         bed.hydrogen_into_products_kg_s.unwrap(),
-        0.27653948027853764,
+        0.27459538731706457,
         1e-10,
         "consumed",
     );
     assert!(
-        (bed_temperature(&b) - 674.2465441447198).abs() <= 1e-9,
+        (bed_temperature(&b) - 674.018995790479).abs() <= 1e-9,
         "end"
     );
     assert!(
-        (bed.temperature_k - 674.1928209859575).abs() <= 1e-8,
+        (bed.temperature_k - 673.9765651903958).abs() <= 1e-8,
         "outlet"
     );
     assert!(
-        (bed.vapour_fraction.unwrap() - 0.17579044632812132).abs() <= 1e-10,
+        (bed.vapour_fraction.unwrap() - 0.17490113721928913).abs() <= 1e-10,
         "vapour share"
     );
-    close(latent(out), 39375.99610057124, 1e-9, "outlet latent");
+    close(latent(out), 39099.976460998645, 1e-9, "outlet latent");
     let hand = [
-        0.6736919210958533,
-        0.19920309564278788,
-        0.07762610250287401,
-        0.012382960989886727,
-        0.03709591976859808,
+        0.6755849260154716,
+        0.19789610529743878,
+        0.07708446116684681,
+        0.012288461935137327,
+        0.03714604558510549,
     ];
     for (c, (x, y)) in out
         .stream
