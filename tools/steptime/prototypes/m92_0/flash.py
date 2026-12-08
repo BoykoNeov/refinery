@@ -148,9 +148,26 @@ if __name__ == "__main__":
     print("The separator (bed outlet cooled), 150 bar:")
     for t in (40, 50, 66):
         row(f"  {t} C", flash(BED_OUT, OIL_KG_S, 2.04, t, 150), ref_out)
-    print("Depressured, into the bed at 395 C:")
+    print("Depressured, the hydrogen held at 2.06 kg/s (an ARTIFACT: the loop's")
+    print("compressor moves a near-constant volume, so its mass falls with P):")
     for p in (100, 50, 30, 10):
         row(f"  {p} bar", flash(DRAW, OIL_KG_S, H2_KG_S, 395, p), ref_in)
+    # Measured on the joined plant (M92.0 probe: the gas heater +30 K, the
+    # bed's trip at 420 C, the loop venting): separator pressure, hydrogen to
+    # the bed, the bed's temperature, minute by minute.
+    DEPRESSURE = [
+        (8, 146.13, 2.0163, 420.48), (10, 107.18, 1.5995, 426.23),
+        (13, 70.05, 1.1315, 433.52), (16, 46.63, 0.7945, 439.19),
+        (19, 30.90, 0.5496, 442.96), (22, 20.13, 0.3732, 443.96),
+        (27, 9.61, 0.1899, 437.06), (32, 4.84, 0.0979, 422.32),
+        (40, 2.16, 0.0411, 402.09),
+    ]
+    print("Depressured as the joined plant's loop does it (measured P, H2 flow, bed T):")
+    for minute, p, h2, t in DEPRESSURE:
+        row(f"  min {minute} {p:.0f} bar {h2:.2f} kg/s {t:.0f} C", flash(DRAW, OIL_KG_S, h2, t, p), ref_in)
+    print("  ... and the same at a fixed 395 C:")
+    for minute, p, h2, t in DEPRESSURE:
+        row(f"  min {minute} {p:.0f} bar {h2:.2f} kg/s", flash(DRAW, OIL_KG_S, h2, 395, p), ref_in)
     print("Hydrogen halved / doubled, into the bed at 395 C, 150 bar:")
     for h in (1.03, 4.12):
         row(f"  H2 {h} kg/s", flash(DRAW, OIL_KG_S, h, 395, 150), ref_in)

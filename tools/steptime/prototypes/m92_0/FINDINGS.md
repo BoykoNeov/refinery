@@ -25,9 +25,33 @@ hydrogen is about 1 020 mol/s against 57 mol/s of oil.
 | in the bed | 420 °C | 150 bar | 40.6 % | 97.3 % | 32.1 % | ×0.68 | 0.95 MW (16 K) |
 | out of the bed | 395 °C | 150 bar | 40.8 % | 97.2 % | 32.5 % | ×0.66 | 1.09 MW (19 K) |
 | the separator | 50 °C | 150 bar | 12.7 % | 91.7 % | 0.4 % | ×0.99 | 0.03 MW |
-| depressured | 395 °C | 50 bar | 67.1 % | 99.5 % | 62.5 % | ×0.37 | 1.82 MW (31 K) |
-| depressured | 395 °C | 30 bar | 92.6 % | 99.9 % | 91.6 % | ×0.08 | 2.62 MW (45 K) |
-| depressured | 395 °C | 10 bar | 100 % | 100 % | 100 % | 0 | 2.84 MW (49 K) |
+
+"Latent heat taken" is what an isothermal flash of the whole stream at
+that state needs, not what any one unit supplies (see below).
+
+**Depressuring**, corrected (the first draft held the hydrogen at
+2.06 kg/s as the pressure fell, and read 92 % of the oil evaporated at
+30 bar: an artifact; the loop's compressor moves a near-constant volume, so
+its mass falls with the pressure, and the two effects nearly cancel). The
+hydrogen flow as the joined plant's loop really depressures it (probe: the
+gas heater +30 K, the bed's trip at 420 °C, the vent open; separator
+pressure and hydrogen to the bed read minute by minute):
+
+| minutes after the push | separator | hydrogen to the bed | oil evaporated at 395 °C | at the bed's own temperature |
+|---|---|---|---|---|
+| 8 (the trip) | 146 bar | 2.02 kg/s | 23 % | 33 % (420 °C) |
+| 13 | 70 bar | 1.13 kg/s | 27 % | 45 % (434 °C) |
+| 19 | 31 bar | 0.55 kg/s | 30 % | 58 % (443 °C) |
+| 27 | 10 bar | 0.19 kg/s | 38 % | 73 % (437 °C) |
+| 32 | 5 bar | 0.10 kg/s | 47 % | 78 % (422 °C) |
+| 40 | 2 bar | 0.04 kg/s | 80 % | 90 % (402 °C) |
+
+So at a fixed temperature depressuring evaporates only a little more oil
+down to a few tens of bar; what evaporates much more is a HOT bed (the
+runaway that tripped it), and below ~10 bar the oil boils on its own as the
+hydrogen runs out. (These are the side-by-side loop's flows; on a mixed
+plant the loop and the oil depressure together, so M92.4 measures them
+again.)
 
 Per cut in the bed at 395 °C, 150 bar: light naphtha 97 % evaporated,
 heavy naphtha 90 %, kerosene 75 %, diesel 45 %, gas oil 19 %, residue 1.3 %.
@@ -39,25 +63,36 @@ stays liquid.
 **What it means:**
 - **The bed changes.** About a quarter of its oil is vapour: the liquid
   through it (and so its residence time, by §62.2's liquid-volume rule)
-  falls to about three quarters, and evaporating it takes about 0.7 MW,
-  roughly 12 K, against the bed's 1.0 MW of reaction heat. The 8 m³ bed's
-  calm state and its 9.8 K of room WILL move, probably by more than a few
-  kelvin: the plan's stop rule is likely to fire at M92.5. Whether the
-  evaporated oil cracks moves it further (M92.2's question).
-- **Depressuring dries the bed.** At 30 bar nine tenths of the oil is
-  vapour and the evaporation cools the stream by some 45 K: on this model,
-  depressuring a mixed bed is a strong cooler, unlike the side-by-side
-  plant, where it only slows the reaction (§64.0). A new story, and a big
-  one.
+  falls to about three quarters. **The heat**: the stream arrives at the bed
+  already partly vapour; that evaporation is paid where the hydrogen meets
+  the oil and by whatever heats the mixture. The bed's own first law sees
+  only the extra evaporation across it, about 1.09 − 0.59 ≈ 0.5 MW (the
+  cracking makes lighter cuts, which evaporate), against its 1.0 MW of
+  reaction heat. That is still large: the 8 m³ bed's calm state and its
+  9.8 K of room will move, very likely by more than a few kelvin, and the
+  plan's stop rule is likely to fire at M92.5. Whether the evaporated oil
+  cracks moves it further (M92.2's question).
+- **Where the hydrogen meets the oil decides the furnace.** The
+  compressor's hydrogen leaves at about 66 °C; the oil at 375 °C. Their
+  heat-capacity rates are nearly equal (2.06 × 14.3 ≈ 29 kW/K against
+  14.5 × 2.0 ≈ 29 kW/K), so mixed before the line furnace they land near
+  220 °C, and that furnace must lift the whole mixture to the bed's ~384 °C
+  and pay the evaporation: about 58 kW/K × 165 K + 0.6 MW ≈ 10 MW, against
+  its 0.3 MW today (about the gas heater's 10.9 MW, which the layout would
+  replace). See item 6 for the other layout.
+- **Depressuring evaporates more only when the bed is hot or the pressure
+  is low** (the corrected table): a new behaviour against the side-by-side
+  plant, where depressuring only slows the reaction (§64.0), but not the
+  instant drying the first draft claimed.
 - **The furnace and the bed carry ~97 % vapour by volume.** The homogeneous
   density (M53) puts the line's flow at a gas-like density: pressure drops
   through the hot section follow the gas, not the oil.
-- **Caveat: the engine's rule is ideal (Raoult, no pressure correction).**
-  At 150 bar in hydrogen, real heavy hydrocarbons are somewhat more volatile
-  than Raoult says (the compressed gas's non-ideality). The industry's
-  method for these separators is Grayson–Streed (from the literature, not
-  read here); not built, and it would be its own selectable heat model.
-  These numbers are the engine's, not a plant's.
+- **Caveat: the engine's rule is ideal (Raoult, no pressure correction,
+  no correction for the compressed hydrogen).** How far, and in which
+  direction, real heavy cuts depart from it at 150 bar in hydrogen was not
+  read here. The industry's method for these separators is Grayson–Streed
+  (named in the literature, not read); not built, and it would be its own
+  selectable heat model. These numbers are the engine's, not a plant's.
 
 ## 2. Hydrogen dissolving in the oil: small by mass, not negligible
 
@@ -107,7 +142,12 @@ liquid carries dissolved hydrogen if it dissolves. So on a plant that
 selects the new part, "is this a gas?" is the flash's answer, everywhere.
 
 Readers of `Composition::phase` (grep `\.phase(` in `crates/*/src`), and
-what each does with a mixed composition today:
+what each does with a mixed composition today (widened, grep
+`\.phase\b|Phase::(Gas|Liquid)`: 91 hits, nearly all test fixtures
+building a slate; the other field reads of a member's declared phase are
+`seed_component_index` and `plant_phases` in `validate.rs`, the cracker's
+"a member it cracks is liquid" in `hydrocracking.rs`, and a tray's liquid
+in `trays.rs`, each fine on a mixed plant or the column's own):
 
 | where | what it asks | today on a mixed stream | the change on a mixed plant |
 |---|---|---|---|
@@ -176,12 +216,40 @@ from what is measured. The line flash today (M56's search, M69.1's
 per-tick memo) costs `flashing_rundown`, six boiling nodes, 0.21 ms a tick
 on Newton in the corpus (1 256 ms over 6 000 ticks; the corpus ran 16
 plants at once, so that is an upper bound), against the joined plant's
-7.8 ms a tick (46 550 ms). Adding hydrogen as an inert changes the
-Rachford–Rice bracket's low end (from 0 to the hydrogen's share), not the
-search's cost. A mixed loop of about a dozen two-phase nodes should cost
+7.8 ms a tick (46 550 ms). Adding hydrogen as an inert needs a new
+Rachford–Rice bracket (the line flash refuses a K that is not finite, so the
+hydrogen enters as a `z/β` term, the bracket's low end at its share, as
+`flash.py` does); a safeguarded search on that bracket should cost about
+what the present one does. A mixed loop of about a dozen two-phase nodes should cost
 well under a millisecond a tick: small next to the column. **To measure in
 M92.1** on its test plant (iterations and wall time per tick, both
 solvers), and again on M92.4's.
 
-Machine time: under five minutes (one 600-tick run of the joined plant; the
-Python flash).
+## 6. Where the hydrogen meets the oil (an option the plan did not have)
+
+Two real layouts (from search summaries, not read in full: US patent
+5 976 354, "Integrated lube oil hydrorefining process", says many
+hydrotreaters and hydrocrackers with large hydrogen circulation, above
+about 2 500 standard cubic feet per barrel, heat the hydrogen alone, so the
+tubes do not coke and the passes need no flow control; an AFPM question and
+answer, `afpm.org/print/pdf/node/42755`, describes the common other one,
+the recycle gas joining the oil before the feed/effluent exchangers and a
+mixed-phase feed heater). The joined plant circulates about 8 000 of those
+units (2.06 kg/s of hydrogen, about 23 Nm³/s, for 0.016 m³/s of oil), well
+inside the first's range.
+
+- **Mixed before the furnace** (the plan as written): the line furnace
+  becomes a ~10 MW two-phase furnace (item 1), the gas heater goes; the
+  furnace's tubes carry oil and hydrogen together (M92.2 builds a furnace
+  on a mixed line).
+- **Hydrogen heated alone, mixed just before the bed**: the gas heater
+  stays as it is (gas only), the line furnace stays small (oil only), and
+  the two meet at a junction at the bed's inlet. Kept: one pressure through
+  the bed, the cooler, the separator and the recycle with its light ends,
+  depressuring the oil with the hydrogen. Dropped: the two-phase furnace
+  (M92.2 shrinks to the bed). The mixing point then is where the
+  evaporation is paid (the mixture cools on mixing, as a junction flash
+  does on a boiling line today).
+
+Machine time: under five minutes (one 600-tick run of the joined plant; one
+41-minute depressuring run, 82 s; the Python flash).
