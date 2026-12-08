@@ -598,9 +598,20 @@ fn a_draw_line_refuses_what_it_does_not_model() {
         "[nodes.diesel_pump]\ntype = \"pump\"\nh0_m = 40\na = 2000\non = true\nnpsh_required_m = 3.0",
     );
     let hot_water = base.replace("water_inlet_c = 30.0", "water_inlet_c = 100.0");
+    // A hole on a line, refused until M91.2, is now taken off the line at the
+    // pressure there (docs/DESIGN.md §88.2): the plant loads.
+    assert!(
+        leak != base,
+        "the fixture for the hole did not change the plant"
+    );
+    if let Err(e) = build(&leak) {
+        panic!("a declared hole on a draw line loads since M91.2: {e}");
+    }
     for (src, expected) in [
-        (junction, "holds only pumps, coolers and check valves"),
-        (leak, "leak path"),
+        (
+            junction,
+            "holds only pumps, coolers, check valves, furnaces and catalyst beds",
+        ),
         (npsh, "npsh_required_m"),
         (hot_water, "water_inlet_c"),
     ] {

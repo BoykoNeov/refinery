@@ -4645,14 +4645,56 @@ struct LineMarch {
     store: (NodeId, f64),
     pressure: Vec<(NodeId, f64)>,
     pump_two_phase: Vec<(NodeId, PumpTwoPhaseState)>,
+    /// An open hole on the line took all that reached it (M91.2,
+    /// docs/DESIGN.md §88.2): nothing is left to deliver, the line's control
+    /// valve (implicit) shut against its store.
+    emptied: bool,
 }
 
 impl LineMarch {
     /// Whether the line arrives at its store's pressure at least — the rest
-    /// its control valve, implicit.
+    /// its control valve, implicit — or has nothing left to deliver there.
     fn reaches(&self) -> bool {
-        self.arrival >= self.store.1
+        self.emptied || self.arrival >= self.store.1
     }
+}
+
+/// The flow solve's own small-drop band on a hole's flow [Pa], its default
+/// `eps_dp` (`NewtonFlowSolver`, `SimpleFlowSolver`): the march's estimate
+/// of a line hole's leak (M91.2), which sets only the pressures past it.
+const LINE_HOLE_EPS_DP: f64 = 1.0;
+
+/// Bisection steps on the pressure at which a line hole passes exactly what
+/// reaches it (M91.2): 2^-60 of the bracket.
+const LINE_HOLE_BISECTIONS: u32 = 60;
+
+/// What an open hole on a draw line leaks [kg/s] at the pressure `at` [Pa]
+/// of its junction (M91.2, docs/DESIGN.md §88.2): the hole's own compiled
+/// branch — Torricelli, the gas nozzle or the boiling jet, as anywhere —
+/// from the junction to its vent's pinned pressure.
+#[allow(clippy::too_many_arguments)]
+fn line_hole_leak(
+    graph: &PlantGraph,
+    slate: &Slate,
+    previous_states: &NodeStates,
+    flash: LineFlash<'_>,
+    junction: NodeId,
+    hole: EdgeId,
+    vent: (NodeId, f64),
+    at: f64,
+) -> Result<f64, SimError> {
+    let pressures = BTreeMap::from([(junction, at), vent]);
+    let compiled = compile_edge_at(
+        graph,
+        hole,
+        slate,
+        previous_states,
+        &pressures,
+        flash,
+        junction,
+        None,
+    )?;
+    Ok(compiled.rho * compiled.branch.flow(at - vent.1, LINE_HOLE_EPS_DP))
 }
 
 /// March every draw line from its column's pinned pressure, edge by edge,
@@ -4905,7 +4947,10 @@ fn march_line(
         store: (column, f64::NAN),
         pressure: Vec::with_capacity(line.len()),
         pump_two_phase: Vec::new(),
+        emptied: false,
     };
+    // Less each open hole the line runs past (M91.2, docs/DESIGN.md §88.2).
+    let mut mass_flow = mass_flow;
     let mut here = ends.start;
     for (k, &eid) in line.iter().enumerate() {
         let (src, tgt) = graph.endpoints(eid);
@@ -4965,13 +5010,63 @@ fn march_line(
             }
             compiled.branch.drop_at(q)
         };
-        let next = here - drop;
+        let mut next = here - drop;
         if !next.is_finite() {
             return Err(SimError::Numerical(format!(
                 "the draw line of column '{}' marched to a non-finite pressure on pipe '{}'",
                 graph.node(column).name,
                 pipe.name
             )));
+        }
+        // An open hole at the node reached (M91.2, docs/DESIGN.md §88.2):
+        // it leaks at the pressure the line stands at there, and the line
+        // carries on with the rest. One that would take more than arrives
+        // takes it all, its junction pinned where it passes exactly that —
+        // bisected between its vent and the marched pressure — and the line
+        // after it runs dry. A dormant hole changes nothing.
+        let hole = graph.line_hole(tgt).filter(|&hole| {
+            matches!(graph.pipe(hole).leak, LeakRole::Orifice { area } if area.value() > 0.0)
+        });
+        if let (Some(hole), true) = (hole, k + 1 < line.len()) {
+            let vent_node = graph.endpoints(hole).1;
+            let vent = fixed_pressure(graph.node(vent_node), slate).ok_or_else(|| {
+                SimError::Numerical(format!(
+                    "internal: the hole '{}' on the draw line of column '{}' vents to '{}', \
+                     which pins no pressure",
+                    graph.pipe(hole).name,
+                    graph.node(column).name,
+                    graph.node(vent_node).name
+                ))
+            })?;
+            let leak_at = |at: f64| {
+                line_hole_leak(
+                    graph,
+                    slate,
+                    previous_states,
+                    flash,
+                    tgt,
+                    hole,
+                    (vent_node, vent),
+                    at,
+                )
+            };
+            let leak = leak_at(next)?;
+            if leak > 0.0 && leak >= mass_flow {
+                let (mut lo, mut hi) = (vent.min(next), next);
+                for _ in 0..LINE_HOLE_BISECTIONS {
+                    let mid = 0.5 * (lo + hi);
+                    if leak_at(mid)? >= mass_flow {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                next = hi;
+                mass_flow = 0.0;
+                marched.emptied = true;
+            } else if leak > 0.0 {
+                mass_flow -= leak;
+            }
         }
         if k + 1 < line.len() {
             marched.pressure.push((tgt, next));

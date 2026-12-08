@@ -2418,7 +2418,12 @@ pub fn resolve_node_states(
                                         )));
                                     }
                                 }
-                                line_writes.extend(line.iter().map(|&edge| (edge, drawn)));
+                                // Less each hole it runs past (M91.2,
+                                // docs/DESIGN.md §88.2): the solve's leak,
+                                // never more than arrives there.
+                                line_writes.extend(graph.line_flows(line, drawn, |hole| {
+                                    edge_mass_flow.get(&hole).copied().unwrap_or(0.0)
+                                }));
                             }
                             // Each loop's line carries its circulation, the
                             // engine's loop write to the bit (M72.2, §77.2).

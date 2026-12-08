@@ -1891,8 +1891,18 @@ impl Engine {
                 // A draw LINE carries the draw on every pipe to its store, each
                 // declared from upstream (M62.4b, docs/DESIGN.md §67.13) — the
                 // flow the sweep carried on it, to the bit.
+                // Less each hole it runs past, the hole's pipe written its
+                // share (M91.2, docs/DESIGN.md §88.2): the one rule the sweep
+                // carried, on the solve's leak.
                 if let Some(line) = draws.get(idx).map(|d| &d.line) {
-                    draw_writes.extend(line.iter().skip(1).map(|&edge| (edge, drawn)));
+                    draw_writes.extend(
+                        self.graph
+                            .line_flows(line, drawn, |hole| {
+                                solution.edge_mass_flow.get(&hole).copied().unwrap_or(0.0)
+                            })
+                            .into_iter()
+                            .skip(1),
+                    );
                 }
             }
             // Each pumparound loop's line carries the circulation the column

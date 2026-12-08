@@ -25410,7 +25410,8 @@ line's first node) to its store and records it on the draw
 (`ColumnDraw::line`, its edges in order, and `ColumnDraw::store`); anything
 else on the chain — a junction, a valve, a second branch, a loop back — is
 refused by name. A draw whose outlet IS a store keeps its single edge and every
-byte it had.
+byte it had. (Since M91.2, §88.2, a line also holds furnaces and catalyst
+beds, and the holes on their outlet pipes leak off it.)
 
 **The flow is the draw's on every edge of the line**: `splitᵢ·ṁ_feed`,
 prescribed, mass-conserving through each zero-volume node, out of the flow
@@ -34123,3 +34124,81 @@ with another model let through); one not, and why: the lone cut's shortcut
 removed, the general path landed on the same bits in every case tested; it
 stays as the guarantee. Every shipped plant byte-identical on both solvers
 (none uses the model).
+
+### 88.2 M91.2 — a draw line through a furnace and a bed, and its holes (2026-12-08)
+
+**What a draw line may hold**, since this slice: pumps, coolers, cooling-water
+coolers, check valves (§67.13, §84.3) and now **furnaces** and **catalyst
+beds**. The study found both already right on a line: the pressure march
+compiles a furnace's or a bed's outlet pipe as any pipe, and the sweep hands
+them the draw (written on the line's pipes when the column separates, before
+anything downstream is swept), so a bed's residence time is its catalyst's
+volume of the DRAW and a furnace heats the draw. Refused by name, not built:
+a furnace whose coil has cells (a coil marched cell by cell; a plain furnace
+is enough for the joined plant's ~9 K preheat), and a bed with a hydrogen
+pass (M91.3's).
+
+**The blocker was the holes.** Every furnace and every bed carries a hole on
+its outlet pipe, dormant until its tubes burst or its wall fails (§42,
+§63.1), built at load on a junction splitting the pipe. A draw line's flow is
+prescribed, so a hole on it had no way to take anything, and the line walk
+refused the junction. The user's pick (2026-12-08), over building the line's
+units without a hole: **holes leak on a draw line.**
+
+- **The leak is the flow solve's.** The hole's junction is a line node,
+  pinned where the march puts it; the orifice runs from it to its vent (an
+  atmosphere, required at load), so the solve gives the hole its flow from
+  the pinned pressure by the hole's own law (Torricelli, the gas nozzle or
+  the boiling jet, §41, §67.15) — one number.
+- **The line carries the rest** (`PlantGraph::line_flows`, one function for
+  the sweep's line write and the engine's): the draw leaves the column; at
+  each hole the line runs past, the hole takes its leak but never more than
+  arrives; every pipe after it carries what is left. A line with no hole,
+  or a shut one, carries the draw on every pipe to the bit (`x − 0.0 = x`),
+  so every shipped plant is unchanged.
+- **The march goes past a hole at what it leaves.** At an open hole's
+  junction the march estimates the leak at the pressure reached there (the
+  hole's own compiled branch, the solve's small-drop band), and marches on
+  at the draw less that: the pipes after it lose friction as the square of
+  their flow.
+- **A hole that would take more than arrives takes it all.** Its junction is
+  pinned where it passes exactly what arrives (bisected between its vent and
+  the marched pressure, a few hundred pascals above atmospheric for a 400 cm²
+  hole on 15 kg/s), the pipes after it run dry, and the line counts as
+  reaching its store — its control valve (implicit, §67.13) shut against
+  it. Only an OPEN hole that leaks counts: a shut one changes nothing, at no
+  flow as at any.
+- **The column is not touched.** It draws what its line delivers, as
+  before: where a hole leaves too little pressure to push the rest into the
+  store (a stopped pump with a hole open), §84.2's short-line search finds
+  the flow the line can carry — what the hole takes — and the column runs
+  the draw at that, the draw below carrying the rest (or a column that
+  cannot, refusing by name, §84.2).
+- **One tick's lag** between the pin and the draw (the march runs on last
+  tick's draw, §67.13): a hole taking it all leaves its pipes after it
+  carrying zero to about 1e-16 of the draw, the rounding of that lag.
+
+**Checked** (`scenarios/tests/draw_line_units.rs`, both solvers): the crude
+unit with its gas oil down a line through a pump, a small furnace and a bed
+to a tank 40 m up. Holes shut: every line pipe carries the column's draw to
+the bit, each hole exactly nothing, the bed's residence time the catalyst's
+volume of the draw (850–980 kg/m³), the furnace warming the line. A 1 cm²
+hole on the bed's outlet: it leaks part, the tank takes exactly the draw
+less the leak, the snapshot's leak the hole's. A 1 cm² hole on the furnace's
+outlet: the pipe after it loses friction as the square of what is left
+(within 1 %). A 400 cm² hole: it takes the whole draw, the pipes after it
+carry exactly nothing, its junction a few hundred pascals above atmospheric.
+The bed's wall failing on the line: its hole opens, leaks part of the draw,
+and the leak burns at its heating value. The line's pump stopped with a hole
+open: the draw cut to what the hole takes, the tank getting nothing, the
+residue draw carrying the rest. A celled furnace on a line refused. Not
+tested: the refusal of a bed with a hydrogen pass (it needs the hydrogen
+loop beside a column; M91.3 replaces it). M62.4b's refusal test now loads a
+declared hole on a line (refused until this slice). Nine mutations: eight
+caught (the cap removed; the line's flow not reduced past a hole, in the
+write and in the march; the empty line not counted as reaching; the capped
+pin left at the marched pressure; the walk following the hole; the engine's
+write and the sweep's ignoring the hole); one equivalent, and why: the
+open-hole test dropped, a shut hole's leak is exactly zero and the next
+test needs it above zero. Every shipped plant byte-identical on both
+solvers.

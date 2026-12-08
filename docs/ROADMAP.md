@@ -12157,7 +12157,11 @@ it inside the bigger plant.
   above 540 °C inert, what forms shared by declared shares (the user's
   picks); the four-lump model to the bit on its four lumps; a hand
   calculation with two cuts in a range; every plant byte-identical.
-- [ ] **M91.2** — a draw line through a furnace and a bed (DESIGN §67.13).
+- [x] **M91.2** — a draw line through a furnace and a bed — **landed
+  2026-12-08** (DESIGN §88.2): a line holds furnaces (one-cell coil) and
+  beds; the holes on their outlets leak off it (the user's pick), the pipes
+  after a hole carrying the rest, nothing if it takes all; the column
+  untouched; every plant byte-identical.
 - [ ] **M91.3** — hydrogen beside the crude: the loop on a draw-line bed,
   hydrogen and water in a crude slate under the column's heat model.
 - [ ] **M91.4** — the bed's window at its new size (a probe; the size put

@@ -3261,8 +3261,53 @@ impl PlantGraph {
         })
     }
 
-    /// Every column draw that runs through a LINE of pumps, coolers and check
-    /// valves to its store (M62.4b, M86.3; docs/DESIGN.md §67.13, §84.3): the
+    /// The hole a draw line runs past at `junction` (M91.2, docs/DESIGN.md
+    /// §88.2): the leak orifice leaving the junction a holed pipe was split at
+    /// (`{pipe}__leak_point`), or `None` at any other node. On a line the
+    /// junction is pinned where the line stands, so the flow solve gives the
+    /// orifice its flow from that pressure; `line_flows` takes it off the line.
+    pub fn line_hole(&self, junction: NodeId) -> Option<EdgeId> {
+        if !matches!(self.node(junction).kind, NodeKind::Junction) {
+            return None;
+        }
+        self.incident(junction)
+            .into_iter()
+            .find(|&(edge, _, incoming)| {
+                !incoming && matches!(self.pipe(edge).leak, LeakRole::Orifice { .. })
+            })
+            .map(|(edge, _, _)| edge)
+    }
+
+    /// What each pipe of a draw line carries, and each hole on it takes
+    /// [kg/s] (M91.2, docs/DESIGN.md §88.2): `drawn` leaves the column; at
+    /// each hole the line runs past, the hole takes `leak(hole)` — the flow
+    /// solve's, from the pressure the line is pinned at there — but never
+    /// more than arrives, and every pipe after it carries the rest. The
+    /// sweep's line write and the engine's are this one function, so the two
+    /// cannot disagree. A line with no hole, or a dormant one, carries
+    /// `drawn` on every pipe, to the bit (`x − 0.0 = x`).
+    pub fn line_flows(
+        &self,
+        line: &[EdgeId],
+        drawn: f64,
+        leak: impl Fn(EdgeId) -> f64,
+    ) -> Vec<(EdgeId, f64)> {
+        let mut flows = Vec::with_capacity(line.len());
+        let mut carried = drawn;
+        for &edge in line {
+            flows.push((edge, carried));
+            if let Some(hole) = self.line_hole(self.endpoints(edge).1) {
+                let taken = leak(hole).max(0.0).min(carried.max(0.0));
+                flows.push((hole, taken));
+                carried -= taken;
+            }
+        }
+        flows
+    }
+
+    /// Every column draw that runs through a LINE of pumps, coolers, check
+    /// valves, furnaces and catalyst beds to its store (M62.4b, M86.3, M91.2;
+    /// docs/DESIGN.md §67.13, §84.3, §88.2): the
     /// column, the draw's index on it, and the line's pipes in order from the
     /// column. Ascending by column, then by draw; empty on every plant whose
     /// draws end at their stores.
@@ -3323,18 +3368,26 @@ impl PlantGraph {
     /// or of a pumparound loop's (M72.2, §77.2), or of a column's relief line
     /// (M75.3.2, §80.6): prescribed, every one. Asked of every edge on every
     /// pass of a flow solve, so it answers from the edge's own ends first: a
-    /// line pipe leaves a column, a pump, a cooler or a relief valve, and
-    /// every other pipe is refused before any walk.
+    /// line pipe leaves a column, a pump, a cooler or a relief valve — or,
+    /// since M91.2 (docs/DESIGN.md §88.2), a furnace, a catalyst bed or a
+    /// holed pipe's junction — and every other pipe is refused before any
+    /// walk.
     pub fn is_draw_line_edge(&self, edge: EdgeId) -> bool {
         let (from, _) = self.endpoints(edge);
-        if !matches!(
-            self.node(from).kind,
+        let node = self.node(from);
+        let may_carry = matches!(
+            node.kind,
             NodeKind::Column { .. }
                 | NodeKind::Pump { .. }
                 | NodeKind::Cooler { .. }
                 | NodeKind::WaterCooler { .. }
                 | NodeKind::ReliefValve { .. }
-        ) {
+                | NodeKind::Furnace { .. }
+                | NodeKind::BedReactor { .. }
+        ) || (matches!(node.kind, NodeKind::Junction)
+            && node.name.ends_with("__leak_point")
+            && !matches!(self.pipe(edge).leak, LeakRole::Orifice { .. }));
+        if !may_carry {
             return false;
         }
         // A column's relief line (M75.3.2, docs/DESIGN.md §80.6).

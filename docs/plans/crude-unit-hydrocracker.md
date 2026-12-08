@@ -112,7 +112,7 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   against the range's bounds), every other member inert (hydrogen, water,
   the residue). Checked first: the drum plant with a gas cut and hydrogen at
   zero runs as shipped to the printed digit.
-- **M91.2 a draw line through a furnace and a bed.** Today a draw line is
+- **M91.2 a draw line through a furnace and a bed — DONE 2026-12-08 (DESIGN §88.2).** Today a draw line is
   marched from the column through pumps, coolers and check valves to its
   store (§67.13, §84.3). Study the march and the load-time check first;
   extend them to a furnace (the coil heating the line) and a bed reactor
@@ -120,6 +120,19 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   reaction). **ASK FIRST** if the study finds the change reaches past the
   draw lines (e.g. into the column's own solve). Proven on a small test
   plant; every shipped plant byte-identical.
+  *Study (2026-12-08)*: the pressure march compiles a furnace's and a bed's
+  outlet pipe as any pipe, and the sweep hands the line's furnace and bed
+  the draw (written when the column separates), so their residence time and
+  duty need no change. The blocker: every furnace and bed carries a dormant
+  hole on its outlet pipe (tube burst, wall failure; always built, the
+  failure keys required), and a draw line's flow is prescribed, with no
+  way off it. A plain furnace is enough for the ~9 K preheat (no coil
+  cells); the bed's hydrogen pass is M91.3's. *Answered by the user
+  (2026-12-08)*: **holes leak** on a draw line (over building the line's
+  units without one): the march takes the hole's flow at the pressure it
+  reaches there, the pipes after it carry the draw less the leak, nothing
+  if the hole takes it all (the line's end valve then shut); the column's
+  own solve untouched.
 - **M91.3 hydrogen beside the crude.** The hydrogen loop (§64) on a bed whose
   oil comes down a draw line, and `hydrogen`/`water` in a crude slate under
   the column's heat model (`trouton`, `heat_balance`): probe that the column

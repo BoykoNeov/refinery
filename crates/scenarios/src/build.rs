@@ -330,12 +330,16 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
         "hydrocracking_cuts" => {
             let Some(table) = &scenario.hydrocracking_cuts else {
                 return Err(SimError::Scenario(
-                    "reactions = \"hydrocracking_cuts\" needs a [hydrocracking_cuts] table                      naming the cuts that take part, by range (docs/DESIGN.md §88.1)"
+                    "reactions = \"hydrocracking_cuts\" needs a [hydrocracking_cuts] table \
+                     naming the cuts that take part, by range (docs/DESIGN.md §88.1)"
                         .into(),
                 ));
             };
             let shares = |range: &BTreeMap<String, f64>| {
-                range.iter().map(|(cut, share)| (cut.clone(), *share)).collect()
+                range
+                    .iter()
+                    .map(|(cut, share)| (cut.clone(), *share))
+                    .collect()
             };
             let cuts = refinery_solvers::CutRanges {
                 feed: table.feed.clone(),
@@ -343,17 +347,21 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
                 naphtha: shares(&table.naphtha),
                 gas: shares(&table.gas),
             };
-            Box::new(refinery_solvers::HydrocrackingCuts::song_2017(&slate, &cuts)?)
+            Box::new(refinery_solvers::HydrocrackingCuts::song_2017(
+                &slate, &cuts,
+            )?)
         }
         other => {
             return Err(SimError::Scenario(format!(
-                "unknown reaction model '{other}' (valid: none, lookup, fcc, hydrocracking,                  hydrocracking_cuts)"
+                "unknown reaction model '{other}' (valid: none, lookup, fcc, hydrocracking, \
+                 hydrocracking_cuts)"
             )))
         }
     };
     if scenario.hydrocracking_cuts.is_some() && reactions.name() != "hydrocracking_cuts" {
         return Err(SimError::Scenario(format!(
-            "a [hydrocracking_cuts] table with reactions = \"{}\": only the cracker over cuts              reads it, so it would change nothing (docs/DESIGN.md §88.1)",
+            "a [hydrocracking_cuts] table with reactions = \"{}\": only the cracker over cuts \
+             reads it, so it would change nothing (docs/DESIGN.md §88.1)",
             scenario.fidelity.reactions
         )));
     }
@@ -5845,27 +5853,60 @@ fn resolve_draw_lines(graph: &mut PlantGraph) -> Result<(), SimError> {
                     NodeKind::Cooler { .. }
                     | NodeKind::WaterCooler { .. }
                     | NodeKind::CheckValve { .. } => {}
-                    NodeKind::Junction if name.ends_with("__leak_point") => {
+                    // A furnace heating the line and a catalyst bed reacting
+                    // it, at the draw's flow (M91.2, docs/DESIGN.md §88.2).
+                    NodeKind::Furnace { .. } => {}
+                    NodeKind::BedReactor { .. } => {
+                        if graph.hydrogen_pass_of(at).is_some() {
+                            return Err(SimError::Scenario(format!(
+                                "catalyst bed '{name}' is on the draw line of column \
+                                 '{column_name}' and has a hydrogen pass: a bed in its \
+                                 hydrogen loop on a draw line is not built yet (M91.3, \
+                                 docs/DESIGN.md §88.2)"
+                            )));
+                        }
+                    }
+                    NodeKind::CoilCell { furnace } => {
                         return Err(SimError::Scenario(format!(
-                            "a pipe on the draw line of column '{column_name}' declares a leak \
-                             path: a draw line's flow is prescribed by the feed split, and a \
-                             hole in it would be a pressure-driven flow off it (docs/DESIGN.md \
-                             §3b, §67.13)"
+                            "furnace '{}' is on the draw line of column '{column_name}' and \
+                             declares coil cells: a draw line takes a furnace whose coil is \
+                             one cell, not one marched cell by cell (docs/DESIGN.md §88.2). \
+                             Remove its coil_cells",
+                            graph.node(*furnace).name
                         )));
+                    }
+                    // A holed pipe's junction (M91.2, docs/DESIGN.md §88.2):
+                    // the hole takes its flow off the line at the pressure the
+                    // line reaches there, and must vent to the outside — a
+                    // pinned pressure, never a holdup the march cannot read.
+                    NodeKind::Junction if name.ends_with("__leak_point") => {
+                        let vent = graph.line_hole(at).map(|hole| graph.endpoints(hole).1);
+                        if !vent.is_some_and(|v| matches!(graph.node(v).kind, NodeKind::Atmosphere))
+                        {
+                            return Err(SimError::Scenario(format!(
+                                "a pipe on the draw line of column '{column_name}' has a hole \
+                                 at '{name}' that does not vent to an atmosphere node: a hole \
+                                 on a draw line leaks to the outside (docs/DESIGN.md §88.2)"
+                            )));
+                        }
                     }
                     other => {
                         return Err(SimError::Scenario(format!(
                             "the draw line of column '{column_name}' runs through '{name}' \
-                             ({other:?}): a draw line holds only pumps, coolers and check \
-                             valves between the column and its product store (docs/DESIGN.md \
-                             §67.13, §84.3)"
+                             ({other:?}): a draw line holds only pumps, coolers, check \
+                             valves, furnaces and catalyst beds between the column and its \
+                             product store (docs/DESIGN.md §67.13, §84.3, §88.2)"
                         )));
                     }
                 }
+                // Onward by the line's own pipe: a hole leaves its junction
+                // too, to an atmosphere — a store — and is never the line.
                 let mut out = graph
                     .incident(at)
                     .into_iter()
-                    .filter(|&(_, _, incoming)| !incoming);
+                    .filter(|&(edge, _, incoming)| {
+                        !incoming && !matches!(graph.pipe(edge).leak, LeakRole::Orifice { .. })
+                    });
                 let (edge, next) = match (out.next(), out.next()) {
                     (Some((edge, next, _)), None) => (edge, next),
                     _ => {
