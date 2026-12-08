@@ -34202,3 +34202,16 @@ write and the sweep's ignoring the hole); one equivalent, and why: the
 open-hole test dropped, a shut hole's leak is exactly zero and the next
 test needs it above zero. Every shipped plant byte-identical on both
 solvers.
+
+**Found on the way: a check valve's outlet pipe was not a line pipe**
+(fixed 2026-12-08, the user's pick, over logging it). The test that marks a
+pipe as a line's (`PlantGraph::is_draw_line_edge`) first asks what the pipe
+leaves, and the list had no check valve (M86.3), so the pipe leaving one was
+solved as an ordinary pipe: the engine then wrote the draw over its flow, but
+its friction stayed booked, against §67.13's `Φ = 0` on a draw line — up to
+390 W a pipe on `crude_unit_pumps_grade`, its temperatures 0.0013 K off after
+6 000 ticks, its flows unchanged. Fixed by adding check valves to the list;
+`draw_line_check_valve::a_check_valve_outlet_is_a_line_pipe` fails without it.
+The four plants with check valves on their lines moved on both solvers
+(`crude_unit_pumps_grade`, `_lifted`, and their holdup twins), the move
+approved and their baselines refreshed; every other plant byte-identical.

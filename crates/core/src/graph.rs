@@ -3369,8 +3369,8 @@ impl PlantGraph {
     /// (M75.3.2, §80.6): prescribed, every one. Asked of every edge on every
     /// pass of a flow solve, so it answers from the edge's own ends first: a
     /// line pipe leaves a column, a pump, a cooler or a relief valve — or,
-    /// since M91.2 (docs/DESIGN.md §88.2), a furnace, a catalyst bed or a
-    /// holed pipe's junction — and every other pipe is refused before any
+    /// since M91.2 (docs/DESIGN.md §88.2), a check valve, a furnace, a
+    /// catalyst bed or a holed pipe's junction — and every other pipe is refused before any
     /// walk.
     pub fn is_draw_line_edge(&self, edge: EdgeId) -> bool {
         let (from, _) = self.endpoints(edge);
@@ -3382,6 +3382,9 @@ impl PlantGraph {
                 | NodeKind::Cooler { .. }
                 | NodeKind::WaterCooler { .. }
                 | NodeKind::ReliefValve { .. }
+                // Omitted until M91.2, when the line's check valves (M86.3)
+                // were found booking their outlet pipe's friction.
+                | NodeKind::CheckValve { .. }
                 | NodeKind::Furnace { .. }
                 | NodeKind::BedReactor { .. }
         ) || (matches!(node.kind, NodeKind::Junction)

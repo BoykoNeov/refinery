@@ -290,3 +290,45 @@ fn stopped_pump(solver: &str) {
     let s = tick(&mut engine, 3);
     assert!((shares(&engine, &s)[1] - 0.16).abs() < 1e-9, "not released");
 }
+
+/// **A check valve's outlet pipe is a line pipe** (docs/DESIGN.md §88.2,
+/// found in M91.2): prescribed like every pipe of its line, out of the flow
+/// solve, its friction not booked — §67.13's `Φ = 0` on a draw line. Until
+/// M91.2 the line test skipped pipes leaving a check valve, so the solve
+/// gave each a pressure-driven flow and booked up to 390 W of friction on
+/// it (temperatures 0.0013 K off), the engine then writing the draw over the
+/// flow.
+#[test]
+fn a_check_valve_outlet_is_a_line_pipe() {
+    let mut engine = build(&with_check_valves(
+        &crude_unit_lines(false),
+        &ALL,
+        400.0,
+        0.015,
+    ))
+    .unwrap();
+    run(&mut engine, 60);
+    let s = engine.snapshot();
+    for product in ALL {
+        let outlet = format!("{product}_check_outlet");
+        let id = engine
+            .graph
+            .edge_ids()
+            .find(|e| engine.graph.pipe(*e).name == outlet)
+            .unwrap();
+        assert!(
+            engine.graph.is_draw_line_edge(id),
+            "{outlet} is a line pipe"
+        );
+        let pipe = edge(&s, &outlet);
+        assert_eq!(pipe.dissipation_w, 0.0, "{outlet}: no friction booked");
+        assert_eq!(
+            pipe.stream.mass_flow.value(),
+            edge(&s, &format!("{product}_suction"))
+                .stream
+                .mass_flow
+                .value(),
+            "{outlet} carries the draw"
+        );
+    }
+}
