@@ -127,6 +127,8 @@ mod furnace_trip_reference;
 mod gas_check_valve_reference;
 #[path = "gas_density_reference.rs"]
 mod gas_density_reference;
+#[path = "gas_liquid_furnace.rs"]
+mod gas_liquid_furnace;
 #[path = "gas_liquid_line_reference.rs"]
 mod gas_liquid_line_reference;
 #[path = "gas_lock_reference.rs"]

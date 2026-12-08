@@ -34468,7 +34468,18 @@ c_mpa_per_k = -0.37114383527897199
 held_above_c = 150.05          # its hottest point in Guo's Fig. 2
 ```
 
-Three rules here are **the engine's, not Guo's**, each stated:
+**Not "the published law" for an oil cut.** What is published is a fit per
+pure compound; each cut borrows the fit of a paraffin boiling near it
+(kerosene → n-dodecane, diesel → n-octadecane, gas oil and residue →
+n-eicosane; nothing in the paper is as heavy as a residue). That pairing is
+ours. Guo measured paraffins to dissolve the most hydrogen and aromatics the
+least (toluene, naphthalene about 0.04–0.06 at 10–15 MPa, FINDINGS §2), and
+a real gas oil carries rings, so **the dissolved hydrogen, and the make-up
+it costs, likely come out on the high side**. Its general formula for oil
+cuts (below) would have been the paper's own answer for a cut; as printed it
+fails, so none is used.
+
+Three more rules here are **the engine's, not Guo's**, each stated:
 - **Held above its data** (the user, 2026-12-08): the fits rest on 22–198 °C
   of measurements (the paraffins 100–150 °C); above about 310 °C `a + c·T`
   turns negative and the law keeps gas dissolved at zero pressure (FINDINGS
@@ -34577,3 +34588,68 @@ compressor's mixed feed. B63 gains a case: a mixed stream mostly vapour by
 volume (the junction above: 88 %; a hydrocracker's bed inlet about 97 %,
 FINDINGS §1) passes a valve by the liquid law at its mixture density, where
 a real valve chokes.
+
+### 89.2 M92.2a — a furnace on a mixed line (2026-12-08)
+
+M92.2 is cut in two (the reviewer's advice): **M92.2a the furnace**, which
+needs no new decision, then **M92.2b the trickle bed**. The user's answers
+for the bed (2026-12-08): both phases crack, at the liquid's residence time;
+each cut's law held at its own stand-in's hottest measured point, as built.
+
+**What changed.** A plant on `line_flash = "equilibrium_with_gases"` may now
+hold furnaces. Everything else was already there: a coil in cells settles
+each cell's outlet through the line flash at its own pressure (§67.14), and
+M92.1's flash carries the hydrogen. Two refusals:
+
+- **A coil in cells wherever liquid reaches it** (`require_cells_where_liquid`,
+  read off the plant's phases once they are known): a lumped coil heats on
+  its inflow's liquid capacity rate, and oil evaporating into the hydrogen in
+  it would read its metal hot (§68.1, B62), the plain flashing plant's rule.
+  **A furnace only gas reaches may stay lumped** — the hydrogen heater of the
+  "heat, then mix" layout: nothing in it changes phase.
+- **An open hole in a mixed line halts the run, by name.** Every furnace
+  carries a dormant hole on its outlet pipe, built at load (§42); M92.1's
+  load-time refusal of a declared leak path never saw it. The hole's compile
+  asked the stream's single phase first, so the plant stopped on its second
+  tick even with the hole shut. Now (`network.rs`, the orifice's compile) a
+  shut hole on a mixed stream compiles closed, as any dormant hole does; an
+  open one is refused, since neither law there is its own (the gas nozzle
+  reads one gas, Leung's jet one liquid's flash). **How such a hole should
+  flow is put to the user** with M92.2b's question; until then a plant whose
+  tubes burst on a mixed line stops with that message.
+
+**Checked** (`scenarios/tests/gas_liquid_furnace.rs`). Hydrogen (4.6 % by
+mass) and gas oil at 340 °C and 160 bar meet, then a 6 MW coil in six cells
+heats both to about 386 °C:
+
+- the oil evaporates into the hydrogen cell by cell, 6.9 % vapour at the
+  junction to 10.1 % at the outlet, every cell above the one before, the
+  metal above the fluid;
+- **the coil's books, every tick**: the fluid's sensible and latent gain
+  equals the flame's heat less the stack's loss and what the metal stored,
+  plus the friction heat of the pipes through it, to 1e-11 (found 7e-15);
+  each member's mass in equals out to 1e-12;
+- both solvers agree to the game solver's tolerance (flows 1e-5,
+  temperatures 1e-6; Newton's and the game's stop bars differ, §88.1's
+  twin bounds);
+- **heat, then mix**: a lumped coil heats the hydrogen alone (its outlet
+  carries no vapour share), the hot gas meets the oil, the junction's books
+  close to 1e-11 (on the outlet pipe's downstream half: the dormant hole
+  splits it, and each half carries its own friction heat);
+- refused: a lumped coil liquid reaches (at load); the tubes bursting at
+  15 MW (at the tick the hole opens).
+
+**Cost** (release, 1 500–3 000 ticks, one plant): **about 3 ms a tick plus
+about 1 ms per coil cell** (2 cells 4.9 ms, 4 cells 6.8, 6 cells 9.0, 10
+cells 13.5), against M92.1's 0.4 ms for a junction and a valve: each cell
+re-flashes the mixture at every pass of the coil's fixed point, and the
+flow solve at every trial pressure. Not optimised; recorded for M92.4's and
+M92.5's plants, where the joined plant already runs 22–47 ms a tick.
+
+**Mutations**, each against the new tests: a lumped coil refused even where
+only gas reaches it (caught: heat, then mix); the cells check never called,
+and its test inverted (the refusals; inverted, every mixed-coil test); the
+furnace kept off the mixed plant (all four); an open mixed hole compiled
+closed (the burst's refusal); a shut one refused (the coil's books and the
+twin). Six of six caught. FULL tier 1 539 passed; every shipped plant (79)
+byte-identical on both solvers.

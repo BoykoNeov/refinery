@@ -29,7 +29,10 @@ put the question to the user in plain words; do not pick for them.**
 
 Findings: `tools/steptime/prototypes/m92_0/FINDINGS.md`.
 
-- **(a) Hydrogen dissolves, by the published law** ("yes"): Guo et al.,
+- **(a) Hydrogen dissolves, by Guo 2022's pure-compound fits on paraffin
+  stand-ins for the cuts** ("yes"; not the paper's own formula for a cut,
+  which as printed fails, and likely on the high side for a gas oil with
+  rings: DESIGN §89.1): Guo et al.,
   *Petroleum Science* 19 (2022) 363–374, doi:10.1016/j.petsci.2021.10.020,
   H = a + b·x + c·T. Its constants are in the paper's supporting
   information, NOT yet read: M92.1 starts by reading it. If it cannot be
@@ -215,7 +218,7 @@ and why, before changing it.
   component, energy); both solvers agree; a hand calculation of the split.
   Every shipped plant byte-identical.
 
-- [ ] **M92.2 a furnace and a bed on a mixed line.** The furnace heats both
+- [ ] **M92.2 a furnace and a bed on a mixed line.** *(M92.2a, the furnace, landed 2026-12-08, DESIGN §89.2: a coil in cells wherever liquid reaches it, a lumped hydrogen heater allowed, an open hole in a mixed line halting by name pending the user; M92.2b the bed next.)* The furnace heats both
   phases (the vapour share moving with the temperature): decision (b)'s
   "mix, then heat". A junction just before the bed, a heated gas meeting a
   heated oil: "heat, then mix" (M92.1's junction, its settle at bed

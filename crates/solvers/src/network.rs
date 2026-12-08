@@ -1988,6 +1988,34 @@ fn compile_edge_at(
     // `finalize`'s back-feed refusal for who.
     if let LeakRole::Orifice { area } = pipe.leak {
         let mut branch = QuadraticBranch::orifice(area.value(), ORIFICE_CD, rho);
+        // A hole in a line of gas and liquid (M92.2, docs/DESIGN.md §89.2):
+        // shut, it compiles closed as any dormant hole does; open, neither law
+        // below is its own (the gas nozzle reads one gas, the boiling jet one
+        // liquid's flash), so it is refused by name rather than misread.
+        if pipe.stream.composition.holds_gas_and_liquid(slate) {
+            if branch.alpha.is_finite() {
+                return Err(SimError::Numerical(format!(
+                    "leak orifice '{}' ({eid:?}) is open on a stream of gas and liquid: a \
+                     hole in such a line is not modelled yet (docs/DESIGN.md §89.2)",
+                    pipe.name
+                )));
+            }
+            return Ok(CompiledEdge {
+                src,
+                tgt,
+                branch,
+                rho,
+                conducts: false,
+                relief_opening_log_slope: 0.0,
+                check_opening_log_slope: 0.0,
+                check_band: None,
+                pump_suction: None,
+                density_slope: None,
+                heated_share: 1.0,
+                pump_two_phase: None,
+                choke: None,
+            });
+        }
         // In GAS service the hole is the isentropic nozzle law (M37,
         // docs/DESIGN.md §41): a hole venting a pressurised gas line to
         // atmosphere chokes above a drop of about half its absolute pressure, and

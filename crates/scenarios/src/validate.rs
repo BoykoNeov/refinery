@@ -930,9 +930,12 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 /// - **`thermo = "trouton"`**: the liquid cuts' K-values and latent heats.
 /// - **No free water**: the three-state flash of oil, water and vapour takes
 ///   no gas member yet.
-/// - **Supplies, destinations, junctions and control valves**, and no leak
-///   path: a furnace, a bed, a separator, a compressor (M92.2–M92.4) and a
-///   hole in a two-phase line with a gas in it are not built yet.
+/// - **Supplies, destinations, junctions, control valves and furnaces**
+///   (furnaces since M92.2, docs/DESIGN.md §89.2), and no leak path: a bed, a
+///   separator, a compressor (M92.2–M92.4) and a hole in a two-phase line
+///   with a gas in it are not built yet. A furnace's coil must be in cells
+///   wherever liquid reaches it (`require_cells_where_liquid`, once the
+///   plant's phases are known).
 fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError> {
     let refuse = |why: String| {
         Err(SimError::Scenario(format!(
@@ -960,10 +963,11 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                 | NodeDef::Sink { .. }
                 | NodeDef::Junction
                 | NodeDef::Valve { .. }
+                | NodeDef::Furnace { .. }
         ) {
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
-                 supplies, destinations, junctions and control valves so far"
+                 supplies, destinations, junctions, control valves and furnaces so far"
             ));
         }
     }
@@ -973,6 +977,35 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
              modelled yet",
             pipe.name
         ));
+    }
+    Ok(())
+}
+
+/// On a plant carrying gas and liquid in one stream (M92.2, docs/DESIGN.md
+/// §89.2), a furnace that liquid reaches has its coil in cells: a lumped coil
+/// heats on its inflow's liquid capacity rate, and oil evaporating into the
+/// hydrogen in it would read its metal hot, as on a plant that boils (§68.1,
+/// ledger B62). A furnace only gas reaches, a hydrogen heater, may be lumped:
+/// nothing in it changes phase.
+pub(crate) fn require_cells_where_liquid(
+    graph: &PlantGraph,
+    phases: &[Phase],
+) -> Result<(), SimError> {
+    for id in graph.node_ids() {
+        let node = graph.node(id);
+        if matches!(node.kind, NodeKind::Furnace { .. })
+            && phases[id.0 as usize] == Phase::Liquid
+            && graph.coil_chain(id).len() == 1
+        {
+            return Err(SimError::Scenario(format!(
+                "line_flash = \"{GAS_AND_LIQUID}\" with furnace '{}' declaring no coil_cells, \
+                 and liquid reaches it: a lumped coil heats on its inflow's liquid capacity \
+                 rate, and the oil evaporating into the gas in it would read its metal hot \
+                 (docs/DESIGN.md §68.1, §89.2). Declare coil_cells, coil_length_m and \
+                 coil_diameter_m; a furnace only gas reaches may stay lumped",
+                node.name
+            )));
+        }
     }
     Ok(())
 }

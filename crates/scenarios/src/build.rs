@@ -33,10 +33,10 @@ use crate::schema::{
 };
 use crate::validate::{
     boils_on_the_line, plant_phases, plant_phases_with_gases, require_bed_reactor_plant,
-    require_blowdown_cushion, require_compatible_fidelity, require_declared_iff_used,
-    require_gas_machines, require_gas_valve_x_t, require_pump_suction_answerable,
-    require_supplies_below_boiling, seed_component_index, validate_node_def, validate_pipe_def,
-    validate_topology, GAS_AND_LIQUID,
+    require_blowdown_cushion, require_cells_where_liquid, require_compatible_fidelity,
+    require_declared_iff_used, require_gas_machines, require_gas_valve_x_t,
+    require_pump_suction_answerable, require_supplies_below_boiling, seed_component_index,
+    validate_node_def, validate_pipe_def, validate_topology, GAS_AND_LIQUID,
 };
 
 /// Build a runnable engine from a scenario. Steps:
@@ -257,7 +257,9 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // §89.1) has no all-one-phase parts to find: what each node carries is
     // what reaches it from the supplies.
     let phases = if scenario.fidelity.line_flash == GAS_AND_LIQUID {
-        plant_phases_with_gases(&graph, &slate)?
+        let phases = plant_phases_with_gases(&graph, &slate)?;
+        require_cells_where_liquid(&graph, &phases)?;
+        phases
     } else {
         plant_phases(&graph, &slate)?
     };
