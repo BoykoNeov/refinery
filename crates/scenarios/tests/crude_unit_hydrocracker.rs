@@ -13,11 +13,12 @@
 //!    residence time doubled, the bed warming but kept cooler than its oil by
 //!    the unchanged hydrogen;
 //! 4. the column's cooling water lost for two minutes: the column's relief
-//!    lifts, the draw goes light for a few minutes, the bed barely moves;
+//!    lifts, the draw goes light, then hot and heavy while the column refills;
+//!    the bed cools a few kelvin, then warms about 5 K and turns back;
 //! 5. the bed's trip and depressuring: the gas heater pushed 30 K past its
 //!    setpoint, the bed trips at 420 °C, the loop vents and the bed turns, its
-//!    wall intact; the crude unit beside it runs as its calm twin does, to
-//!    rounding.
+//!    wall intact; the crude unit beside it runs as its calm twin does, within
+//!    the flow solve's tolerance.
 //!
 //! Every tick of every story is booked as M91.3's tests book it: every line
 //! pipe carries the column's draw to the bit (the holes shut), and nothing of
@@ -479,12 +480,17 @@ fn crude_side(s: &Snapshot) -> Vec<(String, f64)> {
 ///    away; at 420 °C the trip opens the depressuring valve and shuts the
 ///    makeup; the loop vents, the reaction starves, and the bed turns under
 ///    450 °C, its wall intact, the oil still flowing down its line. Beside
-///    it, the crude unit runs as its calm twin does, to the flow solve's
-///    rounding (Newton) or its tolerance (the game solver's sweep stops at
-///    1e-6 of the plant's throughput): nothing the bed does reaches back into
-///    the column.
+///    it, the crude unit runs as its calm twin does: nothing the bed does
+///    reaches back into the column. Not to the bit: the flow solve takes the
+///    loop and the crude unit at once, so the loop's moves shift where the
+///    solve stops, within its tolerance (Newton's 1e-8 of each node's flow,
+///    the game solver's sweep 1e-6 of the plant's throughput). Measured, each
+///    number against `max(|x|, 1)`: 5.8e-11 on Newton, 6.6e-7 on the game
+///    solver; bounded at 1e-9 and 1e-5, the second ten times the sweep's own
+///    tolerance, as where it stops can move between machines. A real spread
+///    back is far larger: stopping the line's pump moves the draw 3.6 K, 5e-3.
 fn bed_trip(solver: &str) {
-    let within = if solver == "simple" { 1e-6 } else { 1e-9 };
+    let within = if solver == "simple" { 1e-5 } else { 1e-9 };
     let mut calm = build(solver);
     let mut hot = build(solver);
     let s = tick(&mut hot);

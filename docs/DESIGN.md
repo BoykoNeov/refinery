@@ -34369,8 +34369,13 @@ shut. Depressuring alone turns the bed at 444 °C and 431.5 °C, and it is
 back under 390 °C within the hour: the reaction starves faster than the
 cooling goes. Cutting the gas heater as well holds the bed within 0.3 K of
 the limit; stopping the line's pump instead leaves the line furnace firing
-on still oil (the stagnant pipe after it read 1 800 °C) and warms the column's draw 3.6 K,
-a spread backwards. The shipped plants' trip was kept. The loop vents to its
+on still oil and warms the column's draw 3.6 K, a spread backwards. Probed
+alone (the pump stopped on the calm day, nothing else): the column sends
+the gas oil it can no longer draw down into its residue (29 → 44.6 kg/s);
+the line furnace's coil climbs 7 K a minute on the still oil and its tubes
+burst at their 550 °C 24 minutes in; the hole then leaks 1.2 kg/s off the
+line, heated toward the flame (1 800 °C), and burns (§42). The line furnace
+has no trip of its own: a key for that pump (M91.6, M91.7) leads there. The shipped plants' trip was kept. The loop vents to its
 own flare: joined to the drum plant's (on the crude unit's liquid side) the
 plant is refused, a gas system mixing with a liquid one (§3a).
 
@@ -34392,10 +34397,14 @@ at two minutes, as the drum plant's own test, the late warming is the
 larger move: the column, refilling the light ends it vented, sends the line
 hot, heavy oil for several minutes. **Nothing reaches back.** The crude unit
 beside a tripping bed is not bit-identical to its calm twin: the flow solve
-takes both systems at once, so the loop's moves shift its arithmetic, to
-rounding on Newton (5.8e-11 of each number) and within the game solver's own
-tolerance (its sweep stops at 1e-6 of the plant's throughput). Checked every
-tick of the trip story at 1e-9 and 1e-6.
+takes both systems at once, so the loop's moves shift where the solve
+stops, within its tolerance: 5.8e-11 of each number on Newton (its stop bar
+1e-8 of each node's flow; not rounding, some 1e5 ulps), 6.6e-7 on the game
+solver (its sweep stops at 1e-6 of the plant's throughput). Checked every
+tick of the trip story at 1e-9 and 1e-5, the second ten times the sweep's
+tolerance, as where an iterative sweep stops can move between machines (CI
+runs Linux). A real spread back is far larger: the stopped line pump's
+3.6 K on the draw is 5e-3.
 
 **Mutations** (the plant file, the predicted test each): the trip without its
 vent, caught (the vent's opening at the trip); the bed loaded 2.4 K cold,

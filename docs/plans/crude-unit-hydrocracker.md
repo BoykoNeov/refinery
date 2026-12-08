@@ -173,13 +173,17 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   keeps its own flare (joined to the drum plant's, the plant is refused,
   §3a). Spread: furnace +20 K → bed +5 K, 5.4 K of room left; feed halved →
   bed +18 K, settling; water lost 2 min → bed −4 K, then +4.7 K ten minutes
-  later; the bed's trip → the crude unit as its calm twin, to rounding.
+  later; the bed's trip → the crude unit as its calm twin, within the flow solve's tolerance.
 - **M91.6 the screens.** The column screen and the reactor screen each find
   their unit inside the joined plant, Enter on the map handing the running
   plant between them (M84); the map's layout file. Unmeasured keys marked,
   not locked (the user's rule).
 - **M91.7 the key range** on the joined plant (probes printing each case as
   it ends, under the hour; DESIGN section, the screens' marks).
+  *Known from M91.5 (§88.5)*: the line's pump stopped with its furnace still
+  firing bursts the furnace's tubes 24 minutes later (no trip on that
+  furnace) and sends the gas oil into the residue draw; a pump key needs
+  that case measured and marked.
 
 ## Checks at the end
 
