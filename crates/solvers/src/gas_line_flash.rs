@@ -29,7 +29,7 @@
 use refinery_core::components::{Composition, Phase, Slate};
 use refinery_core::error::SimError;
 use refinery_core::traits::{
-    EnthalpyModel, LineFlashModel, Settled, ThermoModel, TwoPhaseDensity, VapourShare,
+    EnthalpyModel, HeldSplit, LineFlashModel, Settled, ThermoModel, TwoPhaseDensity, VapourShare,
 };
 use refinery_core::units::{JPerKg, Kelvin, KgPerM3, Pascal, PascalPerKelvin, R_GAS};
 
@@ -398,11 +398,25 @@ impl EquilibriumWithGases {
         pressure: Pascal,
         thermo: &dyn ThermoModel,
     ) -> Result<MixedSplit, SimError> {
+        let result = self.flash(feed, slate, thermo, temperature, pressure)?;
+        Self::split_of(&result, slate, feed, temperature, pressure, thermo)
+    }
+
+    /// `split`'s numbers from a flash already made at `(T, P)`.
+    fn split_of(
+        result: &FlashResult,
+        slate: &Slate,
+        feed: &MoleFractions,
+        temperature: Kelvin,
+        pressure: Pascal,
+        thermo: &dyn ThermoModel,
+    ) -> Result<MixedSplit, SimError> {
         let FlashResult {
             vapour_fraction: beta,
             liquid,
             vapour,
-        } = self.flash(feed, slate, thermo, temperature, pressure)?;
+        } = result;
+        let beta = *beta;
         let vapour_molar_mass = vapour.mean_molar_mass(slate).value();
         let liquid_molar_mass = liquid.mean_molar_mass(slate).value();
         let feed_molar_mass = feed.mean_molar_mass(slate).value();
@@ -604,6 +618,78 @@ impl LineFlashModel for EquilibriumWithGases {
                 )
                 .map(|(settled, _)| settled),
         }
+    }
+
+    /// A catalyst bed's stream at its own temperature (M92.2c, docs/DESIGN.md
+    /// §89.4), by what the stream holds, as `settle`:
+    ///
+    /// - **both** — this model's flash at `(T, P)`: `split`'s numbers, and
+    ///   each gas member's partial pressure `y·P` in the vapour it gives;
+    /// - **no gas member** — the condensing model's supply flash at `(T, P)`,
+    ///   the isothermal flash `settle` would settle a boiling oil against;
+    ///   the liquid's density is the whole stream's condensed one (a bed of
+    ///   oil boiling away is past what this slice models, and its hydrogen
+    ///   partial pressure is zero, so nothing reacts);
+    /// - **no liquid cut** — all vapour, no latent heat, no liquid.
+    fn held_split(
+        &self,
+        slate: &Slate,
+        composition: &Composition,
+        temperature: Kelvin,
+        pressure: Pascal,
+        thermo: &dyn ThermoModel,
+        enthalpy: &dyn EnthalpyModel,
+    ) -> Result<Option<HeldSplit>, SimError> {
+        let n = slate.len();
+        let held = match Self::holds(slate, composition) {
+            (true, true) => {
+                let feed = MoleFractions::from_mass(composition, slate)?;
+                let result = self.flash(&feed, slate, thermo, temperature, pressure)?;
+                let split = Self::split_of(&result, slate, &feed, temperature, pressure, thermo)?;
+                let gas_partial_pressure = (0..n)
+                    .map(|c| match slate.get(c).phase {
+                        Phase::Gas => Pascal(result.vapour.fractions()[c] * pressure.value()),
+                        Phase::Liquid => Pascal(0.0),
+                    })
+                    .collect();
+                HeldSplit {
+                    vapour_mass_fraction: split.mass_fraction,
+                    latent: JPerKg(split.latent),
+                    gas_partial_pressure,
+                    liquid_density: Some(KgPerM3(split.liquid_density)),
+                }
+            }
+            (false, _) => {
+                let boiled = self.condensing.supply(
+                    slate,
+                    composition,
+                    temperature,
+                    pressure,
+                    thermo,
+                    enthalpy,
+                )?;
+                HeldSplit {
+                    vapour_mass_fraction: boiled.map_or(0.0, |v| v.mass_fraction),
+                    latent: boiled.map_or(JPerKg(0.0), |v| v.latent),
+                    gas_partial_pressure: vec![Pascal(0.0); n],
+                    liquid_density: Some(composition.condensed_density(slate)),
+                }
+            }
+            (true, false) => {
+                let feed = MoleFractions::from_mass(composition, slate)?;
+                HeldSplit {
+                    vapour_mass_fraction: 1.0,
+                    latent: JPerKg(0.0),
+                    gas_partial_pressure: feed
+                        .fractions()
+                        .iter()
+                        .map(|y| Pascal(y * pressure.value()))
+                        .collect(),
+                    liquid_density: None,
+                }
+            }
+        };
+        Ok(Some(held))
     }
 
     /// **Always answered for a stream holding both** — even when every bit of

@@ -56,10 +56,10 @@ use crate::components::{Composition, Slate};
 use crate::error::SimError;
 use crate::graph::{
     BedWall, CatalystBed, ColumnDraw, EdgeId, FurnaceCoil, FurnaceTubes, HydrogenConsumption,
-    HydrogenKinetics, NodeId, NodeKind, PlantGraph, SteamInlet,
+    HydrogenKinetics, MixedHydrogen, NodeId, NodeKind, PlantGraph, SteamInlet,
 };
 use crate::traits::{
-    ColumnPass, ColumnSteam, EnthalpyModel, InflowEnthalpy, LineFlashModel, Reaction,
+    ColumnPass, ColumnSteam, EnthalpyModel, HeldSplit, InflowEnthalpy, LineFlashModel, Reaction,
     ReactionModel, RunningReboiler, Separation, SeparationModel, Settled, StarvedTank, ThermoModel,
     VapourShare,
 };
@@ -1326,6 +1326,25 @@ pub struct BedPass {
     /// The bed's hydrogen this tick (M59.1, docs/DESIGN.md §64), `None` on a
     /// bed without a hydrogen pass.
     pub hydrogen: Option<HydrogenPass>,
+    /// The hydrogen mixed into the bed's own stream this tick (M92.2c,
+    /// docs/DESIGN.md §89.4), `None` on every bed of oil alone.
+    pub mixed: Option<MixedHydrogenPass>,
+}
+
+/// What a bed's own hydrogen did this tick, on a line of gas and liquid
+/// (M92.2c, docs/DESIGN.md §89.4).
+#[derive(Debug, Clone, Copy)]
+pub struct MixedHydrogenPass {
+    /// The hydrogen's partial pressure in the vapour the bed's FEED held at
+    /// the bed's start-of-tick temperature and pressure [Pa] — before any of
+    /// it is consumed.
+    pub partial_pressure: Pascal,
+    /// `f = (p/p_ref)^n` at that partial pressure (dimensionless).
+    pub factor: f64,
+    /// The hydrogen the reaction consumed INTO the products this tick
+    /// [kg/s], `D`: the gas member's loss, the lumps' gain. Zero with no
+    /// uptake table and at zero flow.
+    pub consumed: KgPerSec,
 }
 
 /// What a bed's hydrogen did this tick (M59.1, docs/DESIGN.md §64).
@@ -1878,6 +1897,7 @@ pub fn resolve_node_states(
                     NodeKind::BedReactor {
                         bed: catalyst,
                         wall,
+                        ..
                     },
                     NodeKind::BedHydrogen {
                         kinetics,
@@ -2059,6 +2079,62 @@ pub fn resolve_node_states(
                     } else if let NodeKind::BedReactor {
                         bed: catalyst,
                         wall,
+                        hydrogen: Some(hydrogen),
+                    } = &graph.node(id).kind
+                    {
+                        // A bed on a line of gas and liquid reads the hydrogen
+                        // in its own stream (M92.2c, docs/DESIGN.md §89.4).
+                        // What leaves it is settled by the line flash at the
+                        // bed's pressure — the pressure its split was held at —
+                        // as a furnace's outlet is, once the products are in
+                        // place for the settle to read.
+                        let feed = mixed_composition_at(&composition, id)?.clone();
+                        let pressure = node_pressure.get(&id).copied().ok_or_else(|| {
+                            SimError::Numerical(format!(
+                                "internal: catalyst bed '{}' has no solved pressure for its \
+                                 held split",
+                                graph.node(id).name
+                            ))
+                        })?;
+                        let (products, pass, liquid_equivalent) = mixed_bed_reactor(
+                            graph,
+                            slate,
+                            (line_flash, thermo, enthalpy),
+                            reactions,
+                            edge_mass_flow,
+                            edge_dissipation,
+                            &temperature,
+                            &composition,
+                            &separations,
+                            &vapour,
+                            (id, pressure),
+                            &feed,
+                            catalyst,
+                            wall,
+                            hydrogen,
+                            dt,
+                        )?;
+                        composition.insert(id, products);
+                        let fluid = if pass.residence_time.is_some() {
+                            settle_node(
+                                graph,
+                                slate,
+                                (line_flash, thermo, enthalpy),
+                                node_pressure,
+                                &composition,
+                                &mut vapour,
+                                id,
+                                liquid_equivalent,
+                            )?
+                        } else {
+                            liquid_equivalent
+                        };
+                        temperature.insert(id, fluid);
+                        bed.insert(id, pass);
+                    } else if let NodeKind::BedReactor {
+                        bed: catalyst,
+                        wall,
+                        hydrogen: None,
                     } = &graph.node(id).kind
                     {
                         // A bed reacts the feed just mixed above at its own
@@ -3793,47 +3869,7 @@ fn bed_reactor(
     let name = &graph.node(node).name;
     let capacity = bed.heat_capacity.value();
     let start = bed.temperature.value();
-    // The wall fire (M58, docs/DESIGN.md §63.3): while the wall is FAILED, what
-    // flows out of its hole this tick burns outside the vessel, `L = ṁ·LHV`,
-    // read off THIS tick's solve — §42 fork 3's fire, nothing circular and
-    // nothing stored. Only an OUTWARD flow burns. It is read whether or not
-    // the bed itself has flow: a hole on its outlet can be fed from downstream.
-    // A bed whose pass leaks hydrogen burns both holes, each at its own heating
-    // value (M59.4, docs/DESIGN.md §64.7).
-    let wall_fire = if wall.state.is_failed() {
-        let burning = std::iter::once((wall.hole, wall.heating_value)).chain(
-            wall.hydrogen_leak
-                .as_ref()
-                .map(|leak| (leak.hole, leak.heating_value)),
-        );
-        let mut fire = 0.0;
-        for (hole, heating_value) in burning {
-            let hole = hole.ok_or_else(|| {
-                SimError::Scenario(format!(
-                    "catalyst bed '{name}' has a failed wall but owns no hole. The loader builds \
-                     one on every bed's outlet pipe, and on its hydrogen pass's when the pass \
-                     declares a heating value; a graph built by hand must do the same \
-                     (docs/DESIGN.md §63.1, §64.7)"
-                ))
-            })?;
-            let leaked = edge_mass_flow.get(&hole).copied().ok_or_else(|| {
-                SimError::Numerical(format!(
-                    "catalyst bed '{name}': the solve reported no flow for its wall's hole \
-                     {hole:?}"
-                ))
-            })?;
-            fire += leaked.max(0.0) * heating_value.value();
-        }
-        fire
-    } else {
-        0.0
-    };
-    // What heats the bed besides its chemistry: a commanded fire, as on a
-    // furnace's coil — a bed has the thermal mass a fire on a zero-volume node
-    // lacks (`mix_inflows`) — and the wall fire's declared share, a game value
-    // (§63.3); the rest of the wall fire goes to the air.
-    let fire = heat_load(graph.node(node)).value() + wall.fire_share * wall_fire;
-    let wall_fire = Watt(wall_fire);
+    let (fire, wall_fire) = bed_fire(graph, edge_mass_flow, node, wall)?;
 
     let totals = inflow_totals(
         graph,
@@ -3943,6 +3979,7 @@ fn bed_reactor(
                 residence_time: None,
                 wall_fire,
                 hydrogen: None,
+                mixed: None,
             },
             end,
         ));
@@ -3991,6 +4028,7 @@ fn bed_reactor(
             residence_time,
             wall_fire,
             hydrogen: None,
+            mixed: None,
         },
         fluid,
     ))
@@ -4102,9 +4140,280 @@ fn bed_with_hydrogen(
                 heat: Watt(hydrogen_heat),
                 consumption,
             }),
+            mixed: None,
         },
         fluid,
     ))
+}
+
+/// The step of a bed on a line of gas and liquid (M92.2c, docs/DESIGN.md
+/// §89.4): ONE stream of oil and hydrogen through the bed, the hydrogen its
+/// own gas member.
+///
+/// - **The held split.** The feed is flashed at the bed's start-of-tick
+///   temperature and its own pressure (`LineFlashModel::held_split`). The
+///   residence time is the LIQUID's, `τ = V·ρ_l/(ṁ·(1 − q))` (the user: both
+///   phases crack at the liquid's residence time), and the factor
+///   `f = (p_H2/p_ref)^n` is read at the hydrogen's partial pressure in the
+///   vapour. A flowing stream with no liquid left is refused.
+/// - **The chemistry** runs on the whole stream over `f·τ`; the hydrogen is
+///   on no path (the loader's guard), so it passes through it unchanged.
+/// - **Consumption.** `D = ṁ·Σ Δyᵢ·uptakeᵢ` leaves the gas member and joins
+///   the products, spread over the lumps by `y_out,i·uptakeᵢ` — each lump's
+///   hydrogen above the feed's datum — so the stream keeps its mass. More
+///   than the stream brings is refused.
+/// - **The heat.** `bed_reactor`'s exact step, its inflow with the latent
+///   heat its vapour carries in, and its outflow at the bed temperature
+///   `H_out(T_b) = ṁ·(h(T_b) + latent(T_b))` of the products after
+///   consumption; `W = ṁ·cp`, the latent's slope left out. The outflow from
+///   the stored change is returned as a LIQUID-EQUIVALENT temperature, which
+///   the sweep settles by the line flash at the same pressure.
+#[allow(clippy::too_many_arguments)]
+fn mixed_bed_reactor(
+    graph: &PlantGraph,
+    slate: &Slate,
+    (line_flash, thermo, enthalpy_model): (
+        &dyn LineFlashModel,
+        &dyn ThermoModel,
+        &dyn EnthalpyModel,
+    ),
+    reactions: &dyn ReactionModel,
+    edge_mass_flow: &BTreeMap<EdgeId, f64>,
+    edge_dissipation: &BTreeMap<EdgeId, Watt>,
+    temperature: &BTreeMap<NodeId, Kelvin>,
+    composition: &BTreeMap<NodeId, Composition>,
+    separations: &BTreeMap<NodeId, Separation>,
+    vapour: &BTreeMap<NodeId, VapourShare>,
+    (node, pressure): (NodeId, Pascal),
+    feed: &Composition,
+    bed: &CatalystBed,
+    wall: &BedWall,
+    hydrogen: &MixedHydrogen,
+    dt: Seconds,
+) -> Result<(Composition, BedPass, Kelvin), SimError> {
+    let name = &graph.node(node).name;
+    let capacity = bed.heat_capacity.value();
+    let start = bed.temperature.value();
+    let (fire, wall_fire) = bed_fire(graph, edge_mass_flow, node, wall)?;
+    let totals = inflow_totals(
+        graph,
+        slate,
+        enthalpy_model,
+        edge_mass_flow,
+        edge_dissipation,
+        temperature,
+        composition,
+        separations,
+        node,
+    )?;
+    let held = |stream: &Composition| -> Result<HeldSplit, SimError> {
+        line_flash
+            .held_split(
+                slate,
+                stream,
+                bed.temperature,
+                pressure,
+                thermo,
+                enthalpy_model,
+            )?
+            .ok_or_else(|| {
+                SimError::Scenario(format!(
+                    "catalyst bed '{name}' reads the hydrogen mixed into its oil, but \
+                     line_flash = \"{}\" carries no gas in a liquid line (docs/DESIGN.md §89.4)",
+                    line_flash.name()
+                ))
+            })
+    };
+    let split = held(feed)?;
+    let partial_pressure = split
+        .gas_partial_pressure
+        .get(hydrogen.gas)
+        .copied()
+        .ok_or_else(|| {
+            SimError::Scenario(format!(
+                "catalyst bed '{name}': its hydrogen is slate member {}, past the slate's {}",
+                hydrogen.gas,
+                slate.len()
+            ))
+        })?;
+    let factor = hydrogen.kinetics.factor(partial_pressure);
+    if !factor.is_finite() {
+        return Err(SimError::Numerical(format!(
+            "catalyst bed '{name}': its hydrogen factor at {:.4e} Pa is {factor}",
+            partial_pressure.value()
+        )));
+    }
+
+    // τ = V·ρ_l/ṁ_l: the liquid's own residence time (§89.4).
+    let residence_time = match totals {
+        Some(totals) => {
+            let liquid_mass = totals.mass_rate * (1.0 - split.vapour_mass_fraction);
+            let density = match split.liquid_density {
+                Some(density) if liquid_mass > 0.0 => density.value(),
+                _ => {
+                    return Err(SimError::Numerical(format!(
+                        "catalyst bed '{name}' is fed {:.4e} kg/s with no liquid left at its \
+                         {start:.2} K and {:.4e} Pa: its residence time is the LIQUID's volume \
+                         over the catalyst's (docs/DESIGN.md §89.4, ledger B69)",
+                        totals.mass_rate,
+                        pressure.value()
+                    )))
+                }
+            };
+            Some(Seconds(bed.catalyst_volume.value() * density / liquid_mass))
+        }
+        None => None,
+    };
+    // `f·τ`, and nothing reacts at `f = 0` whatever `τ` — written out, since
+    // `0·∞` is NaN (`bed_reactor`'s rule).
+    let space_time = if factor > 0.0 {
+        Seconds(residence_time.map_or(f64::INFINITY, |tau| tau.value()) * factor)
+    } else {
+        Seconds(0.0)
+    };
+    let reaction = reactions.react(feed, bed.temperature, space_time, slate)?;
+    if !reaction.dh_rxn.value().is_finite() {
+        return Err(SimError::Numerical(format!(
+            "catalyst bed '{name}': the reaction model '{}' returned a heat of reaction of \
+             {} J/kg at {start:.2} K",
+            reactions.name(),
+            reaction.dh_rxn.value()
+        )));
+    }
+
+    let Some(totals) = totals else {
+        // No flow: the fire alone, exactly, and nothing consumed — the demand
+        // scales with the flow (`bed_reactor`'s no-flow step).
+        let end = start + fire * dt.value() / capacity;
+        let end = checked_bed_temperature(name, end, start, fire)?;
+        return Ok((
+            reaction.products,
+            BedPass {
+                temperature: end,
+                reaction_heat: Watt::ZERO,
+                residence_time: None,
+                wall_fire,
+                hydrogen: None,
+                mixed: Some(MixedHydrogenPass {
+                    partial_pressure,
+                    factor,
+                    consumed: KgPerSec(0.0),
+                }),
+            },
+            end,
+        ));
+    };
+    let mass = totals.mass_rate;
+    let released = 0.0 - mass * reaction.dh_rxn.value();
+
+    // The hydrogen consumed, into the products (§89.4).
+    let (products, consumed) = match &hydrogen.uptake {
+        Some(uptake) => {
+            let demand = uptake_demand(name, slate, uptake, (feed, &reaction.products, mass))?;
+            let arriving = mass * feed.fractions()[hydrogen.gas];
+            if demand > arriving {
+                return Err(SimError::Numerical(format!(
+                    "catalyst bed '{name}': its reaction would consume {demand:.4e} kg/s of \
+                     hydrogen, more than the {arriving:.4e} kg/s its stream brings \
+                     (docs/DESIGN.md §89.4, ledger B69)"
+                )));
+            }
+            if demand > 0.0 {
+                (
+                    consume_into_products(&reaction.products, demand / mass, uptake, hydrogen.gas)?,
+                    demand,
+                )
+            } else {
+                (reaction.products, 0.0)
+            }
+        }
+        None => (reaction.products, 0.0),
+    };
+
+    // The inflow's enthalpy with the latent heat its vapour carries in, and the
+    // products' at the bed temperature with theirs (§89.4).
+    let inflow =
+        totals.enthalpy_rate + inflow_latent(graph, edge_mass_flow, vapour, node).unwrap_or(0.0);
+    let leaving = held(&products)?;
+    let outflow_at_bed = enthalpy_model
+        .enthalpy_flux(slate, &products, KgPerSec(mass), bed.temperature)?
+        .value()
+        + mass * leaving.latent.value();
+    let capacity_rate = mass
+        * enthalpy_model
+            .spot_cp(slate, &products, bed.temperature)?
+            .value();
+
+    let x = capacity_rate * dt.value() / capacity;
+    let rate = released + fire + inflow - outflow_at_bed;
+    let phi = if x > 0.0 { -(-x).exp_m1() / x } else { 1.0 };
+    let end = start + rate * dt.value() / capacity * phi;
+    let end_temperature = checked_bed_temperature(name, end, start, released + fire)?;
+
+    // From the STORED change, as `bed_reactor`'s; the latent heat included, so
+    // this is the products' liquid-equivalent temperature.
+    let outflow = inflow + released + fire - capacity * (end - start) / dt.value();
+    let outlet = enthalpy_model
+        .temperature_from_enthalpy(slate, &products, outflow, mass)?
+        .value();
+    let liquid_equivalent = checked_temperature(outlet, || {
+        format!(
+            "catalyst bed '{name}' outlet {outlet:.2} K (as all liquid) is below absolute zero: \
+             {outflow:.4e} W leaves with {mass:.4e} kg/s of oil and hydrogen"
+        )
+    })?;
+    Ok((
+        products,
+        BedPass {
+            temperature: end_temperature,
+            reaction_heat: Watt(released),
+            residence_time,
+            wall_fire,
+            hydrogen: None,
+            mixed: Some(MixedHydrogenPass {
+                partial_pressure,
+                factor,
+                consumed: KgPerSec(consumed),
+            }),
+        },
+        liquid_equivalent,
+    ))
+}
+
+/// The products after a mixed bed's consumption (M92.2c, docs/DESIGN.md
+/// §89.4): `share = D/ṁ` of the stream's mass leaves the gas member `gas` and
+/// joins the lumps, each lump `i` taking `share · y_i·uᵢ / Σ y_j·u_j` — its
+/// hydrogen above the feed's datum, never negative, where `Δyᵢ·uᵢ` would take
+/// mass off a lump the reaction mostly consumed. The stream keeps its mass.
+fn consume_into_products(
+    products: &Composition,
+    share: f64,
+    uptake: &[f64],
+    gas: usize,
+) -> Result<Composition, SimError> {
+    let fractions = products.fractions();
+    let held: f64 = fractions.iter().zip(uptake).map(|(y, u)| y * u).sum();
+    if held.is_nan() || held <= 0.0 {
+        return Err(SimError::Numerical(format!(
+            "a catalyst bed consumed {share:.4e} of its stream's mass as hydrogen, but its \
+             products hold no lump with an uptake figure to take it (docs/DESIGN.md §89.4)"
+        )));
+    }
+    let weights: Vec<f64> = fractions
+        .iter()
+        .zip(uptake)
+        .enumerate()
+        .map(|(c, (y, u))| {
+            if c == gas {
+                // The caller refused more than the stream brings, so this is
+                // under zero by rounding at most.
+                (y - share).max(0.0)
+            } else {
+                y + share * (y * u) / held
+            }
+        })
+        .collect();
+    Composition::from_weights(&weights)
 }
 
 /// What a bed's reaction consumed of its hydrogen this tick, and what it draws
@@ -4127,46 +4436,7 @@ fn pass_consumption(
     consumed: f64,
     fluid: Kelvin,
 ) -> Result<PassConsumption, SimError> {
-    if declared.uptake.len() != slate.len() {
-        return Err(SimError::Scenario(format!(
-            "catalyst bed '{name}': its hydrogen pass declares {} uptake figures for a slate of \
-             {} components",
-            declared.uptake.len(),
-            slate.len()
-        )));
-    }
-    // Per kilogram of each lump formed, `uptake` kilograms of hydrogen (§64.6).
-    let per_kg: f64 = products
-        .fractions()
-        .iter()
-        .zip(feed.fractions())
-        .zip(&declared.uptake)
-        .map(|((after, before), uptake)| (after - before) * uptake)
-        .sum();
-    // A ROUNDING-sized negative is zero (M59.3, docs/DESIGN.md §64.12). The
-    // loader orders the figures along every path, so the exact sum is never
-    // negative; computed, a bed fed products that almost nothing reacts in can
-    // land a few ulps under it. The band is the terms' own scale: each of
-    // `y_out` and `y_in` carries a few ulps of itself.
-    let scale: f64 = products
-        .fractions()
-        .iter()
-        .zip(feed.fractions())
-        .zip(&declared.uptake)
-        .map(|((after, before), uptake)| (after + before) * uptake)
-        .sum();
-    let band = 16.0 * f64::EPSILON * oil_mass * scale;
-    let demand = match oil_mass * per_kg {
-        demand if demand < 0.0 && demand >= -band => 0.0,
-        demand => demand,
-    };
-    if !demand.is_finite() || demand < 0.0 {
-        return Err(SimError::Numerical(format!(
-            "catalyst bed '{name}': its reaction would consume {demand:.4e} kg/s of hydrogen. A \
-             negative figure is a reaction releasing hydrogen, which the uptake table's order \
-             rules out for one that only cracks (docs/DESIGN.md §64.11)"
-        )));
-    }
+    let demand = uptake_demand(name, slate, &declared.uptake, (feed, products, oil_mass))?;
     let rate = if pressure.value() > 0.0 {
         demand / pressure.value()
     } else {
@@ -4189,6 +4459,59 @@ fn pass_consumption(
     })
 }
 
+/// The hydrogen a bed's reaction consumes [kg/s] (M59.2, docs/DESIGN.md
+/// §64.11): `D = ṁ · Σᵢ (y_out,i − y_in,i) · uptakeᵢ`, `ṁ` the mass flow the
+/// fractions are of. A rounding-sized negative is zero; a larger one is
+/// refused (`pass_consumption`).
+fn uptake_demand(
+    name: &str,
+    slate: &Slate,
+    uptake: &[f64],
+    (feed, products, oil_mass): (&Composition, &Composition, f64),
+) -> Result<f64, SimError> {
+    if uptake.len() != slate.len() {
+        return Err(SimError::Scenario(format!(
+            "catalyst bed '{name}': its hydrogen uptake table holds {} figures for a slate of {} \
+             components",
+            uptake.len(),
+            slate.len()
+        )));
+    }
+    // Per kilogram of each lump formed, `uptake` kilograms of hydrogen (§64.6).
+    let per_kg: f64 = products
+        .fractions()
+        .iter()
+        .zip(feed.fractions())
+        .zip(uptake)
+        .map(|((after, before), uptake)| (after - before) * uptake)
+        .sum();
+    // A ROUNDING-sized negative is zero (M59.3, docs/DESIGN.md §64.12). The
+    // loader orders the figures along every path, so the exact sum is never
+    // negative; computed, a bed fed products that almost nothing reacts in can
+    // land a few ulps under it. The band is the terms' own scale: each of
+    // `y_out` and `y_in` carries a few ulps of itself.
+    let scale: f64 = products
+        .fractions()
+        .iter()
+        .zip(feed.fractions())
+        .zip(uptake)
+        .map(|((after, before), uptake)| (after + before) * uptake)
+        .sum();
+    let band = 16.0 * f64::EPSILON * oil_mass * scale;
+    let demand = match oil_mass * per_kg {
+        demand if demand < 0.0 && demand >= -band => 0.0,
+        demand => demand,
+    };
+    if !demand.is_finite() || demand < 0.0 {
+        return Err(SimError::Numerical(format!(
+            "catalyst bed '{name}': its reaction would consume {demand:.4e} kg/s of hydrogen. A \
+             negative figure is a reaction releasing hydrogen, which the uptake table's order \
+             rules out for one that only cracks (docs/DESIGN.md §64.11)"
+        )));
+    }
+    Ok(demand)
+}
+
 /// Net mass flow INTO `node` [kg/s] over its incident edges, in the solve's own
 /// flows. Self-loops carry nothing anywhere and are skipped, as `inflow_edges`
 /// skips them.
@@ -4202,6 +4525,59 @@ fn net_inflow(graph: &PlantGraph, edge_mass_flow: &BTreeMap<EdgeId, f64>, node: 
         into += if incoming { flow } else { -flow };
     }
     into
+}
+
+/// What heats a catalyst bed besides its chemistry this tick [W], and the fire
+/// its failed wall feeds (M58, docs/DESIGN.md §63.3): `(F, wall fire)`, `F`
+/// the commanded fire plus the wall fire's declared share.
+fn bed_fire(
+    graph: &PlantGraph,
+    edge_mass_flow: &BTreeMap<EdgeId, f64>,
+    node: NodeId,
+    wall: &BedWall,
+) -> Result<(f64, Watt), SimError> {
+    let name = &graph.node(node).name;
+    // The wall fire (M58, docs/DESIGN.md §63.3): while the wall is FAILED, what
+    // flows out of its hole this tick burns outside the vessel, `L = ṁ·LHV`,
+    // read off THIS tick's solve — §42 fork 3's fire, nothing circular and
+    // nothing stored. Only an OUTWARD flow burns. It is read whether or not
+    // the bed itself has flow: a hole on its outlet can be fed from downstream.
+    // A bed whose pass leaks hydrogen burns both holes, each at its own heating
+    // value (M59.4, docs/DESIGN.md §64.7).
+    let wall_fire = if wall.state.is_failed() {
+        let burning = std::iter::once((wall.hole, wall.heating_value)).chain(
+            wall.hydrogen_leak
+                .as_ref()
+                .map(|leak| (leak.hole, leak.heating_value)),
+        );
+        let mut fire = 0.0;
+        for (hole, heating_value) in burning {
+            let hole = hole.ok_or_else(|| {
+                SimError::Scenario(format!(
+                    "catalyst bed '{name}' has a failed wall but owns no hole. The loader builds \
+                     one on every bed's outlet pipe, and on its hydrogen pass's when the pass \
+                     declares a heating value; a graph built by hand must do the same \
+                     (docs/DESIGN.md §63.1, §64.7)"
+                ))
+            })?;
+            let leaked = edge_mass_flow.get(&hole).copied().ok_or_else(|| {
+                SimError::Numerical(format!(
+                    "catalyst bed '{name}': the solve reported no flow for its wall's hole \
+                     {hole:?}"
+                ))
+            })?;
+            fire += leaked.max(0.0) * heating_value.value();
+        }
+        fire
+    } else {
+        0.0
+    };
+    // What heats the bed besides its chemistry: a commanded fire, as on a
+    // furnace's coil — a bed has the thermal mass a fire on a zero-volume node
+    // lacks (`mix_inflows`) — and the wall fire's declared share, a game value
+    // (§63.3); the rest of the wall fire goes to the air.
+    let fire = heat_load(graph.node(node)).value() + wall.fire_share * wall_fire;
+    Ok((fire, Watt(wall_fire)))
 }
 
 /// A bed's end-of-tick temperature, refused if it is not finite or below 0 K.
@@ -6103,6 +6479,7 @@ mod tests {
                         hydrogen_leak: None,
                         state: WallState::Intact,
                     },
+                    hydrogen: None,
                 },
             ));
             let snk = g.add_node(node(

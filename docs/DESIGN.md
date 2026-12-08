@@ -34722,3 +34722,138 @@ atmosphere is built at load, so validation never sees it). Four of four
 caught. M92.1's refusal test no longer refuses a leak path (it now loads),
 and names the atmosphere among the allowed nodes. FULL tier 1 543 passed;
 every shipped plant (79) byte-identical on both solvers.
+
+### 89.4 M92.2c — a catalyst bed on a mixed line (2026-12-08)
+
+**The user's answers (2026-12-08): both phases crack at the LIQUID's
+residence time, and the hydrogen the reaction consumes goes into the
+products.** A bed on a line of hydrogen and oil reads its hydrogen from its
+own stream, not from a pass beside it (§64.2's two streams and two pressures
+become one).
+
+**What a plant declares.** On `line_flash = "equilibrium_with_gases"` a
+`bed_reactor` carries `hydrogen_order` and `hydrogen_reference_bar`
+(REQUIRED there: with no factor a bed would crack at full rate with no
+hydrogen in it), and optionally `hydrogen_uptake_kg_per_kg`, a pass's table
+(§64.11), ordered along the reaction's paths by the same rule (§64.12,
+`order_uptake` now reads both). Refused at load, by name: the keys on any
+other plant (there a bed's hydrogen is a `bed_hydrogen` pass); one number
+without the other; a table without them; a slate with other than one gas
+member (the bed reads that member as its hydrogen); a reaction path that
+forms or cracks the gas member (its hydrogen would be counted twice); a
+hydrogen pass on a mixed plant. The graph carries `MixedHydrogen` on
+`NodeKind::BedReactor` (absent on every older bed, which keeps its snapshot).
+
+**The step** (`energy::mixed_bed_reactor`), selected by the bed's data and
+answered by the line-flash seam: `LineFlashModel::held_split`, an isothermal
+flash at the bed's start-of-tick temperature and its own solved pressure,
+`Ok(None)` from every model but `equilibrium_with_gases` (a bed declaring
+mixed hydrogen on such a model is an `Err`). In order:
+
+1. **The held split** of the feed: the vapour's mass share `q`, the latent
+   heat its condensing cuts carry, each gas member's partial pressure `y·P`
+   in the vapour (where all the gas is dissolved, the incipient vapour's —
+   the pressure the dissolved gas stands in equilibrium with), and the
+   liquid's density, a dissolved gas taking no volume (§89.1).
+2. **The liquid's residence time**, `τ = V·ρ_l/(ṁ·(1 − q))`. A flowing feed
+   with no liquid left is refused (ledger **B69**). `τ` grows without limit
+   as the liquid share falls, then the refusal comes at exactly none: an
+   abrupt end, stated.
+3. **The factor** `f = (p_H2/p_ref)^n`, §64.1's law and its low-pressure
+   ramp, at the hydrogen's PARTIAL pressure. Read from the FEED's split,
+   before any of it is consumed: an approximation, stated (at the test
+   plant's bed the consumption takes 17 % of the hydrogen, so the outlet's
+   partial pressure is lower).
+4. **The chemistry** on the whole stream over `f·τ` (zero at `f = 0`,
+   whatever `τ`, as §64.1 writes it out). The hydrogen is on no path, so it
+   passes through unchanged.
+5. **Consumption into the products.** `D = ṁ·Σ Δyᵢ·uptakeᵢ` (the pass's
+   demand, `energy::uptake_demand`, now shared). More than the stream brings
+   is refused (B69). `D/ṁ` of the stream's mass leaves the gas member and
+   joins the lumps, lump `i` taking the share `yᵢ·uᵢ/Σ y·u` — its hydrogen
+   above the feed's datum. `Δyᵢ·uᵢ` would be the per-lump change itself, but
+   it takes mass off a lump the reaction mostly consumed and can drive it
+   negative; `y·u` never does. The stream keeps its mass. (Before M92.2c a
+   pass's hydrogen was "already folded into the lumps' mass", §64.11: there
+   the oil keeps its mass and the gas side loses `D`.)
+6. **The heat**: `bed_reactor`'s exact step (§62.1) with `H_in` the inflow's
+   sensible heat plus the latent heat its vapour carries in, and
+   `H_out(T_b) = ṁ·(h(T_b) + latent(T_b))` of the products after
+   consumption, flashed again at the bed's temperature and pressure;
+   `W = ṁ·cp`, the latent heat's slope with temperature left out — the
+   energy still closes (the outflow comes from the stored change) but the
+   bed's path through a tick is that much approximate. The reaction heat
+   `Q = −ṁ·Δh_rxn` is the cracking's (§62.3's formation enthalpies on the
+   lumps as the network leaves them, before the consumed hydrogen joins
+   them).
+7. **The outlet**: the outflow from the stored change, as a
+   liquid-equivalent temperature on the products, settled by the line flash
+   at the bed's pressure — the pressure its split was held at, so at steady
+   state the settled outlet IS the bed's temperature. No flow: the fire
+   alone, nothing consumed (the demand scales with the flow), nothing
+   settled, as §62.1's no-flow step.
+
+**The heat the datum makes from consumed hydrogen (measured).** On the
+sensible datum `h = cp·(T − 273.15)`, hydrogen turned into oil mass leaves at
+hydrogen's 14.3 kJ/(kg·K) and arrives at the lumps' 2.4–2.8, so
+`D·(cp_H2 − cp_lumps)·(T − 273.15)` appears as heat: **4.76 MJ per kg of
+hydrogen consumed** at the test plant's 401 °C, **1.32 MW, about 27 % on top
+of that bed's reaction heat, and 12 K on its outlet** (the hand script's
+last line). It is not simply an artefact: a real reaction's heat moves with
+temperature by the difference of its products' and reactants' heat
+capacities (Kirchhoff's law), and this is that term on the engine's constant
+heat capacities. Whether it counts twice depends on the temperature the
+calibration's formation enthalpies hold at, which §62.3 does not say ("the
+formation enthalpies chosen"). Kept, stated, ledger row **B70**; the joined
+plant's re-measurement (M92.5, its bed's room about 10 K) is where it would
+matter.
+
+**Snapshot**: a mixed bed publishes `hydrogen_factor` (as a pass's bed does),
+and two new keys, `hydrogen_partial_pressure_pa` and
+`hydrogen_into_products_kg_s`, absent on every other node.
+
+**Checked** (`scenarios/tests/gas_liquid_bed.rs`; two inline plants, hydrogen
+and vacuum gas oil at 160 bar and 380 °C, a 20 m³ bed at 400 °C, the uptake
+table §64.11's figures; mix then heat — a junction, a coil in six cells, the
+bed — and heat then mix — the hydrogen through a lumped heater, the junction,
+the bed):
+
+- **the books close every tick**, both layouts, 30 ticks: the stream keeps
+  its mass, the hydrogen loses exactly what the reaction consumed and the
+  lumps gain it (to the flow solve's stop bar, 1e-8 of the flow: a solve
+  that stops one step from a warm start leaves that much); the energy —
+  what arrived (the pipe's temperature its outlet's, its friction heat in
+  it), the reaction's heat, less what the bed stored — is what left at the
+  settled outlet with its latent heat, to 1e-9;
+- **the tick is the hand calculation's**:
+  `tools/steptime/prototypes/m92_2/hand_bed.py`, independent of the engine's
+  code (an isothermal flash by bisection with Guo's hydrogen, the network as
+  the exponential of its triangular rate matrix by Parlett's recurrence, the
+  exact step, the isenthalpic settle by bisection), tick 11 of the
+  mix-then-heat plant, its inputs pinned: the partial pressure, factor and
+  `τ` to 1e-12, the reaction heat and the consumption to 1e-10, the bed's
+  temperature to 1e-9 K (found 4e-13), the outlet to 1e-8 K (found 2e-11),
+  its vapour share, latent heat and five mass fractions to 1e-10;
+- **at steady state the outlet is the bed's temperature** (a bed of
+  0.3 MJ/K at 340 °C, 400 ticks): to 1e-9 K (found 2e-13), with 5 % of the
+  stream vapour and 1.6 kJ/kg of latent heat in the balance;
+- **both solvers alike** to 1e-6 on temperatures and 1e-5 on flows and the
+  consumption; **no uptake table, nothing consumed** (the hydrogen passes
+  whole, the bed still cracks);
+- **the wall fails on the mixed line and leaks** (M58's wall, §89.3's jet):
+  loaded 0.3 K under its limit it fails within 10 ticks, its hole leaks
+  hydrogen and oil, each member closing at the hole to 1e-9, the fire the
+  leak times 42.8 MJ/kg;
+- **the refusals**, each by name.
+
+The "no liquid left" and "more than the stream brings" refusals have no test
+that reaches them (row B69). **Mutations**, each against
+`gas_liquid_bed::`: the residence time over the whole stream; the outflow at
+the bed without its latent heat; the inflow without its latent heat; the
+outflow's latent heat taken from the feed, not the products; the consumed
+hydrogen not moved; spread by mass instead of by uptake; the outlet not
+settled; the factor read at the total pressure. Eight of eight caught. The
+moved code (the bed's wall fire, `bed_fire`; the pass's demand,
+`uptake_demand`) was moved first and alone, and every shipped plant (79)
+stayed byte-identical on both solvers; so did the whole slice. FULL tier
+1 551 passed.

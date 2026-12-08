@@ -748,6 +748,25 @@ pub enum NodeDef {
         /// The share of that fire which heats the bed, in [0, 1]. REQUIRED. A
         /// game value (docs/DESIGN.md §63.3): the rest goes to the air.
         wall_fire_share: f64,
+        /// The hydrogen order `n` of a bed on a line of gas and liquid
+        /// (M92.2c, docs/DESIGN.md §89.4): every rate times `(p/p_ref)^n`, `p`
+        /// the hydrogen's partial pressure in the vapour the bed holds. A GAME
+        /// VALUE, as a hydrogen pass's (§64.1). REQUIRED on such a plant, with
+        /// `hydrogen_reference_bar`; refused on any other, where a bed's
+        /// hydrogen is a `bed_hydrogen` pass. Finite and > 0.
+        #[serde(default)]
+        hydrogen_order: Option<f64>,
+        /// The hydrogen partial pressure at which the factor is 1 [bar
+        /// absolute]. REQUIRED with `hydrogen_order`. Finite and > 0.
+        #[serde(default)]
+        hydrogen_reference_bar: Option<f64>,
+        /// Hydrogen consumed per kilogram of each lump FORMED [kg/kg], keyed
+        /// by component name, as a hydrogen pass's table (§64.11, §64.12): the
+        /// consumed hydrogen leaves the stream's gas and joins the lumps formed
+        /// (M92.2c). OPTIONAL — absent, the bed consumes nothing. Only with
+        /// `hydrogen_order`.
+        #[serde(default)]
+        hydrogen_uptake_kg_per_kg: Option<BTreeMap<String, f64>>,
     },
     /// The hydrogen pass beside a catalyst bed (M59.1, docs/DESIGN.md §64.2):
     /// a hydrogen stream through the bed `bed` names, one inlet and one outlet,

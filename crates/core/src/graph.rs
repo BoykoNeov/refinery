@@ -472,7 +472,17 @@ pub enum NodeKind {
     /// Its `wall` fails past a metal limit, as a furnace's tubes burst (M58,
     /// docs/DESIGN.md §63): a hole on its outlet pipe, and a fire fed by what
     /// leaks, a declared share of which heats the bed.
-    BedReactor { bed: CatalystBed, wall: BedWall },
+    ///
+    /// On a line of gas and liquid (M92.2c, docs/DESIGN.md §89.4) the bed
+    /// carries its `hydrogen` itself: the stream's own gas, read at the bed.
+    BedReactor {
+        bed: CatalystBed,
+        wall: BedWall,
+        /// The hydrogen mixed into the bed's oil, `None` on a bed of oil alone
+        /// — every bed before M92.2c, whose snapshot keeps its shape.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hydrogen: Option<MixedHydrogen>,
+    },
     /// The hydrogen pass beside a catalyst bed (M59.1, docs/DESIGN.md §64.2):
     /// a hydrogen stream running through the bed it names, beside the bed's
     /// oil, sharing only the bed's temperature.
@@ -610,6 +620,28 @@ pub struct HydrogenConsumption {
     /// over the pressure its reaction ran at, written back at the end of every
     /// tick. Zero at load — the first tick has no reaction behind it.
     pub rate: f64,
+}
+
+/// The hydrogen a catalyst bed's own stream carries, on a line of gas and
+/// liquid (M92.2c, docs/DESIGN.md §89.4): no pass beside the bed, but the
+/// stream's gas member, flashed at the bed's temperature and pressure.
+///
+/// - **Kinetics**: every rate times `f = (p/p_ref)^n` (§64.1), `p` the gas's
+///   partial pressure in the vapour the bed holds.
+/// - **Uptake**: the hydrogen the reaction consumes goes INTO the products
+///   (the user, 2026-12-08): the gas member loses `D`, the lumps formed gain
+///   it, and the stream keeps its mass.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MixedHydrogen {
+    /// The slate index of the gas member read as the hydrogen.
+    pub gas: usize,
+    /// How the bed's chemistry reads that gas's partial pressure.
+    pub kinetics: HydrogenKinetics,
+    /// Hydrogen consumed per kilogram of each component FORMED [kg/kg], one
+    /// per slate component in slate order, as `HydrogenConsumption::uptake`;
+    /// `None` on a bed whose reaction consumes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptake: Option<Vec<f64>>,
 }
 
 /// A catalyst bed's vessel wall: its failure limit, the hole a failure opens,

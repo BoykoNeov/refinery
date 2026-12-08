@@ -11,9 +11,9 @@ use refinery_core::graph::{
     Actuator, BedWall, Blowdown, CascadeSpec, CatalystBed, ColumnDraw, ControlAction, ControlLoop,
     ControlMode, ControlledValue, EdgeId, FurnaceCoil, FurnaceTubes, HeatExchangerCoupling,
     HydrogenConsumption, HydrogenKinetics, HydrogenLeak, LeakRole, LoopId, MeasuredVariable,
-    MeasurementPoint, Node, NodeId, NodeKind, OnPumpStop, Pipe, PlantGraph, PumpSuction,
-    QuenchCheck, QuenchReading, SetpointRange, TankState, Trip, TripAction, TripDirection, TripId,
-    TripReset, TripState, TubeState, VesselState, WallState,
+    MeasurementPoint, MixedHydrogen, Node, NodeId, NodeKind, OnPumpStop, Pipe, PlantGraph,
+    PumpSuction, QuenchCheck, QuenchReading, SetpointRange, TankState, Trip, TripAction,
+    TripDirection, TripId, TripReset, TripState, TubeState, VesselState, WallState,
 };
 use refinery_core::stream::Stream;
 use refinery_core::traits::{
@@ -4452,7 +4452,29 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
             wall_rupture_area_cm2,
             fluid_heating_value_mj_per_kg,
             wall_fire_share,
+            hydrogen_order,
+            hydrogen_reference_bar,
+            hydrogen_uptake_kg_per_kg,
         } => NodeKind::BedReactor {
+            // The hydrogen mixed into the oil (M92.2c, docs/DESIGN.md §89.4):
+            // the slate's one gas member, which `validate` requires of a plant
+            // with such a bed.
+            hydrogen: match (hydrogen_order, hydrogen_reference_bar) {
+                (Some(order), Some(reference)) => Some(MixedHydrogen {
+                    gas: the_gas_member(name, slate)?,
+                    kinetics: HydrogenKinetics {
+                        order: *order,
+                        reference_pressure: bar_to_pa(*reference),
+                    },
+                    uptake: match hydrogen_uptake_kg_per_kg {
+                        Some(table) => {
+                            Some(hydrogen_consumption("bed reactor", name, table, slate)?.uptake)
+                        }
+                        None => None,
+                    },
+                }),
+                _ => None,
+            },
             bed: CatalystBed {
                 heat_capacity: JPerK(*bed_heat_capacity_mj_per_k * 1e6),
                 catalyst_volume: CubicMeter(*catalyst_volume_m3),
@@ -4486,7 +4508,7 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
                 reference_pressure: bar_to_pa(*hydrogen_reference_bar),
             },
             consumption: match hydrogen_uptake_kg_per_kg {
-                Some(table) => Some(hydrogen_consumption(name, table, slate)?),
+                Some(table) => Some(hydrogen_consumption("hydrogen pass", name, table, slate)?),
                 None => None,
             },
         },
@@ -4505,7 +4527,8 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
 }
 
 /// A hydrogen pass's uptake table resolved against the slate (M59.2,
-/// docs/DESIGN.md §64.11), with its refusals:
+/// docs/DESIGN.md §64.11), or a mixed bed's (M92.2c, §89.4; `who` names
+/// which in the refusals), with its refusals:
 ///
 /// - a figure must be finite and >= 0, and the table must not be empty — a
 ///   table that consumes nothing is no table, and omitting it says that;
@@ -4514,13 +4537,14 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
 ///
 /// The figures' ORDER needs the reaction model, built later: `order_uptake`.
 fn hydrogen_consumption(
+    who: &str,
     name: &str,
     table: &BTreeMap<String, f64>,
     slate: &Slate,
 ) -> Result<HydrogenConsumption, SimError> {
     if table.is_empty() {
         return Err(SimError::Scenario(format!(
-            "hydrogen pass '{name}' declares an empty hydrogen_uptake_kg_per_kg: a bed that \
+            "{who} '{name}' declares an empty hydrogen_uptake_kg_per_kg: a bed that \
              consumes no hydrogen omits the table (docs/DESIGN.md §64.11)"
         )));
     }
@@ -4528,20 +4552,20 @@ fn hydrogen_consumption(
     for (component, &figure) in table {
         let index = slate.index_of(component).ok_or_else(|| {
             SimError::Scenario(format!(
-                "hydrogen pass '{name}' declares hydrogen uptake for '{component}', which is not \
+                "{who} '{name}' declares hydrogen uptake for '{component}', which is not \
                  in the slate"
             ))
         })?;
         if !figure.is_finite() || figure < 0.0 {
             return Err(SimError::Scenario(format!(
-                "hydrogen pass '{name}' declares {figure} kg of hydrogen per kg of \
+                "{who} '{name}' declares {figure} kg of hydrogen per kg of \
                  '{component}' formed: it must be finite and >= 0"
             )));
         }
         let lump = slate.get(index);
         if lump.phase != Phase::Liquid {
             return Err(SimError::Scenario(format!(
-                "hydrogen pass '{name}' declares hydrogen uptake for '{component}', which is a \
+                "{who} '{name}' declares hydrogen uptake for '{component}', which is a \
                  gas: the figures are per kilogram of a lump the bed's oil forms \
                  (docs/DESIGN.md §64.11)"
             )));
@@ -4549,6 +4573,20 @@ fn hydrogen_consumption(
         uptake[index] = figure;
     }
     Ok(HydrogenConsumption { uptake, rate: 0.0 })
+}
+
+/// The slate's one gas member, a mixed bed's hydrogen (M92.2c,
+/// docs/DESIGN.md §89.4). `validate` refuses a plant with such a bed whose
+/// slate declares other than one; refused here too, so the index is never
+/// a guess.
+fn the_gas_member(name: &str, slate: &Slate) -> Result<usize, SimError> {
+    let mut gases = (0..slate.len()).filter(|&c| slate.get(c).phase == Phase::Gas);
+    match (gases.next(), gases.next()) {
+        (Some(gas), None) => Ok(gas),
+        _ => Err(SimError::Scenario(format!(
+            "bed reactor '{name}' reads its stream's gas as its hydrogen, so its slate declares              exactly one gas member (docs/DESIGN.md §89.4)"
+        ))),
+    }
 }
 
 /// Each hydrogen uptake table ordered along the reaction's own paths (M59.3,
@@ -4571,16 +4609,37 @@ fn order_uptake(
 ) -> Result<(), SimError> {
     let paths = reactions.paths();
     for (name, def) in &scenario.nodes {
-        let NodeDef::BedHydrogen {
-            hydrogen_uptake_kg_per_kg: Some(table),
+        // A mixed bed's hydrogen is its stream's gas member (M92.2c,
+        // docs/DESIGN.md §89.4): no path may form or crack it, or the
+        // consumption step would count that hydrogen twice.
+        if let NodeDef::BedReactor {
+            hydrogen_order: Some(_),
             ..
         } = def
-        else {
-            continue;
+        {
+            let gas = the_gas_member(name, slate)?;
+            if paths.iter().any(|&(from, to)| from == gas || to == gas) {
+                return Err(SimError::Scenario(format!(
+                    "bed reactor '{name}' reads '{}' as its hydrogen, but reactions = \"{}\"                      converts it along a path: the bed's hydrogen is consumed by its uptake                      table alone (docs/DESIGN.md §89.4)",
+                    slate.get(gas).name,
+                    reactions.name()
+                )));
+            }
+        }
+        let (who, table) = match def {
+            NodeDef::BedHydrogen {
+                hydrogen_uptake_kg_per_kg: Some(table),
+                ..
+            } => ("hydrogen pass", table),
+            NodeDef::BedReactor {
+                hydrogen_uptake_kg_per_kg: Some(table),
+                ..
+            } => ("bed reactor", table),
+            _ => continue,
         };
         if paths.is_empty() {
             return Err(SimError::Scenario(format!(
-                "hydrogen pass '{name}' declares a hydrogen_uptake_kg_per_kg, but reactions = \
+                "{who} '{name}' declares a hydrogen_uptake_kg_per_kg, but reactions = \
                  \"{}\" names no path along which its lumps convert, so the table would change \
                  nothing (docs/DESIGN.md §64.12)",
                 reactions.name()
@@ -4592,7 +4651,7 @@ fn order_uptake(
                 .is_some_and(|i| paths.iter().any(|&(from, to)| from == i || to == i));
             if !on_a_path {
                 return Err(SimError::Scenario(format!(
-                    "hydrogen pass '{name}' declares hydrogen uptake for '{component}', which \
+                    "{who} '{name}' declares hydrogen uptake for '{component}', which \
                      reactions = \"{}\" neither forms nor cracks: a figure on an inert member \
                      changes nothing (docs/DESIGN.md §64.12)",
                     reactions.name()
@@ -4611,7 +4670,7 @@ fn order_uptake(
                     ""
                 };
                 return Err(SimError::Scenario(format!(
-                    "hydrogen pass '{name}' declares {light_figure} kg of hydrogen per kg of \
+                    "{who} '{name}' declares {light_figure} kg of hydrogen per kg of \
                      '{light}'{left_out} but {heavy_figure} per kg of '{heavy}', which the \
                      reaction cracks into it: the figures must not fall as the lumps get \
                      lighter, or cracking '{heavy}' to '{light}' would give hydrogen back \

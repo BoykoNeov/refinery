@@ -12219,10 +12219,20 @@ pressurised two-phase drum), D14, D16.
   vapour, the hand calculation to 1e-13, the books closed, both solvers
   alike. Supplies, destinations, junctions and control valves only so far.
   Every shipped plant byte-identical on both solvers.
-- [ ] **M92.2** — a furnace and a bed on a mixed line (a trickle bed); a
+- [x] **M92.2** — a furnace and a bed on a mixed line (a trickle bed); a
   junction just before a bed. M92.2a, the furnace, landed 2026-12-08
   (DESIGN §89.2); M92.2b, a hole in a mixed line, landed 2026-12-08
-  (DESIGN §89.3, Leung's jet; DEFERRED B68); M92.2c, the bed, next.
+  (DESIGN §89.3, Leung's jet; DEFERRED B68); M92.2c, the bed, landed
+  2026-12-08 (DESIGN §89.4): the bed reads the hydrogen in its own stream
+  (an isothermal flash at its temperature and pressure), cracks both phases
+  at the liquid's residence time with the factor at the hydrogen's partial
+  pressure, and puts the hydrogen it consumes into the products; its outlet
+  settled at its pressure. Both layouts on test plants, the books closed
+  every tick, the tick against a hand calculation to 1e-9 K, the outlet at
+  the bed's temperature at steady state, eight of eight mutations caught.
+  The heat the datum makes from consumed hydrogen measured (4.76 MJ/kg,
+  12 K on the test outlet; DEFERRED B70), two refused states stated (B69).
+  Every shipped plant byte-identical on both solvers.
 - [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).
 - [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
   plants, one per layout.

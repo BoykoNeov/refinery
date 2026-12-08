@@ -1685,6 +1685,28 @@ pub struct TwoPhaseDensity {
     pub liquid_volume_share: f64,
 }
 
+/// A stream's vapour and liquid at a temperature and pressure it is HELD at,
+/// from `LineFlashModel::held_split` (M92.2c, docs/DESIGN.md §89.4): an
+/// isothermal flash, for a unit whose stream stands at a temperature of its own
+/// (a catalyst bed's, which the bed's heat capacity sets).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldSplit {
+    /// Vapour's share of the stream's MASS, in `[0, 1]` [-], any gas included.
+    pub vapour_mass_fraction: f64,
+    /// Latent heat its vapour carries per kilogram of the WHOLE stream
+    /// [J/kg], as `VapourShare::latent`: on this datum the stream's specific
+    /// enthalpy at the held state is `h(T) + latent`.
+    pub latent: JPerKg,
+    /// Each GAS member's partial pressure in the vapour [Pa], `y·P`, in slate
+    /// order: zero for every liquid cut and for a gas the stream does not
+    /// hold. Where all the gas is dissolved it is the incipient vapour's, the
+    /// pressure the dissolved gas stands in equilibrium with.
+    pub gas_partial_pressure: Vec<Pascal>,
+    /// The liquid's density [kg/m³], a dissolved gas taking no volume; `None`
+    /// for a stream with no liquid cut.
+    pub liquid_density: Option<KgPerM3>,
+}
+
 /// What a liquid stream does when its pressure falls below its bubble point —
 /// the line-flash seam (M53, docs/DESIGN.md §58, `[fidelity] line_flash`).
 ///
@@ -1770,6 +1792,27 @@ pub trait LineFlashModel: Send {
         thermo: &dyn ThermoModel,
         enthalpy: &dyn EnthalpyModel,
     ) -> Result<Option<TwoPhaseDensity>, SimError>;
+
+    /// The stream's vapour and liquid HELD at `(temperature, pressure)`: an
+    /// isothermal flash (M92.2c, docs/DESIGN.md §89.4), for a catalyst bed on
+    /// a line of gas and liquid. `Ok(None)` from a model that carries no gas
+    /// in a liquid line — every model but `"equilibrium_with_gases"` — which
+    /// leaves a bed's single-phase step in force.
+    ///
+    /// # Errors
+    /// As `supply`.
+    #[allow(clippy::too_many_arguments)] // one argument per seam this model reads
+    fn held_split(
+        &self,
+        _slate: &Slate,
+        _composition: &Composition,
+        _temperature: Kelvin,
+        _pressure: Pascal,
+        _thermo: &dyn ThermoModel,
+        _enthalpy: &dyn EnthalpyModel,
+    ) -> Result<Option<HeldSplit>, SimError> {
+        Ok(None)
+    }
 }
 
 /// How a column divides its feed among its draws — the separation seam.

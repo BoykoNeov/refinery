@@ -186,8 +186,48 @@ pub(crate) fn validate_node_def(name: &str, def: &NodeDef) -> Result<(), SimErro
         wall_rupture_area_cm2,
         fluid_heating_value_mj_per_kg,
         wall_fire_share,
+        hydrogen_order,
+        hydrogen_reference_bar,
+        hydrogen_uptake_kg_per_kg,
     } = def
     {
+        // The bed's own hydrogen on a line of gas and liquid (M92.2c,
+        // docs/DESIGN.md §89.4): the two numbers together, a pass's checks;
+        // the table only with them. Which plant may carry them is
+        // `require_gas_and_liquid_plant`'s and `require_line_flash_plant`'s.
+        match (hydrogen_order, hydrogen_reference_bar) {
+            (None, None) => {
+                if hydrogen_uptake_kg_per_kg.is_some() {
+                    return Err(SimError::Scenario(format!(
+                        "bed reactor '{name}' declares hydrogen_uptake_kg_per_kg without \
+                         hydrogen_order and hydrogen_reference_bar: a bed that consumes its \
+                         stream's hydrogen reads it (docs/DESIGN.md §89.4)."
+                    )));
+                }
+            }
+            (Some(order), Some(reference)) => {
+                if !order.is_finite() || *order <= 0.0 {
+                    return Err(SimError::Scenario(format!(
+                        "bed reactor '{name}' has hydrogen_order = {order}: it must be finite \
+                         and > 0. Depressuring slows a real hydrocracker, so its rates rise \
+                         with the hydrogen pressure (docs/DESIGN.md §64.1)."
+                    )));
+                }
+                if !reference.is_finite() || *reference <= 0.0 {
+                    return Err(SimError::Scenario(format!(
+                        "bed reactor '{name}' has hydrogen_reference_bar = {reference}: it must \
+                         be a finite absolute pressure > 0, the design hydrogen partial pressure."
+                    )));
+                }
+            }
+            _ => {
+                return Err(SimError::Scenario(format!(
+                    "bed reactor '{name}' declares one of hydrogen_order and \
+                     hydrogen_reference_bar without the other: the factor (p/p_ref)^n needs \
+                     both (docs/DESIGN.md §64.1, §89.4)."
+                )));
+            }
+        }
         // The bed (M57.1, docs/DESIGN.md §62.1). Its step is exact, so no value
         // is refused for being small against `dt`; these are the physical bounds.
         if !bed_heat_capacity_mj_per_k.is_finite() || *bed_heat_capacity_mj_per_k <= 0.0 {
@@ -930,10 +970,13 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 /// - **`thermo = "trouton"`**: the liquid cuts' K-values and latent heats.
 /// - **No free water**: the three-state flash of oil, water and vapour takes
 ///   no gas member yet.
-/// - **Supplies, destinations, the atmosphere, junctions, control valves and
-///   furnaces** (furnaces since M92.2a, docs/DESIGN.md §89.2; the atmosphere
-///   since M92.2b, §89.3): a bed, a separator, a compressor (M92.2c–M92.4)
-///   are not built yet. Holes are admitted since
+/// - **Supplies, destinations, the atmosphere, junctions, control valves,
+///   furnaces and catalyst beds** (furnaces since M92.2a, docs/DESIGN.md
+///   §89.2; the atmosphere since M92.2b, §89.3; beds since M92.2c, §89.4):
+///   a separator and a compressor (M92.3–M92.4) are not built yet, nor a
+///   hydrogen pass, whose hydrogen a mixed bed reads from its own stream. A
+///   bed declares `hydrogen_order` and `hydrogen_reference_bar`, and the
+///   slate exactly one gas member, the hydrogen it reads. Holes are admitted since
 ///   M92.2b (§89.3): a mixed stream leaks as Leung's two-flash jet, as a
 ///   boiling one does. A furnace's coil must be in cells
 ///   wherever liquid reaches it (`require_cells_where_liquid`, once the
@@ -967,13 +1010,44 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                 | NodeDef::Junction
                 | NodeDef::Valve { .. }
                 | NodeDef::Furnace { .. }
+                | NodeDef::BedReactor { .. }
         ) {
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
-                 supplies, destinations, the atmosphere, junctions, control valves and \
-                 furnaces so far"
+                 supplies, destinations, the atmosphere, junctions, control valves, furnaces \
+                 and catalyst beds so far"
             ));
         }
+        // A bed reads its own stream's hydrogen (M92.2c, §89.4): with no
+        // factor declared it would crack at full rate with none there.
+        if let NodeDef::BedReactor {
+            hydrogen_order: None,
+            ..
+        } = def
+        {
+            return refuse(format!(
+                "with bed reactor '{name}' declaring no hydrogen_order and \
+                 hydrogen_reference_bar: a bed on a line of gas and liquid reads the hydrogen \
+                 mixed into its oil, and its rates follow that hydrogen's partial pressure \
+                 (§89.4)"
+            ));
+        }
+    }
+    // The bed reads ONE gas member as its hydrogen (§89.4).
+    let gases = scenario
+        .components
+        .iter()
+        .filter(|c| c.phase.as_deref() == Some("gas"))
+        .count();
+    let beds = scenario
+        .nodes
+        .values()
+        .any(|def| matches!(def, NodeDef::BedReactor { .. }));
+    if beds && gases != 1 {
+        return refuse(format!(
+            "with a catalyst bed and {gases} gas components: a bed reads its stream's one gas \
+             member as its hydrogen, so its slate declares exactly one (§89.4)"
+        ));
     }
     Ok(())
 }
@@ -1049,6 +1123,26 @@ pub(crate) fn require_cells_where_liquid(
 ///   cascade has no water balance yet and would dissolve the water in the oil
 ///   as one more cut (M62.5, §67.5).
 pub(crate) fn require_line_flash_plant(scenario: &ScenarioFile) -> Result<(), SimError> {
+    // A bed reads its stream's own hydrogen only where a stream carries gas
+    // and liquid together (M92.2c, docs/DESIGN.md §89.4); elsewhere its
+    // hydrogen is a `bed_hydrogen` pass beside it (§64.2).
+    if scenario.fidelity.line_flash != GAS_AND_LIQUID {
+        for (name, def) in &scenario.nodes {
+            if let NodeDef::BedReactor {
+                hydrogen_order: Some(_),
+                ..
+            } = def
+            {
+                return Err(SimError::Scenario(format!(
+                    "bed reactor '{name}' declares hydrogen_order with line_flash = \"{}\": a \
+                     bed reads the hydrogen mixed into its oil only on line_flash = \
+                     \"{GAS_AND_LIQUID}\"; on this plant its hydrogen is a bed_hydrogen pass \
+                     beside it (docs/DESIGN.md §64.2, §89.4)",
+                    scenario.fidelity.line_flash
+                )));
+            }
+        }
+    }
     require_gas_solubility_read(scenario)?;
     if scenario.fidelity.line_flash == GAS_AND_LIQUID {
         return require_gas_and_liquid_plant(scenario);

@@ -1307,7 +1307,7 @@ impl Engine {
             }
             Command::RepairBedWall { node } => {
                 let name = self.graph.node(node).name.clone();
-                let NodeKind::BedReactor { bed, wall } = &self.graph.node(node).kind else {
+                let NodeKind::BedReactor { bed, wall, .. } = &self.graph.node(node).kind else {
                     return Err(SimError::InvalidCommand(format!(
                         "'{name}' is not a catalyst bed, so it has no wall to repair"
                     )));
@@ -3702,7 +3702,7 @@ impl Engine {
                 {
                     bursts.push((nid, tubes.hole, tubes.rupture_area));
                 }
-                NodeKind::BedReactor { bed, wall }
+                NodeKind::BedReactor { bed, wall, .. }
                     if !wall.state.is_failed() && wall.limit_reached(bed.temperature) =>
                 {
                     walls.push((nid, wall.holes().collect(), wall.rupture_area));
@@ -4541,12 +4541,11 @@ impl Engine {
                         .map(|pass| pass.wall_fire.value()),
                     // Likewise, on a bed with a hydrogen pass only — see
                     // `NodeSnapshot::hydrogen_factor` and `hydrogen_heat_w`.
-                    hydrogen_factor: self
-                        .node_states
-                        .bed
-                        .get(&id)
-                        .and_then(|pass| pass.hydrogen)
-                        .map(|h| h.factor),
+                    hydrogen_factor: self.node_states.bed.get(&id).and_then(|pass| {
+                        pass.hydrogen
+                            .map(|h| h.factor)
+                            .or(pass.mixed.map(|m| m.factor))
+                    }),
                     hydrogen_heat_w: self
                         .node_states
                         .bed
@@ -4560,6 +4559,20 @@ impl Engine {
                         .consumption_of(id)
                         .map(|c| c.consumed_heat.value()),
                     hydrogen_demand_kg_s: self.consumption_of(id).map(|c| c.demand.value()),
+                    // On a bed on a line of gas and liquid only — see
+                    // `NodeSnapshot::hydrogen_partial_pressure_pa`.
+                    hydrogen_partial_pressure_pa: self
+                        .node_states
+                        .bed
+                        .get(&id)
+                        .and_then(|pass| pass.mixed)
+                        .map(|m| m.partial_pressure.value()),
+                    hydrogen_into_products_kg_s: self
+                        .node_states
+                        .bed
+                        .get(&id)
+                        .and_then(|pass| pass.mixed)
+                        .map(|m| m.consumed.value()),
                     trip_stop: self.trip_stop(id),
                     // Every supply, from the last tick — see
                     // `NodeSnapshot::supply_boiling`.

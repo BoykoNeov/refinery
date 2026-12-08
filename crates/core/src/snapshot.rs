@@ -582,9 +582,12 @@ pub struct NodeSnapshot {
     /// The factor a catalyst bed's every rate ran at over the last tick
     /// (dimensionless; M59.1, docs/DESIGN.md §64.1): `(p/p_ref)^n`, `p` its
     /// hydrogen pass's pressure. 1 at the design pressure, 0 with no hydrogen.
-    /// The pass's pressure itself is the pass node's `pressure_pa`.
+    /// The pass's pressure itself is the pass node's `pressure_pa`. On a bed
+    /// on a line of gas and liquid (M92.2c, §89.4), `p` is the hydrogen's
+    /// partial pressure, `hydrogen_partial_pressure_pa`.
     ///
-    /// **Absent on every bed without a hydrogen pass**, on every node that is
+    /// **Absent on every bed with neither a hydrogen pass nor hydrogen in its
+    /// stream's declared kinetics**, on every node that is
     /// not a bed, and before the first tick. Skipped when absent, which keeps
     /// every plant without hydrogen byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -613,6 +616,23 @@ pub struct NodeSnapshot {
     /// Absent exactly where `hydrogen_consumed_kg_s` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hydrogen_demand_kg_s: Option<f64>,
+    /// The hydrogen's partial pressure in the vapour a catalyst bed on a line
+    /// of gas and liquid held over the last tick [Pa] (M92.2c, docs/DESIGN.md
+    /// §89.4): the pressure its `hydrogen_factor` was read at, from its feed
+    /// flashed at the bed's start-of-tick temperature and its own pressure.
+    ///
+    /// **Absent on every bed of oil alone**, on every node that is not a bed,
+    /// and before the first tick. Skipped when absent, which keeps every plant
+    /// without such a bed byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hydrogen_partial_pressure_pa: Option<f64>,
+    /// The hydrogen such a bed's reaction consumed INTO its products over the
+    /// last tick [kg/s] (M92.2c, §89.4): the stream's gas lost it and the
+    /// lumps it formed gained it, so the stream kept its mass. Absent exactly
+    /// where `hydrogen_partial_pressure_pa` is; `0.0` on a bed with no uptake
+    /// table and at zero flow, computed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hydrogen_into_products_kg_s: Option<f64>,
     /// The trips' stop of this equipment, and whether they will hand it back
     /// (M43, docs/DESIGN.md §48): `{"status":"held","barred_by":[…]}` while a
     /// trip holds it, `{"status":"not_restarted","at_tick":…,"barred_by":[…]}`
