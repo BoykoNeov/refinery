@@ -28,9 +28,10 @@ runs is not kept; the numbers below are copied from them.
 | crude feed halved | 7.25 | 423.9 (still creeping 0.1 K / 2.5 min at 70 min) | 0.410 / 0.022 / 0.566 |
 
 **Halving the crude feed makes the gas oil draw hot and heavy**: 49 K hotter,
-more than half of it residue (which does not crack). The draw is a fixed share
-of the feed while the furnace holds its outlet, so the column pulls deeper.
-That is the column's own behaviour and spreads to the bed in M91.5.
+more than half of it residue (which does not crack). That is what was seen;
+why the column does it was not looked into. It is the column's own
+behaviour, not the bed's, that drives this whole story: the bed is handed
+441 °C oil that is over half residue.
 
 ## The window, per size (hydrogen 2.15 kg/s)
 
@@ -69,10 +70,12 @@ passes with it off):
 
 | catalyst | H2 × 0.5 (1.07 kg/s) | H2 × 1.5 (3.22 kg/s) |
 |---|---|---|
-| 2–5 m³ | calm, room +50 to +10 K; all stories settle | no edge in reach; all settle |
-| 6 m³ | calm bed 400 °C, room **+3 K**; furnace +20 K (fixed firing) RUNS AWAY | no edge in reach; all settle |
-| 8 m³ | runs away on the calm day | room +82 K; all settle |
-| 10–15 m³ | runs away on the calm day | room +61 to +25 K; all settle |
+| 2–5 m³ | calm, room +50 to +10 K, 3–12 % cracked; all stories settle | no edge in reach, 3–8 % cracked; all settle |
+| 6 m³ | calm bed 400 °C, room **+3 K**, 18 % cracked; furnace +20 K (fixed firing) RUNS AWAY | no edge in reach, 10 % cracked; all settle |
+| 8 m³ | runs away on the calm day | room +82 K, 15 % cracked; all settle |
+| 10 m³ | runs away on the calm day | room +61 K, 21 % cracked; all settle |
+| 12 m³ | runs away on the calm day | room +45 K, 31 % cracked; all settle |
+| 15 m³ | runs away on the calm day | room +25 K, bed 443 °C, 92 % cracked; all settle |
 | 20 m³ | runs away | runs away on the calm day |
 
 The hydrogen flow moves the window as much as the size does: a size is a
@@ -99,9 +102,18 @@ choice of size AND hydrogen.
 
 - `C/W` on the calm day: 0.8 min (2 m³) … 2.5 min (6 m³), 3.4 min (8 m³),
   8.5 min (20 m³): how fast a bed follows a change well inside its window.
-- **Just past the edge the bed creeps**: the real bed with its oil steered
-  ~3 K past the edge took **29 minutes to reach 450 °C** at 6 m³ (still under
-  550 at 40), and at 8 m³ it was only at 435 °C after 40 minutes. The warning
-  a trip or an operator has is the creep, not `C/W`.
+- **Just past the edge the bed creeps.** The real bed, its oil steered past
+  the edge (the offset is the one reached, against the balance's edge at the
+  inputs then; the steering lands within about 1 K of its aim):
 
-Machine time: about 6 minutes a run, 16 threads, 4 runs.
+  | catalyst | oil past the edge | 450 °C after | at 40 min |
+  |---|---|---|---|
+  | 6 m³ (9 MJ/K) | +3.0 K | 37.8 min | 454 °C |
+  | 6 m³ | +6.1 K | 19.2 min | 500 °C |
+  | 8 m³ (12 MJ/K) | +2.8 K | not in 40 min | 427 °C |
+  | 8 m³ | +5.6 K | 32.5 min | 468 °C |
+
+  None reached 550 °C in 40 minutes. The warning a trip or an operator has
+  is this creep, not `C/W`; it shortens fast the further past the edge.
+
+Machine time: about 6–8 minutes a run, 16 threads, 6 runs.

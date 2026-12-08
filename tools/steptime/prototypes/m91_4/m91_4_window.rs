@@ -759,16 +759,19 @@ fn check_edge(volume: f64, offset: f64) -> Result<String, String> {
 }
 
 /// The real bed (1.5 MJ/K per m³) at `volume`, its oil steered to the
-/// balance's edge + 3 K: the minutes from the last step until the bed
-/// passes 450 and 550 °C (at most 40).
-fn check_pace(volume: f64) -> Result<String, String> {
+/// balance's edge + `aim` K: where the oil actually came in against the
+/// balance's edge at those inputs, and the minutes from the last step until
+/// the bed passes 450 and 550 °C (at most 40).
+fn check_pace(volume: f64, aim: f64) -> Result<String, String> {
     let balance = Balance::new();
     let mut engine = build(&joined_plant(volume, 385.0, C_PER_M3 * volume / 1e6));
     let s = run(&mut engine, 6000)?;
     let Some((edge, _)) = balance.answer(&inputs_of(&s)).edge_oil else {
         return Ok(format!("PACE V={volume} no edge within reach"));
     };
-    let (_, duty) = steer(&mut engine, s, edge + 3.0)?;
+    let (steered, duty) = steer(&mut engine, s, edge + aim)?;
+    let i0 = inputs_of(&steered);
+    let past = i0.t_oil - balance.answer(&i0).edge_oil.map_or(f64::NAN, |(e, _)| e);
     let (mut t450, mut t550) = (None, None);
     let mut last = 0.0;
     for k in 1..=2400 {
@@ -785,9 +788,11 @@ fn check_pace(volume: f64) -> Result<String, String> {
     }
     let m = |t: Option<f64>| t.map_or("> 40".into(), |t| format!("{t:.1}"));
     Ok(format!(
-        "PACE V={volume:4.1} real bed {:.1} MJ/K, oil 3 K past the edge (duty {:.3} MW): 450 °C \
-         after {} min, 550 °C after {} min (bed last {:.1} °C)",
+        "PACE V={volume:4.1} real bed {:.1} MJ/K, aimed {aim:+.1} K, the oil in {:.2} °C = \
+         {past:+.2} K past the balance's edge at its inputs (duty {:.3} MW): 450 °C after {} min, \
+         550 °C after {} min (bed last {:.1} °C)",
         C_PER_M3 * volume / 1e6,
+        i0.t_oil - KELVIN,
         duty / 1e6,
         m(t450),
         m(t550),
@@ -862,7 +867,9 @@ fn m91_4_window() {
             for offset in [-1.5, 1.5] {
                 check_jobs.push(thread::spawn(move || check_edge(volume, offset)));
             }
-            check_jobs.push(thread::spawn(move || check_pace(volume)));
+            for aim in [2.0, 5.0] {
+                check_jobs.push(thread::spawn(move || check_pace(volume, aim)));
+            }
         }
         check_jobs.push(thread::spawn(|| check_halved(8.0)));
     }
@@ -981,9 +988,10 @@ fn m91_4_window() {
                 })
                 .collect();
             println!(
-                "    H2 x{scale} ({m_gas:.2} kg/s): calm bed {} °C, edge on the oil {}, on the gas \
-                 heater {}; stories (fixed firing/held inlet): {}",
+                "    H2 x{scale} ({m_gas:.2} kg/s): calm bed {} °C, gas oil left {:.1} %, edge on \
+                 the oil {}, on the gas heater {}; stories (fixed firing/held inlet): {}",
                 c(a.cool.or(a.hot)),
+                100.0 * a.gas_oil_left,
                 a.edge_oil.map_or("none in reach".into(), |(e, _)| format!(
                     "{:+.1} K",
                     e - i.t_oil
