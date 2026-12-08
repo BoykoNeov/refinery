@@ -12221,7 +12221,8 @@ pressurised two-phase drum), D14, D16.
   Every shipped plant byte-identical on both solvers.
 - [ ] **M92.2** — a furnace and a bed on a mixed line (a trickle bed); a
   junction just before a bed. M92.2a, the furnace, landed 2026-12-08
-  (DESIGN §89.2); M92.2b, the bed, next.
+  (DESIGN §89.2); M92.2b, a hole in a mixed line, landed 2026-12-08
+  (DESIGN §89.3, Leung's jet; DEFERRED B68); M92.2c, the bed, next.
 - [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).
 - [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
   plants, one per layout.

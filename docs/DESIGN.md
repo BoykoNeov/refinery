@@ -34616,7 +34616,7 @@ M92.1's flash carries the hydrogen. Two refusals:
   open one is refused, since neither law there is its own (the gas nozzle
   reads one gas, Leung's jet one liquid's flash). **How such a hole should
   flow is put to the user** with M92.2b's question; until then a plant whose
-  tubes burst on a mixed line stops with that message.
+  tubes burst on a mixed line stops with that message. *(Superseded by M92.2b, §89.3: the hole now leaks as a boiling line's jet.)*
 
 **Checked** (`scenarios/tests/gas_liquid_furnace.rs`). Hydrogen (4.6 % by
 mass) and gas oil at 340 °C and 160 bar meet, then a 6 MW coil in six cells
@@ -34653,3 +34653,72 @@ furnace kept off the mixed plant (all four); an open mixed hole compiled
 closed (the burst's refusal); a shut one refused (the coil's books and the
 twin). Six of six caught. FULL tier 1 539 passed; every shipped plant (79)
 byte-identical on both solvers.
+
+### 89.3 M92.2b — a hole in a mixed line (2026-12-08)
+
+**The user's answer (2026-12-08): a hole in a line of hydrogen and oil is
+modelled now**, a sub-slice before the bed, over §89.2's halt by name. It
+supersedes §89.2's "an open hole in a mixed line halts the run".
+
+**The law: Leung's ω jet, as a boiling line's hole** (§67.15). The hole's
+compile (`network.rs`) no longer asks a mixed stream its single phase: a
+stream of gas AND liquid is not a gas there, so it skips the isentropic gas
+nozzle and takes the two-flash jet a boiling stream takes, ω from the
+mixture's own flashes at its upwind pressure and at nine tenths of it (the
+gas member's solubility law in both), `ω = (v₉/v₀ − 1)/(1/0.9 − 1)`. The
+stream counts as already releasing vapour at its upwind pressure (`η_s = 1`):
+the mixed flash answers a density there even with all its gas dissolved, so
+ω then comes from what the 10 % drop releases, and is zero (Torricelli, the
+most a hole passes) where it releases nothing. That recipe on a mixture with
+a gas that does not condense is this engine's extension of Leung's, stated
+as such. At load, a mixed plant may now declare a leak path (`leak_to`) and
+hold the atmosphere it leaks to (`validate.rs`).
+
+**What the law leaves out: the hydrogen expands at the stream's
+temperature, not isentropically.** The two isenthalpic flashes treat the gas
+as the liquid keeps it, at one temperature (Leung's ω for a gas that does not
+boil is `α₀/k` taken at `k = 1`). The hand script's second answer takes the
+hydrogen's expansion isentropic instead (`γ = 1.405`, ω less by
+`α₀(1 − 1/γ)`): on the test plant's hole, the vapour 90 % of the volume,
+**the leak is 9.3 % larger** (1.610 kg/s against 1.472). It is the same gap
+B67 recorded for steam, closed there by sending an ALL-vapour stream to the
+gas nozzle; a mixed stream keeps liquid, so neither law is its own. The
+engine keeps the isothermal jet (the smaller leak); ledger row **B68**.
+
+**The fire is the furnace's flame, at its declared heating value**: a burst
+coil's leak burns in the firebox at the furnace's 42.8 MJ/kg (§42), the
+hydrogen in it included. Hydrogen's lower heating value is about 120 MJ/kg,
+so at the test leak's 4.6 % hydrogen by mass the fire is about 8 % low. Row
+B44 (one flame for the leak) already names this simplification; it now
+carries a gas too.
+
+**Checked** (`scenarios/tests/gas_liquid_furnace.rs`, §89.2's plant):
+
+- **the tubes burst and the line leaks**, both solvers: fired at 15 MW the
+  coil passes 402 °C, the tubes fail within 15 ticks, the hole opens on
+  hydrogen and oil; every tick converges; the hole carries more than
+  0.5 kg/s and less than what reaches it; **each member's mass closes at
+  the hole's junction** to 1e-9 of the flow (found 1e-14 on Newton, 1e-12
+  on the game solver); the fire is the leak times 42.8 MJ/kg to 1e-9;
+- **the leak is the hand calculation's**: `tools/steptime/prototypes/m92_2/
+  hand_leak.py`, independent of the engine's code (isenthalpic flashes by
+  bisection over M92.1's hand flash, Trouton latent heats, Guo 2022's
+  hydrogen), from the junction's state as the engine leaves it (699.01 K,
+  148.48 bar, the composition and latent heat pinned in the test): ω =
+  0.9294, choked at 0.597 of the upwind pressure, **1.472 441 kg/s; the
+  engine agrees to 1e-6**;
+- **a declared leak path**: `leak_to` on the mixed product line loads (it
+  was refused), shut it leaks nothing, punctured by the frontend's command
+  (1 cm²) it leaks above 0.1 kg/s every tick, the destination taking the
+  rest, each member closing at the hole (the solve's residual: 6e-11 the
+  tick it opens).
+
+**Mutations**, each against `gas_liquid_furnace::`: a mixed stream sent to
+the gas nozzle (caught by six tests: the stream's single phase is an error
+there); ω forced to zero on a mixed stream (the hand calculation); the
+load-time `leak_to` refusal put back, and the atmosphere dropped from the
+mixed plant's allowed nodes (the punctured line, each; the burst's
+atmosphere is built at load, so validation never sees it). Four of four
+caught. M92.1's refusal test no longer refuses a leak path (it now loads),
+and names the atmosphere among the allowed nodes. FULL tier 1 543 passed;
+every shipped plant (79) byte-identical on both solvers.

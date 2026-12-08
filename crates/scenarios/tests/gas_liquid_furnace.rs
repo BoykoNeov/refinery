@@ -334,27 +334,174 @@ fn a_lumped_gas_heater_heats_the_hydrogen_before_it_meets_the_oil() {
     );
 }
 
-/// **What M92.2a does not carry is refused by name**: a lumped coil where
-/// liquid reaches it, at load; a hole opening on the mixed line (the tubes
-/// bursting), when it opens.
+/// **A lumped coil where liquid reaches it is refused at load, by name.**
 #[test]
-fn a_lumped_mixed_coil_and_an_open_mixed_hole_are_refused() {
+fn a_lumped_coil_liquid_reaches_is_refused() {
     let e = build(&mix_then_heat("newton", "", 650.0)).err().unwrap();
     assert!(
         e.contains("furnace 'furnace' declaring no coil_cells"),
         "{e}"
     );
-    // Fired at 15 MW the coil passes 402 °C, where the tubes fail: the hole
-    // opens.
-    let hot = mix_then_heat("newton", CELLS, 402.0).replace("duty_mw = 6.0", "duty_mw = 15.0");
+}
+
+/// The hole on the coil's outlet: (the snapshot, its leak [kg/s]).
+fn hole(s: &Snapshot) -> f64 {
+    edge(s, "furnace_out__leak").stream.mass_flow.value()
+}
+
+/// **The tubes burst on the mixed line and it leaks** (M92.2b, docs/DESIGN.md
+/// §89.3), on `solver`: fired at 15 MW the coil passes 402 °C, where its
+/// tubes fail, and its hole opens on hydrogen and oil. Every tick converges;
+/// once open, the hole leaks, the line after it carries the rest, each
+/// member's mass closing at the hole's junction, and the leak burns in the
+/// firebox at the furnace's declared heating value.
+fn burst_leaks(solver: &str) -> Snapshot {
+    let hot = mix_then_heat(solver, CELLS, 402.0).replace("duty_mw = 6.0", "duty_mw = 15.0");
     let mut engine = build(&hot).unwrap();
-    let mut halted = None;
-    for _ in 0..400 {
-        if let Err(e) = engine.tick() {
-            halted = Some(e.to_string());
-            break;
+    let mut burst = None;
+    for t in 1..=20 {
+        engine
+            .tick()
+            .unwrap_or_else(|e| panic!("{solver}: tick {t}: {e}"));
+        let s = engine.snapshot();
+        assert!(s.solver.converged, "{solver}: tick {t} did not converge");
+        let failed = match &node(&s, "furnace").kind {
+            refinery_core::graph::NodeKind::Furnace { tubes, .. } => tubes.state.is_failed(),
+            _ => unreachable!(),
+        };
+        if !failed {
+            assert_eq!(
+                hole(&s),
+                0.0,
+                "{solver}: tick {t}: a shut hole leaks nothing"
+            );
+            continue;
+        }
+        burst.get_or_insert(t);
+        let leak = hole(&s);
+        let into = edge(&s, "furnace_out").stream.mass_flow.value();
+        assert!(
+            leak > 0.5 && leak < into,
+            "{solver}: tick {t}: {leak} of {into} kg/s"
+        );
+        let (up, down, out) = (
+            edge(&s, "furnace_out"),
+            edge(&s, "furnace_out__downstream"),
+            edge(&s, "furnace_out__leak"),
+        );
+        for c in 0..3 {
+            let arrive = up.stream.mass_flow.value() * up.stream.composition.fractions()[c];
+            let leave = down.stream.mass_flow.value() * down.stream.composition.fractions()[c]
+                + out.stream.mass_flow.value() * out.stream.composition.fractions()[c];
+            // To the flow solve's own residual at a node with no volume
+            // (found: 1e-14 on Newton, 1e-12 on the game solver).
+            assert!(
+                (arrive - leave).abs() <= 1e-9 * into,
+                "{solver}: member {c}"
+            );
+        }
+        let fire = node(&s, "furnace").tube_fire_w.unwrap();
+        assert!(
+            (fire - leak * 42.8e6).abs() <= 1e-9 * fire,
+            "{fire} W from {leak} kg/s"
+        );
+    }
+    assert!(
+        burst.is_some_and(|t| t < 15),
+        "{solver}: the tubes burst: {burst:?}"
+    );
+    engine.snapshot()
+}
+
+#[test]
+fn the_tubes_burst_on_the_mixed_line_and_leak_newton() {
+    burst_leaks("newton");
+}
+
+#[test]
+fn the_tubes_burst_on_the_mixed_line_and_leak_simple() {
+    burst_leaks("simple");
+}
+
+/// **The leak is the hand calculation's**, `tools/steptime/prototypes/m92_2/
+/// hand_leak.py`: from the hole's junction as the snapshot leaves it (its
+/// temperature, vapour share, latent heat, composition and pressure, pinned
+/// below), an isenthalpic flash of the mixture at its pressure and at nine
+/// tenths of it gives Leung's ω, and the choked jet through 1 cm² at
+/// `C_d = 0.61` the leak. The snapshot pairs the junction's state with the
+/// flow the NEXT solve gives it, which is what the hand calculation takes.
+#[test]
+fn the_mixed_leak_is_the_hand_calculations() {
+    let s = burst_leaks("newton");
+    let point = node(&s, "furnace_out__leak_point");
+    let out = &edge(&s, "furnace_out__leak").stream;
+    // The state the hand calculation starts from, as the engine leaves it
+    // (to well inside its solve's tolerance).
+    assert!((point.temperature_k - 699.010_050_572_649_7).abs() < 1e-6);
+    assert!((point.pressure_pa - 14_848_186.933_301_445).abs() < 1e-2);
+    assert!((out.latent.unwrap().value() - 20_599.877_313_464_88).abs() < 1e-4);
+    for (found, pinned) in out.composition.fractions().iter().zip([
+        0.190_789_104_776_395_24,
+        0.763_156_419_105_581,
+        0.046_054_476_118_023_82,
+    ]) {
+        assert!((found - pinned).abs() < 1e-12);
+    }
+    assert_eq!(node(&s, "burnout_atmosphere").pressure_pa, 101_325.0);
+    // hand_leak.py on those: ω = 0.929 421, choked at 0.597 043 of the
+    // upwind pressure, v₀ = 0.009 773 6 m³/kg; the leak 1.472 440 981 8 kg/s.
+    let leak = hole(&s);
+    assert!(
+        (leak / 1.472_440_981_800_949_2 - 1.0).abs() < 1e-6,
+        "the engine leaks {leak} kg/s"
+    );
+}
+
+/// **A declared leak path on the mixed line** loads (refused until M92.2b)
+/// and, punctured by the frontend's command, leaks the same jet: the
+/// destination takes the rest, each member closing at the hole.
+#[test]
+fn a_punctured_mixed_line_leaks() {
+    let src = mix_then_heat("newton", CELLS, 650.0).replace(
+        "name = \"product_line\"",
+        "name = \"product_line\"\nleak_to = \"outside\"",
+    ) + "\n[nodes.outside]\ntype = \"atmosphere\"\n";
+    let mut engine = build(&src).unwrap();
+    for _ in 0..10 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(hole_of(&engine.snapshot()), 0.0);
+    let id = edge(&engine.snapshot(), "product_line").id;
+    engine
+        .apply(refinery_core::snapshot::Command::PuncturePipe {
+            edge: id,
+            area: refinery_core::units::SquareMeter(1.0e-4),
+        })
+        .unwrap();
+    for t in 1..=10 {
+        engine.tick().unwrap_or_else(|e| panic!("tick {t}: {e}"));
+        let s = engine.snapshot();
+        assert!(s.solver.converged);
+        let leak = hole_of(&s);
+        assert!(leak > 0.1, "tick {t}: {leak} kg/s");
+        let (up, down, out) = (
+            edge(&s, "product_line"),
+            edge(&s, "product_line__downstream"),
+            edge(&s, "product_line__leak"),
+        );
+        for c in 0..3 {
+            let arrive = up.stream.mass_flow.value() * up.stream.composition.fractions()[c];
+            let leave = down.stream.mass_flow.value() * down.stream.composition.fractions()[c]
+                + out.stream.mass_flow.value() * out.stream.composition.fractions()[c];
+            assert!(
+                // The solve's residual: 6e-11 the tick the hole opens.
+                (arrive - leave).abs() <= 1e-9 * up.stream.mass_flow.value(),
+                "member {c}"
+            );
         }
     }
-    let e = halted.expect("the burst must halt the plant");
-    assert!(e.contains("open on a stream of gas and liquid"), "{e}");
+}
+
+fn hole_of(s: &Snapshot) -> f64 {
+    edge(s, "product_line__leak").stream.mass_flow.value()
 }

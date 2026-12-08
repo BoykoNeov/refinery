@@ -930,10 +930,12 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 /// - **`thermo = "trouton"`**: the liquid cuts' K-values and latent heats.
 /// - **No free water**: the three-state flash of oil, water and vapour takes
 ///   no gas member yet.
-/// - **Supplies, destinations, junctions, control valves and furnaces**
-///   (furnaces since M92.2, docs/DESIGN.md §89.2), and no leak path: a bed, a
-///   separator, a compressor (M92.2–M92.4) and a hole in a two-phase line
-///   with a gas in it are not built yet. A furnace's coil must be in cells
+/// - **Supplies, destinations, the atmosphere, junctions, control valves and
+///   furnaces** (furnaces since M92.2a, docs/DESIGN.md §89.2; the atmosphere
+///   since M92.2b, §89.3): a bed, a separator, a compressor (M92.2c–M92.4)
+///   are not built yet. Holes are admitted since
+///   M92.2b (§89.3): a mixed stream leaks as Leung's two-flash jet, as a
+///   boiling one does. A furnace's coil must be in cells
 ///   wherever liquid reaches it (`require_cells_where_liquid`, once the
 ///   plant's phases are known).
 fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError> {
@@ -961,22 +963,17 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
             def,
             NodeDef::Source { .. }
                 | NodeDef::Sink { .. }
+                | NodeDef::Atmosphere
                 | NodeDef::Junction
                 | NodeDef::Valve { .. }
                 | NodeDef::Furnace { .. }
         ) {
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
-                 supplies, destinations, junctions, control valves and furnaces so far"
+                 supplies, destinations, the atmosphere, junctions, control valves and \
+                 furnaces so far"
             ));
         }
-    }
-    if let Some(pipe) = scenario.pipes.iter().find(|p| p.leak_to.is_some()) {
-        return refuse(format!(
-            "with a leak path on pipe '{}': a hole in a line of gas and liquid is not \
-             modelled yet",
-            pipe.name
-        ));
     }
     Ok(())
 }

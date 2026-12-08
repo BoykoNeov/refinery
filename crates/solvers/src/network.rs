@@ -1988,34 +1988,6 @@ fn compile_edge_at(
     // `finalize`'s back-feed refusal for who.
     if let LeakRole::Orifice { area } = pipe.leak {
         let mut branch = QuadraticBranch::orifice(area.value(), ORIFICE_CD, rho);
-        // A hole in a line of gas and liquid (M92.2, docs/DESIGN.md §89.2):
-        // shut, it compiles closed as any dormant hole does; open, neither law
-        // below is its own (the gas nozzle reads one gas, the boiling jet one
-        // liquid's flash), so it is refused by name rather than misread.
-        if pipe.stream.composition.holds_gas_and_liquid(slate) {
-            if branch.alpha.is_finite() {
-                return Err(SimError::Numerical(format!(
-                    "leak orifice '{}' ({eid:?}) is open on a stream of gas and liquid: a \
-                     hole in such a line is not modelled yet (docs/DESIGN.md §89.2)",
-                    pipe.name
-                )));
-            }
-            return Ok(CompiledEdge {
-                src,
-                tgt,
-                branch,
-                rho,
-                conducts: false,
-                relief_opening_log_slope: 0.0,
-                check_opening_log_slope: 0.0,
-                check_band: None,
-                pump_suction: None,
-                density_slope: None,
-                heated_share: 1.0,
-                pump_two_phase: None,
-                choke: None,
-            });
-        }
         // In GAS service the hole is the isentropic nozzle law (M37,
         // docs/DESIGN.md §41): a hole venting a pressurised gas line to
         // atmosphere chokes above a drop of about half its absolute pressure, and
@@ -2024,7 +1996,10 @@ fn compile_edge_at(
         // branch keeps `beta = 0` and the sign of `dp`, so the back-feed refusal
         // below is unchanged; a dormant hole is returned closed before `γ` is
         // read.
-        if pipe.stream.composition.phase(slate)? == Phase::Gas {
+        // A stream of gas AND liquid is not a gas here (M92.2b, docs/DESIGN.md
+        // §89.3): it takes the two-flash jet below, as a boiling one does.
+        let mixed = pipe.stream.composition.holds_gas_and_liquid(slate);
+        if !mixed && pipe.stream.composition.phase(slate)? == Phase::Gas {
             let comp = &pipe.stream.composition;
             let gamma = comp.mixture_cp(slate).value() / comp.mixture_cv(slate).value();
             if !gamma.is_finite() || gamma <= 1.0 {
@@ -2048,6 +2023,15 @@ fn compile_edge_at(
             // ω jet (M62.4d, docs/DESIGN.md §67.15) wherever its stream boils
             // through it: choked as a boiling jet chokes. A stream that stays
             // liquid to the downstream keeps Torricelli bit for bit.
+            //
+            // A stream of hydrogen and oil (M92.2b, docs/DESIGN.md §89.3)
+            // takes the same jet, its ω from the same two flashes of the
+            // mixture (the gas member's law in them), and always as a stream
+            // already releasing vapour at its upwind pressure (`η_s = 1`):
+            // the mixed flash answers a density there even with every bit of
+            // its gas dissolved, so ω then comes out from what the 10 % drop
+            // releases, and zero — Torricelli, the most a hole passes — where
+            // it releases nothing.
             //
             // A stream that reaches the hole ALL VAPOUR (steam) is an ideal gas
             // through it, the isentropic nozzle a gas hole is (M63.3,

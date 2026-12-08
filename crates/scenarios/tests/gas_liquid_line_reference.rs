@@ -433,8 +433,8 @@ fn a_one_phase_plant_is_the_older_models_bit_for_bit() {
 
 /// **What M92.1 does not carry is refused at load, by name**: a supply of
 /// gas and liquid, any unit but a supply, a destination, a junction, a
-/// control valve and (since M92.2) a furnace, a leak path, free water,
-/// another thermo model; and a law
+/// control valve, (since M92.2) a furnace and (since M92.2b, a hole now
+/// leaking) the atmosphere; free water, another thermo model; and a law
 /// on a plant that would not read it, or naming no gas.
 #[test]
 fn what_the_mixed_line_does_not_carry_is_refused() {
@@ -457,7 +457,7 @@ fn what_the_mixed_line_does_not_carry_is_refused() {
             "[nodes.mix]\ntype = \"junction\"",
             "[nodes.mix]\ntype = \"tank\"\narea_m2 = 1.0\nheight_m = 5.0\ninitial_level_m = 2.0\ntemperature_c = 375.0\ncomposition = { gas_oil = 1.0 }",
         ),
-        "supplies, destinations, junctions, control valves and furnaces",
+        "supplies, destinations, the atmosphere, junctions, control valves and furnaces",
     );
     refused(
         base.replace("thermo = \"trouton\"", "thermo = \"constant\""),
@@ -473,12 +473,5 @@ fn what_the_mixed_line_does_not_carry_is_refused() {
     refused(
         base.replacen("gas = \"hydrogen\"", "gas = \"gas_oil\"", 1),
         "is not a gas component",
-    );
-    refused(
-        base.replace(
-            "name = \"product_line\"",
-            "name = \"product_line\"\nleak_to = \"product\"",
-        ),
-        "leak path",
     );
 }

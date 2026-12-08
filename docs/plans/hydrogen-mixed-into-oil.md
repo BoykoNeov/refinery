@@ -218,7 +218,7 @@ and why, before changing it.
   component, energy); both solvers agree; a hand calculation of the split.
   Every shipped plant byte-identical.
 
-- [ ] **M92.2 a furnace and a bed on a mixed line.** *(M92.2a, the furnace, landed 2026-12-08, DESIGN §89.2: a coil in cells wherever liquid reaches it, a lumped hydrogen heater allowed, an open hole in a mixed line halting by name pending the user; M92.2b the bed next.)*
+- [ ] **M92.2 a furnace and a bed on a mixed line.** *(M92.2a, the furnace, landed 2026-12-08, DESIGN §89.2: a coil in cells wherever liquid reaches it, a lumped hydrogen heater allowed, an open hole in a mixed line halting by name pending the user; M92.2b, the mixed leak, landed 2026-12-08, DESIGN §89.3: Leung's jet from two flashes of the mixture, the hydrogen isothermal in it, 9.3 % under the isentropic case on the test hole (DEFERRED B68); M92.2c the bed next.)*
   *Asked 2026-12-08 after M92.2a, the user's answers:* **(5) the hydrogen
   the bed consumes goes INTO the products the same tick** (taken from the
   stream's hydrogen, total mass kept; over §64.11's pressure-driven sink,
