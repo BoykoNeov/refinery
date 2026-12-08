@@ -12174,8 +12174,39 @@ it inside the bigger plant.
   at 375 °C), at half and 1.5 times it; the user chose **8 m³ at that
   hydrogen** (19 % of the gas oil cracked, 11 K of preheat before it runs
   away; half the hydrogen runs it away on the calm day).
-- [ ] **M91.5** — the plant, `scenarios/crude_unit_hydrocracker.toml`, and
-  its stories.
+- [x] **M91.5** — the plant — **landed 2026-12-08** (DESIGN §88.5):
+  `scenarios/crude_unit_hydrocracker.toml` and its five stories (the calm
+  day, the crude furnace fired harder, the crude feed halved, the cooling
+  water lost, the bed's trip), both solvers; no engine change. Settled the
+  loop passes 2.06 kg/s, so the bed's room is 9.8 K, not M91.4's 11; the
+  user kept 8 m³ (2026-12-08). The loop keeps its own flare: joined to the
+  drum plant's, the plant is refused (a gas system joined to a liquid one,
+  §3a), which opened M92.
 - [ ] **M91.6** — the column and reactor screens on the joined plant; the
-  map's layout.
-- [ ] **M91.7** — the key range.
+  map's layout. *Paused for M92* (the user, 2026-12-08); resumes after it,
+  on the plant the user picks then.
+- [ ] **M91.7** — the key range. *Paused for M92.*
+
+## M92 — hydrogen mixed into the oil: gas and liquid in one stream, a selectable part; plan `docs/plans/hydrogen-mixed-into-oil.md`
+
+Taken 2026-12-08, after M91.5. The joined plant's hydrogen loop could not
+vent to the crude unit's flare because the engine keeps every connected part
+of a plant all-gas or all-liquid (DESIGN §3a). Of three ways to lift that (a
+shared flare, a shared flare header pipe, hydrogen really mixed into the
+oil), the user chose the third: the recycle hydrogen joining the oil before
+the furnace, one pressure through the bed, a high-pressure separator
+splitting them again. A part a plant selects; no working plant changes;
+then a new plant. Ledger rows B3 (a gas member with liquid cuts), B11 (a
+pressurised two-phase drum), D14, D16.
+
+- [ ] **M92.0** — the study: the oil evaporating into the hydrogen by the
+  engine's own equilibrium; how much hydrogen dissolves (a published
+  source); the engine paths a mixed stream reaches; how the oil reaches
+  150 bar on the joined plant; the cost of the flash in the flow solve.
+  Questions to the user after it.
+- [ ] **M92.1** — the mixed stream in a line (a junction, pipes, valves).
+- [ ] **M92.2** — a furnace and a bed on a mixed line (a trickle bed).
+- [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).
+- [ ] **M92.4** — the loop closed: a standalone mixed hydrocracker plant.
+- [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room
+  and the five stories measured again).

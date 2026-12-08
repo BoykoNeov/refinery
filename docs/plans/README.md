@@ -25,6 +25,7 @@ change and no decision.
 | 7 | [objectives-and-alarms.md](objectives-and-alarms.md) — ANSWERED 2026-11-19: a sandbox now (A), an operator's game later (B), a builder's much later (C) | everything | — | B's pieces when the user opens them |
 | 8 | [column-pressure-from-physics.md](column-pressure-from-physics.md) — asked 2026-11-23: the column's pressure a state held by a controller, levels switchable | `core`, `solvers`, a new plant | several milestones | ANSWERED 2026-11-23 (forks A–D) |
 | 9 | [crude-unit-hydrocracker.md](crude-unit-hydrocracker.md) — asked 2026-12-08 (M91): the first joined-up plant, the crude unit's gas oil feeding a hydrocracker bed | a new plant, probes, two screens | several slices | four choices before M91.1 |
+| 10 | [hydrogen-mixed-into-oil.md](hydrogen-mixed-into-oil.md) — asked 2026-12-08 (M92): gas and liquid in one stream, the hydrogen joining the oil before the furnace, a high-pressure separator, a selectable part | `core`, `solvers`, `scenarios`, two new plants | several milestones | after the study (M92.0) |
 
 ## Rules for whoever carries one out
 

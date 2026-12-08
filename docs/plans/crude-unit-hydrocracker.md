@@ -174,7 +174,12 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   §3a). Spread: furnace +20 K → bed +5 K, 5.4 K of room left; feed halved →
   bed +18 K, settling; water lost 2 min → bed −4 K, then +4.7 K ten minutes
   later; the bed's trip → the crude unit as its calm twin, within the flow solve's tolerance.
-- **M91.6 the screens.** The column screen and the reactor screen each find
+  *Answered by the user (2026-12-08)*: **8 m³ kept** (over re-probing a
+  smaller bed or more hydrogen for the old 11 K of room). Asked then about
+  the flare refusal, the user chose to lift it the large way: hydrogen
+  mixed into the oil, M92 (`docs/plans/hydrogen-mixed-into-oil.md`), first;
+  M91.6 and M91.7 resume after it.
+- **M91.6 the screens** (paused for M92, the user 2026-12-08). The column screen and the reactor screen each find
   their unit inside the joined plant, Enter on the map handing the running
   plant between them (M84); the map's layout file. Unmeasured keys marked,
   not locked (the user's rule).
