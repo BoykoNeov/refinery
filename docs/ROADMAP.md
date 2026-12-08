@@ -12162,8 +12162,12 @@ it inside the bigger plant.
   beds; the holes on their outlets leak off it (the user's pick), the pipes
   after a hole carrying the rest, nothing if it takes all; the column
   untouched; every plant byte-identical.
-- [ ] **M91.3** — hydrogen beside the crude: the loop on a draw-line bed,
-  hydrogen and water in a crude slate under the column's heat model.
+- [x] **M91.3** — hydrogen beside the crude — **landed 2026-12-08** (DESIGN
+  §88.3): a line bed in its hydrogen loop, one refusal lifted (the bed and
+  its pass already swept as one, the pass's pipes not the line's); the
+  joined slate (the cuts, then light ends, hydrogen, water) at zero leaves
+  the drum plant bit-identical; nothing of the loop reaches the column;
+  every plant byte-identical.
 - [ ] **M91.4** — the bed's window at its new size (a probe; the size put
   to the user).
 - [ ] **M91.5** — the plant, `scenarios/crude_unit_hydrocracker.toml`, and

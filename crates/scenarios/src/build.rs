@@ -5791,15 +5791,17 @@ fn resolve_loop_lines(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Result
     Ok(())
 }
 
-/// Resolve every draw whose outlet is a pump or a cooler into its LINE — the
-/// pipes from the column through pumps, coolers and check valves (M86.3,
-/// docs/DESIGN.md §84.3) to a product store (M62.4b, §67.13) — and refuse, by
-/// name, a line that is not one.
+/// Resolve every draw whose outlet is not its store into its LINE — the pipes
+/// from the column through pumps, coolers and check valves (M86.3,
+/// docs/DESIGN.md §84.3), furnaces and catalyst beds (M91.2, §88.2; a bed in
+/// its hydrogen loop since M91.3, §88.3) to a product store (M62.4b, §67.13) —
+/// and refuse, by name, a line that is not one.
 ///
 /// Each node on a line has one pipe in and one out (`validate_degrees`), each
 /// pipe declared from upstream to downstream, so the walk is the outlet pipe of
-/// each node in turn. Refused: a line through any other kind (a junction, a
-/// valve — and the junction a leak path's split puts on a pipe); a pipe stored
+/// each node in turn. Refused: a line through any other kind (a junction other
+/// than a hole's that vents to the outside, a valve); a furnace whose coil has
+/// cells; a pipe stored
 /// against the flow; a line pump declaring `npsh_required_m`, whose model reads
 /// the flow solve's state of its inlet, which a pinned pump has none of. Its gas
 /// pocket reads the march's two-phase state (`network::march_draw_lines`).
@@ -5856,16 +5858,7 @@ fn resolve_draw_lines(graph: &mut PlantGraph) -> Result<(), SimError> {
                     // A furnace heating the line and a catalyst bed reacting
                     // it, at the draw's flow (M91.2, docs/DESIGN.md §88.2).
                     NodeKind::Furnace { .. } => {}
-                    NodeKind::BedReactor { .. } => {
-                        if graph.hydrogen_pass_of(at).is_some() {
-                            return Err(SimError::Scenario(format!(
-                                "catalyst bed '{name}' is on the draw line of column \
-                                 '{column_name}' and has a hydrogen pass: a bed in its \
-                                 hydrogen loop on a draw line is not built yet (M91.3, \
-                                 docs/DESIGN.md §88.2)"
-                            )));
-                        }
-                    }
+                    NodeKind::BedReactor { .. } => {}
                     NodeKind::CoilCell { furnace } => {
                         return Err(SimError::Scenario(format!(
                             "furnace '{}' is on the draw line of column '{column_name}' and \

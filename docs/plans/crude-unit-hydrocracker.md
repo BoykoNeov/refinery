@@ -133,11 +133,16 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   reaches there, the pipes after it carry the draw less the leak, nothing
   if the hole takes it all (the line's end valve then shut); the column's
   own solve untouched.
-- **M91.3 hydrogen beside the crude.** The hydrogen loop (§64) on a bed whose
+- **M91.3 hydrogen beside the crude — DONE 2026-12-08 (DESIGN §88.3).** The hydrogen loop (§64) on a bed whose
   oil comes down a draw line, and `hydrogen`/`water` in a crude slate under
   the column's heat model (`trouton`, `heat_balance`): probe that the column
   runs unchanged with them at zero (Trouton's rule on a component boiling at
   −253 °C), and what reaches the column if any does.
+  *Found (2026-12-08)*: one refusal lifted, nothing else; the slate fixed
+  for M91.5 as the cuts, then `light_ends`, `hydrogen`, `water` (at zero,
+  the drum plant bit-identical); nothing reaches the column, by
+  construction. The drum plant already has a node `flare`: M91.5 decides
+  whether the loop's depressuring vents to it.
 - **M91.4 the bed's window at its new size.** A probe (not a test, under
   `tools/steptime/prototypes/m91_4/`): the bed on the new model fed the
   drum plant's gas oil as it leaves the column, at its ~15 kg/s, with its

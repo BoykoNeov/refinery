@@ -34136,7 +34136,7 @@ anything downstream is swept), so a bed's residence time is its catalyst's
 volume of the DRAW and a furnace heats the draw. Refused by name, not built:
 a furnace whose coil has cells (a coil marched cell by cell; a plain furnace
 is enough for the joined plant's ~9 K preheat), and a bed with a hydrogen
-pass (M91.3's).
+pass (M91.3's; lifted there, §88.3).
 
 **The blocker was the holes.** Every furnace and every bed carries a hole on
 its outlet pipe, dormant until its tubes burst or its wall fails (§42,
@@ -34201,7 +34201,7 @@ and the leak burns at its heating value. The line's pump stopped with a hole
 open: the draw cut to what the hole takes, the tank getting nothing, the
 residue draw carrying the rest. A celled furnace on a line refused. Not
 tested: the refusal of a bed with a hydrogen pass (it needs the hydrogen
-loop beside a column; M91.3 replaces it). M62.4b's refusal test now loads a
+loop beside a column; M91.3 lifted it, §88.3). M62.4b's refusal test now loads a
 declared hole on a line (refused until this slice). Nine mutations: eight
 caught (the cap removed; the line's flow not reduced past a hole, in the
 write and in the march; the empty line not counted as reaching; the capped
@@ -34223,3 +34223,79 @@ its friction stayed booked, against §67.13's `Φ = 0` on a draw line — up to
 The four plants with check valves on their lines moved on both solvers
 (`crude_unit_pumps_grade`, `_lifted`, and their holdup twins), the move
 approved and their baselines refreshed; every other plant byte-identical.
+
+### 88.3 M91.3 — a bed in its hydrogen loop on a draw line, and hydrogen in a crude slate (2026-12-08)
+
+**The engine change is one refusal lifted.** M91.2 refused a line bed with a
+hydrogen pass by name (`resolve_draw_lines`). Probed with the refusal taken
+out, everything the loop needs already held on a line:
+
+- **The bed and its pass are still swept as one vertex** (`sweep_partner`,
+  §64.10 correction 1). The line write gives the bed the draw when the column
+  separates; the pass's inflow comes from the flow solve; both are known when
+  the vertex steps. Checked every tick: the bed's hydrogen heat is THIS
+  tick's inflow's, `ṁ·c_p·(T_in − T_bed)`, to 1e-14 in the probe, against a
+  1 % miss had it read the tick before (the gas heater's loop moves the inlet
+  each tick, so a lag would show).
+- **The pass's pipes are not line pipes.** A pipe is a line's only if it is
+  in a column's line list (`is_draw_line_edge`), and the walk never leaves
+  the bed by its pass. The loop is solved as before, at its own pressure.
+- **The wall's two holes** (§64.7): the oil's is on the line and leaks off
+  it (M91.2); the hydrogen's is on the pass's outlet, in the loop.
+- **Stopping the line** (its pump stopped) leaves a bed swept by its
+  hydrogen, as §64.7 has it: the trap of a bed at no flow (§62.10) does not
+  close.
+
+**The slate.** The joined plant's slate is the crude's six cuts, then the
+cracker's gas cut `light_ends` (−10 °C), the loop's `hydrogen` (a gas,
+−252.87 °C) and its cooling `water`, in that order, so every shipped index
+keeps its place. With the three at zero the drum plant
+(`crude_unit_overhead`) runs as shipped to the bit, every tick, on both
+solvers (1 500 ticks probed, 600 in the test), and so does the crude unit
+(3 000 ticks probed): the column's heat model (`trouton`, `heat_balance`)
+never sees them. Each is a zero term in every sum, and Trouton's rule on a
+20 K boiler still gives a finite vapour pressure (`ln p` near 10 at 600 K).
+
+**What reaches the column: nothing, by construction.** A line runs one way,
+from the column to its store. The oil and the hydrogen keep their own
+streams through the bed, sharing only its temperature (§64.2's compromise).
+The hydrogen the bed consumes leaves the books at the pass (§64.11), and the
+oil gains none of it. So no pipe on the crude unit's side ever carries
+hydrogen or water (checked every tick, to exactly zero). **Untested**, and
+not needed by the joined plant: a column fed hydrogen (Trouton's rule would
+put it all in the vapour at once).
+
+**Measured** on the test plant (the crude unit's gas oil down M91.2's line,
+its 5 m³ bed cracking the crude's cuts in `hydrocracker_hydrogen.toml`'s
+loop, the loop's valve at Kv 20, its gas heater at 375 °C), Newton, 10 s in:
+the column draws 14.50 kg/s; 2.16 kg/s of hydrogen at 150 bar; the bed's
+factor 0.984 at 379.6 °C; 0.33 MW of reaction heat, 0.31 MW carried away by
+the hydrogen; 0.019 kg/s consumed; the gas oil 72.1 % of the draw in,
+67.2 % out, 0.2 % light ends formed, the residue through untouched. The game
+solver agrees to six figures. With the line's pump stopped, a bed loaded at
+450 °C cools about 7 K in 30 s toward its hydrogen (the line still passes
+about 1e-4 kg/s, §84.2's short line). A light bed warmed past its wall by
+420 °C hydrogen: 1.9 kg/s of oil leaks off the line and 0.37 kg/s of
+hydrogen out of the loop, a 125 MW fire. Also probed, not tested: the same
+line bed in its loop on the drum plant, 1 200 ticks on both solvers, its
+loop's flare renamed (the drum plant has a `flare` already; whether the
+joined plant's loop vents to it is M91.5's).
+
+**Checked** (`scenarios/tests/draw_line_hydrogen.rs`, both solvers): the
+drum plant with the three members at zero, every snapshot leaf to the bit
+for 600 ticks (`slow_`, 6.6 s). The calm line bed in its loop, every tick:
+every line pipe carries the draw to the bit; the factor is the pass's
+pressure to the half, to the bit (the order read through `black_box`,
+§64.10); the hydrogen's heat is its own inflow's to 1e-9; the oil and the
+hydrogen leave at the bed's temperature to the bit; the consumption is the
+pass's net inflow; nothing of the loop is on the crude unit's side; at the
+end the gas oil cracked, light ends formed, the residue through to 1e-9.
+The line's pump stopped: the bed cools toward its hydrogen every tick. The
+wall failing: both holes leak, the tank takes exactly the draw less the
+oil's leak and gains exactly what its pipe carried, the fire burns both
+leaks at their heating values (42.8 and 119.96 MJ/kg). Four mutations, all
+caught: the refusal put back; the bed and its pass not paired in the sweep;
+the wall's hydrogen hole never opening; the factor forced to one. (The last
+was first aimed at `hydrogen_pass_of`, which the sweep does not read the
+factor through: it changed nothing, and was moved to where the sweep takes
+the pass's kinetics.) Every shipped plant byte-identical on both solvers.

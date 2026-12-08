@@ -93,6 +93,8 @@ mod declined_hold_reference;
 mod dissipation_reference;
 #[path = "draw_line_check_valve.rs"]
 mod draw_line_check_valve;
+#[path = "draw_line_hydrogen.rs"]
+mod draw_line_hydrogen;
 #[path = "draw_line_units.rs"]
 mod draw_line_units;
 #[path = "dry_fired_reference.rs"]
