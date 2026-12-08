@@ -36,6 +36,15 @@ Findings: `tools/steptime/prototypes/m92_0/FINDINGS.md`.
   reached, stop and ask (do not fit the figure by eye and call it the
   paper's law). Study item 2: about 13–22 g/s dissolves at the separator
   against 61 g/s consumed.
+  *Read 2026-12-08 (FINDINGS §2b)*: the per-compound fits reproduce the
+  paper; its bulk-property correlation does not, so it is not used; the law
+  breaks above about 310 °C. **The user (2026-12-08): above a compound's
+  hottest measured temperature, hold the solubility at that temperature**
+  (Fig. 2's hottest points: dodecane 137.75 °C, octadecane and eicosane
+  150.05 °C, for the paraffins that stand in for our cuts: kerosene →
+  dodecane, diesel → octadecane, gas oil and heavier → eicosane). Each
+  cut's hold temperature is per-cut data in the plant file, one number to
+  change.
 - **(b) Both layouts, a plant's choice** ("since both variants appear in
   real life, do both, togglable in custom plants, separate plants for
   demonstration if needed"):

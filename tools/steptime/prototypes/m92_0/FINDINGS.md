@@ -157,7 +157,7 @@ spreadsheets (open access):
   structural correlation (eqs. 6–8) needs aromatic/naphthenic/paraffinic
   carbon shares our cuts do not carry.
 - **The law breaks above about 310 °C.** The data behind it runs
-  22–198 °C (Fig. 2; the alkanes only to 150 °C), 2–28 MPa. With c
+  22–198 °C (Fig. 2; the alkanes only to 100–150 °C), 2–28 MPa. With c
   negative, `a + c·T` crosses zero at 309 °C (octadecane), 317 °C
   (eicosane), 318 °C (dodecane); above that, as the pressure goes to zero
   the solubility tends to `−(a + c·T)/b`, not to zero: **octadecane at the
@@ -165,8 +165,10 @@ spreadsheets (open access):
   15 MPa it gives 0.57–0.61. So at the furnace outlet and the bed the law
   is not stretched but broken, and a depressuring story would show it.
 - **One rule the paper does not give, sized**: hold the temperature at the
-  top of the compound's data (150 °C for the alkanes) above it. Then at
-  395 °C and 15 MPa x = 0.16–0.22, and at 2 bar 0.003–0.004, going to zero
+  top of the compound's data above it (Fig. 2's hottest points: heptane
+  99.85 °C, octane 100, decane 150.05, dodecane 137.75, octadecane and
+  eicosane 150.05). Then at 395 °C and 15 MPa x = 0.16–0.22, and at 2 bar
+  0.003–0.004, going to zero
   with the pressure as it should. Real solubility keeps rising with
   temperature (the paper's own trend; Cai, Shaw & Chung's gas oils to
   380 °C, unread), so the held rule likely underestimates in the bed.
@@ -179,6 +181,9 @@ spreadsheets (open access):
   the flash as `K = H(x, T)/P`, which depends on x, so the flash needs an
   inner solve. The paper uses the total pressure; at the separator, where
   the vapour is nearly all hydrogen, the two agree.
+
+The numbers above are `guo.py`'s (beside this file; the constants copied
+from mmc1.xlsx).
 
 ## 3. The engine paths a mixed stream reaches
 
