@@ -131,6 +131,55 @@ dissolving. A published law would be a second K-value path for a gas
 member, with its constants (from the supporting information, once read)
 and a heat of solution (small; none found yet).
 
+### 2b. The supporting information, read (M92.1's first step, 2026-12-08)
+
+The user chose "hydrogen dissolves, by the published law". Its two
+spreadsheets (open access):
+[mmc1.xlsx](https://ars.els-cdn.com/content/image/1-s2.0-S1995822621001151-mmc1.xlsx)
+(the constants) and
+[mmc2.xlsx](https://ars.els-cdn.com/content/image/1-s2.0-S1995822621001151-mmc2.xlsx)
+(the diesel's 320-odd molecules and their shares, not needed here).
+
+- **The 15 per-compound fits (a, b, c) reproduce the paper's own Fig. 2.**
+  Octadecane: a = 97.852, b = 85.433, c = −0.31686; at 15 MPa
+  x = 0.169 at 75 °C and 0.218 at 150 °C, against the figure's 0.16 and
+  0.21. The heavy alkanes: dodecane (142.25, 102.22, −0.4479), eicosane
+  (117.56, 97.048, −0.3711). So **the separator estimate above stands, now
+  from the constants**: at 65 °C and 15 MPa, x = 0.12 (dodecane), 0.164
+  (octadecane), 0.14 (eicosane).
+- **The printed bulk-property correlation (eqs. 3–5: a, b, c from the boiling
+  point, specific gravity and molar mass, the form that would suit our
+  boiling cuts) does not reproduce the paper's own per-compound fits.** As
+  printed, with the spreadsheet's k's, it gives a ≈ 10⁵ (the fits:
+  100–600). Swapping two columns makes a and c come out within 10–20 %, but
+  b never comes closer than about 25 % rms, whatever the exponents. A
+  guessed repair would be my fit, not the paper's: **not used**. The
+  structural correlation (eqs. 6–8) needs aromatic/naphthenic/paraffinic
+  carbon shares our cuts do not carry.
+- **The law breaks above about 310 °C.** The data behind it runs
+  22–198 °C (Fig. 2; the alkanes only to 150 °C), 2–28 MPa. With c
+  negative, `a + c·T` crosses zero at 309 °C (octadecane), 317 °C
+  (eicosane), 318 °C (dodecane); above that, as the pressure goes to zero
+  the solubility tends to `−(a + c·T)/b`, not to zero: **octadecane at the
+  bed's 395 °C would keep 32 % hydrogen dissolved at zero pressure**. At
+  15 MPa it gives 0.57–0.61. So at the furnace outlet and the bed the law
+  is not stretched but broken, and a depressuring story would show it.
+- **One rule the paper does not give, sized**: hold the temperature at the
+  top of the compound's data (150 °C for the alkanes) above it. Then at
+  395 °C and 15 MPa x = 0.16–0.22, and at 2 bar 0.003–0.004, going to zero
+  with the pressure as it should. Real solubility keeps rising with
+  temperature (the paper's own trend; Cai, Shaw & Chung's gas oils to
+  380 °C, unread), so the held rule likely underestimates in the bed.
+- **The cuts have no model compound of their own**: the nearest by boiling
+  point would stand in (kerosene → dodecane, diesel → octadecane, gas oil →
+  eicosane); the naphthas lighter than the paper's C7–C10 fits are fine,
+  the residue (560 °C) has none (eicosane, 343 °C, is the heaviest).
+- **For the flash, later**: the law gives x from a pressure (`P* = H(x, T)·x`),
+  not a ratio. Taking P* as the hydrogen's partial pressure y·P, it enters
+  the flash as `K = H(x, T)/P`, which depends on x, so the flash needs an
+  inner solve. The paper uses the total pressure; at the separator, where
+  the vapour is nearly all hydrogen, the two agree.
+
 ## 3. The engine paths a mixed stream reaches
 
 **The root of it**: a stream's phase today is a property of its
