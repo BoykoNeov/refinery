@@ -1,0 +1,730 @@
+# M91.5 plant: the first joined-up plant, a crude unit's gas oil cracked in a
+# hydrocracker bed (docs/DESIGN.md §88.5, plan
+# docs/plans/crude-unit-hydrocracker.md).
+#
+#   crude -> furnace -> column -> naphtha, kerosene, diesel, residue tanks
+#                         |
+#                         gas oil -> gas_oil_pump -> gas_oil_heater -> gas_oil_bed -> gas_oil_tank
+#                                                                        ||
+#   separator -> compressor -> loop_valve -> gas_heater -> pass (the bed's hydrogen) -> gas_cooler -> separator
+#   makeup -> makeup_valve -> separator;  separator -> vent_valve -> h2_flare
+#
+# THE CRUDE UNIT is `crude_unit_overhead.toml` (M90.2) unchanged, every number
+# and name, but for its gas oil: drawn from the same tray at the same ratio,
+# it now leaves down a draw line (M91.2, §88.2) instead of to its tank.
+#
+# THE SLATE is the drum plant's six cuts, then `light_ends` (the cracker's gas
+# cut), `hydrogen` and `water` (the loop's gas and cooling water), in that
+# order: with the three at zero the drum plant runs as shipped to the bit
+# (M91.3, §88.3), and none of them ever reaches the column (a line runs one
+# way; the oil and the hydrogen share only the bed's temperature, §64.2).
+#
+# THE LINE (M91.2): a pump lifting the draw, a small plain furnace (0.3 MW at
+# fixed firing, about 9 K of preheat), the bed, a rundown 40 m up to the gas
+# oil tank. Round GAME values, M91.2's test plant's.
+#
+# THE BED (M91.1, M91.4): 8 m³ of catalyst, the user's pick (2026-12-08) from
+# the M91.4 probe's window table (tools/steptime/prototypes/m91_4/), its heat
+# capacity the shipped bed's 1.5 MJ/K per m³; Song 2017's four lumps over the
+# crude's own cuts (`hydrocracking_cuts`, §88.1: the cut points 30, 180 and
+# 370 °C are CHOSEN common refinery cut points; the residue is not cracked).
+# Its wall fails at 550 °C, a round GAME value (as every shipped bed).
+#
+# THE HYDROGEN LOOP is `hydrocracker_hydrogen.toml`'s (M59): a recycle
+# compressor, the loop valve wide open (Kv 20), the gas heater holding 375 °C,
+# the separator at 150 bar on its makeup; the rate factor (p/p_ref)^0.5 a GAME
+# value (§64.1). Settled it passes 2.06 kg/s (M91.4 read 2.15 before the
+# separator had warmed); the bed rests at 395.4 °C, 12 K over its oil,
+# cracking a fifth of the gas oil. Its room before it runs away, by M91.4's
+# balance at the settled inputs: 9.8 K on the oil's inlet, 9.5 K on the gas
+# heater (M91.4 read 11 and 10.5 at 2.15 kg/s).
+#
+# LOADED AT REST: the bed, both furnaces' coils, the gas heater's duty and
+# loop, the separator's temperature and the makeup's valve and loop are the
+# values measured settled (an hour) on this file without its trip: the bed
+# moves less than 0.05 K in its first ten minutes.
+#
+# THE TRIP is `hydrocracker_hydrogen.toml`'s: at 420 °C on the bed it opens the
+# depressuring valve and shuts the makeup. Probed (§88.5): the gas heater
+# pushed 30 K past its setpoint, the bed trips 8.4 minutes later, turns at about
+# 444 °C and is back under 390 °C within the hour; untripped its wall fails
+# about 39 minutes after the push. The loop vents to its own flare: the drum
+# plant's `flare` is on the crude unit's liquid side, and a gas system joined
+# to it is refused (§3a).
+#
+# What spreads, and how far (the stories of crates/scenarios/tests/
+# crude_unit_hydrocracker.rs): the crude furnace fired 20 K harder warms the
+# draw 5 K and the bed 6 K, settling under the trip with 5.4 K of room left;
+# the crude feed halved hands the bed hotter, heavier oil for twice as long
+# and it warms about 18 K, settling; the column's cooling water lost for two
+# minutes lifts its relief and lightens the draw, the bed cooling 4 K, then the
+# refilling column sends it hot, heavy oil and the bed warms 4.7 K over its
+# rest ten minutes later before turning back; the bed's trip never reaches
+# back into the crude unit.
+
+[meta]
+name = "crude_unit_hydrocracker"
+description = "The drum plant's crude unit with its gas oil cracked: drawn off the column, it is pumped through a small furnace into a hydrocracker bed swept by its own hydrogen loop, and the cracked oil runs to a tank. Upsets in the crude unit reach the bed (a hotter furnace or a halved feed warms it); a trip at 420 °C on the bed vents the hydrogen and saves it; nothing the bed does reaches back into the column."
+
+[simulation]
+dt = 0.1
+
+[[components]]
+name = "light_naphtha"
+tb_c = 70.0
+molar_mass_kg_per_mol = 0.095
+density_kg_per_m3 = 680.0
+cp_j_per_kg_k = 2200.0
+
+[[components]]
+name = "heavy_naphtha"
+tb_c = 150.0
+molar_mass_kg_per_mol = 0.13
+density_kg_per_m3 = 750.0
+cp_j_per_kg_k = 2100.0
+
+[[components]]
+name = "kerosene"
+tb_c = 220.0
+molar_mass_kg_per_mol = 0.17
+density_kg_per_m3 = 800.0
+cp_j_per_kg_k = 2050.0
+
+[[components]]
+name = "diesel"
+tb_c = 300.0
+molar_mass_kg_per_mol = 0.22
+density_kg_per_m3 = 850.0
+cp_j_per_kg_k = 2000.0
+
+[[components]]
+name = "gas_oil"
+tb_c = 380.0
+molar_mass_kg_per_mol = 0.3
+density_kg_per_m3 = 900.0
+cp_j_per_kg_k = 1950.0
+
+[[components]]
+name = "residue"
+tb_c = 560.0
+molar_mass_kg_per_mol = 0.55
+density_kg_per_m3 = 980.0
+cp_j_per_kg_k = 1850.0
+
+[[components]]
+name = "light_ends"
+tb_c = -10.0
+molar_mass_kg_per_mol = 0.050
+density_kg_per_m3 = 550.0
+cp_j_per_kg_k = 2300.0
+
+[[components]]
+name = "hydrogen"
+phase = "gas"
+tb_c = -252.87
+molar_mass_kg_per_mol = 0.002016
+cp_j_per_kg_k = 14300.0
+
+[[components]]
+name = "water"
+tb_c = 100.0
+molar_mass_kg_per_mol = 0.018015
+density_kg_per_m3 = 998.0
+cp_j_per_kg_k = 4180.0
+
+[fidelity]
+flow = "newton"
+thermo = "trouton"
+separation = "heat_balance"
+reactions = "hydrocracking_cuts"
+boiloff = "none"
+column_pressure = "controlled"
+condenser_rating = "zones"
+overhead_drop = "lumped"
+
+[nodes.crude_source]
+type = "source"
+pressure_bar = 40.0
+temperature_c = 270.0
+composition = { light_naphtha = 0.08, heavy_naphtha = 0.14, kerosene = 0.16, diesel = 0.20, gas_oil = 0.14, residue = 0.28 }
+
+[nodes.feed_valve]
+type = "valve"
+kv = 250.0
+opening = 0.51323298998629485
+
+[nodes.furnace]
+type = "furnace"
+duty_mw = 20.0
+coil_heat_capacity_mj_per_k = 45.0
+coil_ua_kw_per_k = 600
+coil_temperature_c = 359.5
+flame_temperature_c = 1951.1
+tube_failure_c = 550.0
+tube_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 42.686
+
+[nodes.column]
+type = "column"
+pressure_bar = 1.23
+draws = [
+    { outlet = "naphtha_tank", stage = 0, draw_ratio = 0.22 },
+    { outlet = "kerosene_tank", stage = 4, draw_ratio = 0.16 },
+    { outlet = "diesel_tank", stage = 7, draw_ratio = 0.2 },
+    { outlet = "gas_oil_pump", stage = 10, draw_ratio = 0.14 },
+    { outlet = "residue_tank", stage = 13 },
+]
+
+[nodes.column.cascade]
+stages = 13
+feed_stage = 11
+reflux_ratio = 4.0
+holdup = { drum_m3 = 18.7, base_m3 = 115.4, reboiler = "held", steel = "derived" }
+condenser_limit = { margin = 0.15, coolant_c = 35.0, water_flow_kg_per_s = 1000.0, overhead_m3 = 100.0, overhead_drop_bar = 0.57, relief = { valve = "column_psv" } }
+trays = [
+    { from = 1, to = 2, diameter_m = 5.9, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.10, downcomer_share = 0.18, clearance_m = 0.045, passes = 4 },
+    { from = 3, to = 5, diameter_m = 7.3, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.15, downcomer_share = 0.22, clearance_m = 0.045, passes = 4 },
+    { from = 6, to = 8, diameter_m = 8.4, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.15, downcomer_share = 0.24, clearance_m = 0.045, passes = 4 },
+    { from = 9, to = 10, diameter_m = 8.5, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.12, downcomer_share = 0.18, clearance_m = 0.045, passes = 4 },
+    { from = 11, to = 11, diameter_m = 7.0, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.12, downcomer_share = 0.18, clearance_m = 0.045, passes = 4 },
+    { from = 12, to = 12, diameter_m = 8.5, spacing_m = 0.76, weir_height_m = 0.05, hole_diameter_m = 0.005, hole_area_share = 0.15, downcomer_share = 0.28, clearance_m = 0.045, passes = 4 },
+]
+loops = [
+    { draw_stage = 4, return_stage = 3, outlet = "kero_pa_pump", flow_kg_per_s = 85.0, return_temperature_c = 150.0, cooler_capacity_mw = 30.0, start_duty_mw = 15.0 },
+    { draw_stage = 7, return_stage = 6, outlet = "diesel_pa_pump", flow_kg_per_s = 95.0, return_temperature_c = 215.0, cooler_capacity_mw = 30.0, start_duty_mw = 15.0 },
+    { draw_stage = 10, return_stage = 9, outlet = "gas_oil_pa_pump", flow_kg_per_s = 65.0, return_temperature_c = 270.0, cooler_capacity_mw = 30.0, start_duty_mw = 10.0 },
+]
+
+[nodes.naphtha_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { light_naphtha = 1.0 }
+
+[nodes.kerosene_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { kerosene = 1.0 }
+
+[nodes.diesel_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { diesel = 1.0 }
+
+[nodes.gas_oil_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { gas_oil = 1.0 }
+
+[nodes.residue_tank]
+type = "tank"
+area_m2 = 30.0
+height_m = 30.0
+initial_level_m = 0.5
+temperature_c = 40.0
+composition = { residue = 1.0 }
+
+[nodes.kero_pa_pump]
+type = "pump"
+h0_m = 60.0
+a = 1000.0
+on = true
+
+[nodes.kero_pa_cooler]
+type = "cooler"
+duty_mw = 0.0
+
+[nodes.diesel_pa_pump]
+type = "pump"
+h0_m = 60.0
+a = 1000.0
+on = true
+
+[nodes.diesel_pa_cooler]
+type = "cooler"
+duty_mw = 0.0
+
+[nodes.gas_oil_pa_pump]
+type = "pump"
+h0_m = 60.0
+a = 1000.0
+on = true
+
+[nodes.gas_oil_pa_cooler]
+type = "cooler"
+duty_mw = 0.0
+
+# The column's safety valve, on its top before the condenser (Kister §9.5):
+# set at the column's design pressure, full lift 10 % of it gauge above
+# (API RP-520), Kv 5 000 by the book rule (the M75.3.0 probe's figure, above).
+[nodes.column_psv]
+type = "relief_valve"
+kv = 5000.0
+set_pressure_bar = 3.52
+accumulation_bar = 0.250675
+x_t = 0.7
+
+# The flare, at atmosphere.
+[nodes.flare]
+type = "sink"
+pressure_bar = 1.01325
+composition = { light_naphtha = 1.0 }
+
+# --- the gas oil's line to the cracker ------------------------------------------
+
+[nodes.gas_oil_pump]
+type = "pump"
+h0_m = 60.0
+a = 2000.0
+on = true
+
+[nodes.gas_oil_heater]
+type = "furnace"
+duty_mw = 0.3
+coil_heat_capacity_mj_per_k = 2.0
+coil_ua_kw_per_k = 100.0
+coil_temperature_c = 384.008
+flame_temperature_c = 1951.1
+tube_failure_c = 550.0
+tube_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 42.686
+
+[nodes.gas_oil_bed]
+type = "bed_reactor"
+bed_heat_capacity_mj_per_k = 12.0
+catalyst_volume_m3 = 8.0
+bed_temperature_c = 395.4
+wall_failure_c = 550.0
+wall_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 42.8
+wall_fire_share = 0.1
+
+# --- the bed's hydrogen loop -----------------------------------------------------
+
+[nodes.separator]
+type = "vessel"
+volume_m3 = 100.0
+pressure_bar = 150.0
+temperature_c = 66.3
+composition = { hydrogen = 1.0 }
+
+[nodes.compressor]
+type = "compressor"
+head_kj_per_kg = 120.0
+head_curve_kj_per_kg_s2_per_m6 = 100.0
+polytropic_efficiency = 0.75
+
+[nodes.loop_valve]
+type = "valve"
+kv = 20.0
+opening = 1.0
+x_t = 0.7
+
+[nodes.gas_heater]
+type = "furnace"
+duty_mw = 10.8575
+coil_heat_capacity_mj_per_k = 5.0
+coil_ua_kw_per_k = 200.0
+coil_temperature_c = 375.338
+flame_temperature_c = 1951.1
+tube_failure_c = 650.0
+tube_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 119.96
+
+[nodes.pass]
+type = "bed_hydrogen"
+bed = "gas_oil_bed"
+hydrogen_order = 0.5
+hydrogen_reference_bar = 155.0
+fluid_heating_value_mj_per_kg = 119.96
+hydrogen_uptake_kg_per_kg = { kerosene = 0.020, diesel = 0.020, light_naphtha = 0.035, heavy_naphtha = 0.035, light_ends = 0.070 }
+
+[nodes.gas_cooler]
+type = "heat_exchanger"
+
+[nodes.cw_side]
+type = "heat_exchanger"
+
+[nodes.cw_supply]
+type = "source"
+pressure_bar = 5.0
+temperature_c = 30.0
+composition = { water = 1.0 }
+
+[nodes.cw_return]
+type = "sink"
+pressure_bar = 2.0
+temperature_c = 30.0
+composition = { water = 1.0 }
+
+[[exchangers]]
+side_a = "gas_cooler"
+side_b = "cw_side"
+effectiveness = 0.9
+
+[nodes.makeup]
+type = "source"
+pressure_bar = 170.0
+temperature_c = 40.0
+composition = { hydrogen = 1.0 }
+
+[nodes.makeup_valve]
+type = "valve"
+kv = 5.0
+opening = 0.0902
+x_t = 0.7
+
+[nodes.vent_valve]
+type = "valve"
+kv = 10.0
+opening = 0.0
+x_t = 0.7
+
+[nodes.h2_flare]
+type = "sink"
+pressure_bar = 2.0
+temperature_c = 40.0
+composition = { hydrogen = 1.0 }
+
+[[pipes]]
+name = "charge_line"
+from = "crude_source"
+to = "feed_valve"
+length_m = 10.0
+diameter_m = 0.3
+
+[[pipes]]
+name = "crude_line"
+from = "feed_valve"
+to = "furnace"
+length_m = 30.0
+diameter_m = 0.08
+
+[[pipes]]
+name = "transfer_line"
+from = "furnace"
+to = "column"
+length_m = 15.0
+diameter_m = 0.08
+
+[[pipes]]
+name = "naphtha_draw"
+from = "column"
+to = "naphtha_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "kerosene_draw"
+from = "column"
+to = "kerosene_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "diesel_draw"
+from = "column"
+to = "diesel_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "gas_oil_draw"
+from = "column"
+to = "gas_oil_pump"
+length_m = 20.0
+diameter_m = 0.20
+elevation_change_m = -15.0
+
+[[pipes]]
+name = "residue_draw"
+from = "column"
+to = "residue_tank"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "kero_pa_suction"
+from = "column"
+to = "kero_pa_pump"
+length_m = 20.0
+diameter_m = 0.3
+elevation_change_m = -15.0
+
+[[pipes]]
+name = "kero_pa_discharge"
+from = "kero_pa_pump"
+to = "kero_pa_cooler"
+length_m = 30.0
+diameter_m = 0.3
+
+[[pipes]]
+name = "kero_pa_return"
+from = "kero_pa_cooler"
+to = "column"
+length_m = 30.0
+diameter_m = 0.3
+elevation_change_m = 15.6
+
+[[pipes]]
+name = "diesel_pa_suction"
+from = "column"
+to = "diesel_pa_pump"
+length_m = 20.0
+diameter_m = 0.3
+elevation_change_m = -15.0
+
+[[pipes]]
+name = "diesel_pa_discharge"
+from = "diesel_pa_pump"
+to = "diesel_pa_cooler"
+length_m = 30.0
+diameter_m = 0.3
+
+[[pipes]]
+name = "diesel_pa_return"
+from = "diesel_pa_cooler"
+to = "column"
+length_m = 30.0
+diameter_m = 0.3
+elevation_change_m = 15.6
+
+[[pipes]]
+name = "gas_oil_pa_suction"
+from = "column"
+to = "gas_oil_pa_pump"
+length_m = 20.0
+diameter_m = 0.3
+elevation_change_m = -15.0
+
+[[pipes]]
+name = "gas_oil_pa_discharge"
+from = "gas_oil_pa_pump"
+to = "gas_oil_pa_cooler"
+length_m = 30.0
+diameter_m = 0.3
+
+[[pipes]]
+name = "gas_oil_pa_return"
+from = "gas_oil_pa_cooler"
+to = "column"
+length_m = 30.0
+diameter_m = 0.3
+elevation_change_m = 15.6
+
+[[pipes]]
+name = "relief_inlet"
+from = "column"
+to = "column_psv"
+length_m = 3.0
+diameter_m = 0.9
+
+[[pipes]]
+name = "flare_header"
+from = "column_psv"
+to = "flare"
+length_m = 80.0
+diameter_m = 1.2
+
+[[pipes]]
+name = "gas_oil_discharge"
+from = "gas_oil_pump"
+to = "gas_oil_heater"
+length_m = 30.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "gas_oil_heater_outlet"
+from = "gas_oil_heater"
+to = "gas_oil_bed"
+length_m = 10.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "gas_oil_rundown"
+from = "gas_oil_bed"
+to = "gas_oil_tank"
+length_m = 100.0
+diameter_m = 0.15
+elevation_change_m = 40.0
+
+[[pipes]]
+name = "suction_line"
+from = "separator"
+to = "compressor"
+length_m = 20.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "discharge_line"
+from = "compressor"
+to = "loop_valve"
+length_m = 20.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "heater_inlet"
+from = "loop_valve"
+to = "gas_heater"
+length_m = 10.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "reactor_gas_line"
+from = "gas_heater"
+to = "pass"
+length_m = 20.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "reactor_gas_outlet"
+from = "pass"
+to = "gas_cooler"
+length_m = 20.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "separator_inlet"
+from = "gas_cooler"
+to = "separator"
+length_m = 20.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "cw_inlet"
+from = "cw_supply"
+to = "cw_side"
+length_m = 30.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "cw_outlet"
+from = "cw_side"
+to = "cw_return"
+length_m = 30.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "makeup_line"
+from = "makeup"
+to = "makeup_valve"
+length_m = 20.0
+diameter_m = 0.05
+
+[[pipes]]
+name = "makeup_inlet"
+from = "makeup_valve"
+to = "separator"
+length_m = 10.0
+diameter_m = 0.05
+
+[[pipes]]
+name = "vent_line"
+from = "separator"
+to = "vent_valve"
+length_m = 10.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "flare_line"
+from = "vent_valve"
+to = "h2_flare"
+length_m = 30.0
+diameter_m = 0.15
+
+# The column's pressure loop (M89.1, §86.1): its measurement the reflux
+# drum's pressure (M90.1, §87.1), its actuator the condenser's free share,
+# direct acting (freeing tubes lowers the pressure), its setpoint the
+# column's own 1.23 bar, the drum's.
+[[controls]]
+name = "column_pressure"
+measurement = { node = "column", variable = "pressure" }
+actuator = "column"
+algorithm = "pi"
+mode = "auto"
+setpoint_bar = 1.23
+gain_per_bar = 8.0
+integral_time_s = 30.0
+initial_output = 0.8695652173913044
+
+# The charge loop: a reverse-acting PI loop metering `charge_line`, upstream
+# of its valve as a real meter sits, the valve's opening its output.
+[[controls]]
+name = "charge_flow"
+measurement = { pipe = "charge_line", variable = "flow" }
+actuator = "feed_valve"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_kg_per_s = 103.5692
+gain_per_kg_per_s = 0.002
+integral_time_s = 3.0
+initial_output = 0.51323298998629485
+
+# The furnace's outlet temperature loop: reverse acting, its output the share
+# of `max_duty_mw` the burners fire.
+[[controls]]
+name = "outlet_temperature"
+measurement = { node = "furnace", variable = "temperature" }
+actuator = "furnace"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_c = 355.0
+gain_per_k = 0.032
+integral_time_s = 200.0
+initial_output = 0.5
+max_duty_mw = 40.0
+
+[[controls]]
+name = "separator_pressure"
+measurement = { node = "separator", variable = "pressure" }
+actuator = "makeup_valve"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_bar = 150.0
+gain_per_bar = 0.2
+integral_time_s = 30.0
+initial_output = 0.0902
+
+[[controls]]
+name = "gas_heater_outlet"
+measurement = { node = "gas_heater", variable = "temperature" }
+actuator = "gas_heater"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_c = 375.0
+gain_per_k = 0.02
+integral_time_s = 60.0
+initial_output = 0.67859
+max_duty_mw = 16.0
+
+[hydrocracking_cuts]
+feed = ["gas_oil"]
+distillate = { kerosene = 0.4, diesel = 0.6 }
+naphtha = { light_naphtha = 0.4, heavy_naphtha = 0.6 }
+gas = { light_ends = 1.0 }
+
+# The bed's trip, `hydrocracker_hydrogen.toml`'s (§64.7): fires AT OR ABOVE
+# 420 °C on the bed and depressures the loop, the vent opened to the flare and
+# the makeup shut. The oil keeps flowing down its line and carries the bed's
+# heat away while the reaction starves. Reset by hand.
+[[trips]]
+name = "bed_high"
+measurement = { node = "gas_oil_bed", variable = "temperature" }
+direction = "high"
+limit_c = 420.0
+actions = [{ valve = "vent_valve", position = 1.0 }, { valve = "makeup_valve", position = 0.0 }]

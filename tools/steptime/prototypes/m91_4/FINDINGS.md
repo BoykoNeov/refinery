@@ -14,7 +14,10 @@ runs is not kept; the numbers below are copied from them.
   line (pump, a plain furnace at 0.3 MW, the bed) to its tank.
 - **The hydrogen loop**: M91.3's fixture (`hydrocracker_hydrogen.toml`'s
   loop): loop valve Kv 20 wide open, gas heater held at 375 °C, separator at
-  150 bar. On the calm day this passes **2.15 kg/s of hydrogen at 375.2 °C**,
+  150 bar. (Corrected by M91.5, DESIGN §88.5: 2.15 kg/s was read before the
+  separator had warmed; settled an hour the loop passes 2.06 kg/s, and the
+  8 m³ bed's room is 9.8 K on the oil, 9.5 K on the gas heater.)
+  On the calm day this passes **2.15 kg/s of hydrogen at 375.2 °C**,
   the hydrogen factor 0.992. This flow was NOT chosen for the plant. It is
   as large a coolant as the oil (31 against 28 kW/K), so the table is also
   given at half and at 1.5 times this flow.

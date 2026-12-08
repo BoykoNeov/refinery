@@ -157,7 +157,7 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   (the draw 49 K hotter and over half residue, the hydrogen outweighing the
   oil); half the hydrogen runs it away on the calm day. Findings:
   `tools/steptime/prototypes/m91_4/FINDINGS.md`.
-- **M91.5 the plant.** A NEW file, `scenarios/crude_unit_hydrocracker.toml`
+- **M91.5 the plant — DONE 2026-12-08 (DESIGN §88.5).** A NEW file, `scenarios/crude_unit_hydrocracker.toml`
   (the drum plant's crude unit; its gas oil down a draw line through the
   preheat furnace and the bed in its hydrogen loop; the product to a sink or
   a tank). Stories, one test per solver: the calm day; the crude unit's
@@ -165,6 +165,15 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   crude's feed halved (the draw and the bed's flow with it, its residence
   time growing); the cooling water lost (the column's pressure up); the
   bed's trip and depressuring. Each pins what spreads and how far.
+  *Found (2026-12-08)*: no engine change. Settled, the loop passes 2.06 kg/s
+  (M91.4 read 2.15 before the separator warmed), so the bed rests at
+  395.4 °C with **9.8 K of room on its oil, 9.5 K on the gas heater** (M91.4:
+  11 and 10.5); the size kept as chosen, the smaller room reported. The
+  shipped trip (depressure at 420 °C) turns the bed at 431–444 °C; the loop
+  keeps its own flare (joined to the drum plant's, the plant is refused,
+  §3a). Spread: furnace +20 K → bed +5 K, 5.4 K of room left; feed halved →
+  bed +18 K, settling; water lost 2 min → bed −4 K, then +4.7 K ten minutes
+  later; the bed's trip → the crude unit as its calm twin, to rounding.
 - **M91.6 the screens.** The column screen and the reactor screen each find
   their unit inside the joined plant, Enter on the map handing the running
   plant between them (M84); the map's layout file. Unmeasured keys marked,

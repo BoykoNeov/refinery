@@ -34330,3 +34330,78 @@ after 32). What M91.5's stories will meet: the crude furnace's outlet
 feed halved hands the bed 441 °C oil, over half of it residue, and the bed
 settles at about 413.5 °C, cooler than its oil, the unchanged hydrogen
 outweighing the halved oil; half the hydrogen runs it away on the calm day.
+
+### 88.5 M91.5 — the joined plant (2026-12-08)
+
+`scenarios/crude_unit_hydrocracker.toml`: the drum plant (`crude_unit_overhead`,
+§87) unchanged in every number and name but its gas oil, which leaves down
+M91.2's line (a pump, a plain 0.3 MW furnace at fixed firing, the bed, a
+rundown 40 m up to the gas oil tank) instead of to its tank; the slate the
+cuts, then `light_ends`, `hydrogen`, `water` (§88.3); the bed 8 m³ at 12 MJ/K
+(§88.4) cracking the crude's own cuts (§88.1) in `hydrocracker_hydrogen.toml`'s
+loop (Kv 20 wide open, the gas heater at 375 °C, the separator at 150 bar);
+that file's trip (420 °C on the bed: the depressuring valve opened, the makeup
+shut). No engine change.
+
+**Loaded at rest.** Settled an hour on the file without its trip, the slow
+part was the separator warming from its loaded 50 °C to about 66 °C (a
+100 m³ vessel) and, with it, the hydrogen's flow falling 2.15 → 2.06 kg/s.
+The bed, both furnaces' coils, the gas heater's duty and loop, the
+separator's temperature and the makeup's valve and loop are those settled
+values: the bed moves under 0.05 K in its first ten minutes (the drum plant's
+own furnace loop, not at rest in the shipped file either, moves the draw
+0.1 K in twenty).
+
+**The bed's room, measured again.** M91.4's numbers were read at 2.15 kg/s,
+before the separator had warmed. At the settled 2.06 kg/s the bed rests at
+395.4 °C (not 394.5), cracking 19.6 % of the gas oil, and M91.4's balance at
+the plant's own inputs (within 0.07 K of the engine's bed) gives **9.8 K of
+room on the oil's inlet and 9.5 K on the gas heater** (M91.4: 11 and 10.5).
+With the crude furnace 20 K hotter, 5.4 K is left (M91.4: 6.7); with the
+crude feed halved there is no edge within reach. The size stays the user's
+pick; the smaller room is reported, not designed away.
+
+**The trip, probed before testing it** (the hydrogen carries as much heat as
+the oil, so venting it might not have turned this bed). Two pushes, each
+running the untripped bed away (its wall failing at 550 °C about 39 minutes
+after the push): the gas heater's setpoint +30 K, and the loop valve half
+shut. Depressuring alone turns the bed at 444 °C and 431.5 °C, and it is
+back under 390 °C within the hour: the reaction starves faster than the
+cooling goes. Cutting the gas heater as well holds the bed within 0.3 K of
+the limit; stopping the line's pump instead leaves the line furnace firing
+on still oil (the stagnant pipe after it read 1 800 °C) and warms the column's draw 3.6 K,
+a spread backwards. The shipped plants' trip was kept. The loop vents to its
+own flare: joined to the drum plant's (on the crude unit's liquid side) the
+plant is refused, a gas system mixing with a liquid one (§3a).
+
+**What spreads, and how far** (`scenarios/tests/crude_unit_hydrocracker.rs`,
+one test per solver, both telling every story to the same figures; every
+tick booked: every line pipe carries the draw to the bit, no hydrogen or
+water on the crude unit's side, the trip armed unless the story trips it):
+
+| story | the crude unit | the bed |
+|---|---|---|
+| calm, 10 min | draws 14.50 kg/s at 375.1 °C | 395.4 °C within 0.1 K; 2.06 kg/s of hydrogen; 19.6 % of the gas oil cracked |
+| the crude furnace's outlet +20 K | the draw +4.9 K, residue 3.8 → 6.0 % | +5.0 K in 20 min, slowing (401.4 °C at 40), 5.4 K of room left |
+| the crude feed halved | the draw halved, +40.6 K, residue 48 % in 20 min | held 2.09 times as long; +15.9 K in 20 min (413.3 °C at 41), 19 K under its oil, the hydrogen carrying 1.07 MW away (0.60 calm) |
+| the cooling water lost 2 min | the top at 3.66 bar, the relief venting 81.5 kg/s; the draw down to 39 % gas oil, then 397.8 °C while the column refills | 4.0 K cooler while the water is off, then 4.7 K over its rest 10.5 minutes after it is back, turning down |
+| the bed's trip (gas heater +30 K) | runs as its calm twin within 5.8e-11 (Newton), 6.6e-7 (the game solver) | trips 8.4 min after the push, peaks at 444.0 °C, 430.2 at 30 min; the separator at 6.8 bar; the wall intact |
+
+The water story was probed at one minute first (the bed then moving 2.6 K);
+at two minutes, as the drum plant's own test, the late warming is the
+larger move: the column, refilling the light ends it vented, sends the line
+hot, heavy oil for several minutes. **Nothing reaches back.** The crude unit
+beside a tripping bed is not bit-identical to its calm twin: the flow solve
+takes both systems at once, so the loop's moves shift its arithmetic, to
+rounding on Newton (5.8e-11 of each number) and within the game solver's own
+tolerance (its sweep stops at 1e-6 of the plant's throughput). Checked every
+tick of the trip story at 1e-9 and 1e-6.
+
+**Mutations** (the plant file, the predicted test each): the trip without its
+vent, caught (the vent's opening at the trip); the bed loaded 2.4 K cold,
+caught (the calm bed's 0.1 K band, tick 1); the trip's limit at 425 °C,
+caught (the bed passes 420 °C untripped). The two repo-wide gates count the
+plant: 13 beds (3 passes declaring a heating value) and 49 furnaces. Every
+shipped plant byte-identical on both solvers; the new one runs on both
+(corpus, 6 000 ticks) and on the map (`--auto`, drawn by the automatic
+layout until M91.6 gives it one).

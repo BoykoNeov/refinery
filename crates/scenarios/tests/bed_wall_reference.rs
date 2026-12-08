@@ -524,8 +524,13 @@ fn every_bed_in_the_repo_owns_a_wall_hole() {
     // Eleven since M59.4 (§64.13): `hydrocracker_hydrogen_leak.toml`'s, the one
     // bed whose pass leaks hydrogen. Twelve since M59.5 (§64.14):
     // `hydrocracker_hydrogen_wall.toml`'s, the reactor screen's, a second.
-    assert_eq!(beds, 12, "ten shipped hydrocracker files, twelve beds");
-    assert_eq!(hydrogen_holes, 2, "two passes declare a heating value");
+    // Thirteen since M91.5 (§88.5): `crude_unit_hydrocracker.toml`'s, on its
+    // crude unit's gas oil line; its pass the third to declare a heating value.
+    assert_eq!(
+        beds, 13,
+        "eleven shipped hydrocracker plants, thirteen beds"
+    );
+    assert_eq!(hydrogen_holes, 3, "three passes declare a heating value");
     let engine = build_src(DEMO, "newton");
     assert!(engine.graph.find_node("burnout_atmosphere").is_some());
 }
