@@ -34175,8 +34175,11 @@ units without a hole: **holes leak on a draw line.**
   the draw at that, the draw below carrying the rest (or a column that
   cannot, refusing by name, §84.2).
 - **One tick's lag** between the pin and the draw (the march runs on last
-  tick's draw, §67.13): a hole taking it all leaves its pipes after it
-  carrying zero to about 1e-16 of the draw, the rounding of that lag.
+  tick's draw, §67.13): a hole taking it all is pinned to pass LAST tick's
+  draw, so the pipes after it carry what the draw rose by since — zero at
+  steady state (to about 1e-16 of the draw, the rounding), 0.018 kg/s for a
+  few ticks when a slightly heavier crude raised a 14.5 kg/s draw by
+  0.19 %, the tank taking it, then dry again.
 
 **Checked** (`scenarios/tests/draw_line_units.rs`, both solvers): the crude
 unit with its gas oil down a line through a pump, a small furnace and a bed
@@ -34187,7 +34190,12 @@ hole on the bed's outlet: it leaks part, the tank takes exactly the draw
 less the leak, the snapshot's leak the hole's. A 1 cm² hole on the furnace's
 outlet: the pipe after it loses friction as the square of what is left
 (within 1 %). A 400 cm² hole: it takes the whole draw, the pipes after it
-carry exactly nothing, its junction a few hundred pascals above atmospheric.
+carry exactly nothing, its junction a few hundred pascals above atmospheric,
+the snapshot's leak the whole draw. The draw moving under that hole (a point
+of light naphtha moved to residue): the rest reaches the tank for a few
+ticks, then the pipes run dry again. Every tick of these stories is booked:
+the tank gains exactly what its last pipe carried, no line pipe or hole runs
+backwards, the holes never take more than the column draws.
 The bed's wall failing on the line: its hole opens, leaks part of the draw,
 and the leak burns at its heating value. The line's pump stopped with a hole
 open: the draw cut to what the hole takes, the tank getting nothing, the

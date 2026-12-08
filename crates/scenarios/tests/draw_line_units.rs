@@ -142,6 +142,47 @@ fn flow(s: &Snapshot, pipe: &str) -> f64 {
         .value()
 }
 
+fn tank_mass(s: &Snapshot) -> f64 {
+    s.tanks
+        .iter()
+        .find(|(n, _)| n == "gas_oil_tank")
+        .map(|(_, t)| t.mass.value())
+        .expect("the gas oil tank")
+}
+
+/// One tick, its books checked: the tank gains what its last pipe carried
+/// over the tick, every line pipe and hole carries a flow of at least zero,
+/// and the holes take no more than the column draws. Returns the snapshot.
+fn booked_tick(engine: &mut Engine) -> Snapshot {
+    let before = tank_mass(&engine.snapshot());
+    engine
+        .tick()
+        .unwrap_or_else(|e| panic!("the plant must run: {e}"));
+    let s = engine.snapshot();
+    let dt = 0.1;
+    let gained = tank_mass(&s) - before;
+    let arrived = flow(&s, "gas_oil_rundown__downstream") * dt;
+    assert!(
+        (gained - arrived).abs() <= 1e-9 * tank_mass(&s),
+        "tick {}: the tank gained {gained} kg, its pipe carried {arrived} kg",
+        s.tick
+    );
+    for pipe in LINE.iter().chain(&[HEATER_HOLE, BED_HOLE]) {
+        assert!(
+            flow(&s, pipe) >= 0.0,
+            "tick {}: {pipe} runs backwards",
+            s.tick
+        );
+    }
+    let drawn = flow(&s, LINE[0]);
+    assert!(
+        flow(&s, HEATER_HOLE) + flow(&s, BED_HOLE) <= drawn,
+        "tick {}: the holes take more than the column draws",
+        s.tick
+    );
+    s
+}
+
 fn edge_id(engine: &Engine, name: &str) -> EdgeId {
     engine
         .graph
@@ -214,7 +255,9 @@ fn a_hole_leaks_and_the_tank_takes_the_rest(solver: &str) {
     let mut engine = build(&plant(solver, 550.0)).unwrap();
     run(&mut engine, 40);
     puncture(&mut engine, "gas_oil_rundown", 1.0);
-    run(&mut engine, 20);
+    for _ in 0..20 {
+        booked_tick(&mut engine);
+    }
     let s = engine.snapshot();
     let (drawn, leak, rest) = (
         flow(&s, LINE[0]),
@@ -292,7 +335,9 @@ fn a_hole_bigger_than_the_flow_takes_it_all(solver: &str) {
     let mut engine = build(&plant(solver, 550.0)).unwrap();
     run(&mut engine, 40);
     puncture(&mut engine, "gas_oil_heater_outlet", 400.0);
-    run(&mut engine, 20);
+    for _ in 0..20 {
+        booked_tick(&mut engine);
+    }
     let s = engine.snapshot();
     let drawn = flow(&s, LINE[0]);
     assert!(drawn > 5.0, "{drawn}");
@@ -301,6 +346,13 @@ fn a_hole_bigger_than_the_flow_takes_it_all(solver: &str) {
         drawn,
         "the hole takes the whole draw"
     );
+    let reported = s
+        .edges
+        .iter()
+        .find(|e| e.name == "gas_oil_heater_outlet")
+        .unwrap()
+        .leak_mass_flow;
+    assert_eq!(reported, drawn, "the snapshot's leak is the whole draw");
     for pipe in &LINE[3..] {
         assert_eq!(flow(&s, pipe), 0.0, "{pipe} runs dry");
     }
@@ -313,6 +365,61 @@ fn a_hole_bigger_than_the_flow_takes_it_all(solver: &str) {
         at_hole > 101_325.0 && at_hole < 101_325.0 + 2_000.0,
         "pinned where the hole passes the draw: {at_hole} Pa"
     );
+}
+
+/// The draw moving under a hole that takes it all: a heavier crude moves
+/// the feed and the draw (a point of light naphtha moved to residue), and for the tick the draw rises the hole's leak
+/// (solved at last tick's pin) is short of it — the pipes after the hole
+/// carry the difference to the tank, the books closing every tick — then
+/// the pin catches up and they run dry again, to rounding.
+fn a_moving_draw_under_a_hole_that_takes_it_all(solver: &str) {
+    let mut engine = build(&plant(solver, 550.0)).unwrap();
+    run(&mut engine, 40);
+    puncture(&mut engine, "gas_oil_heater_outlet", 400.0);
+    run(&mut engine, 20);
+    let before = flow(&engine.snapshot(), LINE[0]);
+    let source = engine.graph.find_node("crude_source").unwrap();
+    let heavier =
+        refinery_core::components::Composition::from_weights(&[0.07, 0.14, 0.16, 0.20, 0.14, 0.29])
+            .unwrap();
+    engine
+        .apply(Command::SetSourceComposition {
+            node: source,
+            composition: heavier,
+        })
+        .unwrap();
+    let mut worst_rest: f64 = 0.0;
+    for _ in 0..60 {
+        let s = booked_tick(&mut engine);
+        worst_rest = worst_rest.max(flow(&s, "gas_oil_heater_outlet__downstream"));
+    }
+    let s = engine.snapshot();
+    let drawn = flow(&s, LINE[0]);
+    assert!(
+        (drawn - before).abs() > 1e-3 * before,
+        "the draw moved: {before} → {drawn} kg/s"
+    );
+    let rest = flow(&s, "gas_oil_heater_outlet__downstream");
+    // The draw rose (0.19 % here), so for a while the hole's leak, solved at
+    // the pin, fell short of it and the rest reached the tank (0.018 kg/s).
+    assert!(
+        drawn > before && worst_rest > 0.0,
+        "the rest reached the tank: {worst_rest}"
+    );
+    assert!(
+        rest <= 1e-12 * drawn,
+        "dry again once the pin catches up: {rest} kg/s (at worst {worst_rest})"
+    );
+}
+
+#[test]
+fn a_moving_draw_under_a_hole_that_takes_it_all_newton() {
+    a_moving_draw_under_a_hole_that_takes_it_all("newton");
+}
+
+#[test]
+fn a_moving_draw_under_a_hole_that_takes_it_all_simple() {
+    a_moving_draw_under_a_hole_that_takes_it_all("simple");
 }
 
 #[test]
