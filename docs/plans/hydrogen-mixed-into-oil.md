@@ -25,6 +25,40 @@ Written to be carried out by a smaller model in a fresh session. Read
 `CLAUDE.md` first; it overrides anything here. **Stop at every ASK FIRST and
 put the question to the user in plain words; do not pick for them.**
 
+## Decided by the user after the study (2026-12-08)
+
+Findings: `tools/steptime/prototypes/m92_0/FINDINGS.md`.
+
+- **(a) Hydrogen dissolves, by the published law** ("yes"): Guo et al.,
+  *Petroleum Science* 19 (2022) 363–374, doi:10.1016/j.petsci.2021.10.020,
+  H = a + b·x + c·T. Its constants are in the paper's supporting
+  information, NOT yet read: M92.1 starts by reading it. If it cannot be
+  reached, stop and ask (do not fit the figure by eye and call it the
+  paper's law). Study item 2: about 13–22 g/s dissolves at the separator
+  against 61 g/s consumed.
+- **(b) Both layouts, a plant's choice** ("since both variants appear in
+  real life, do both, togglable in custom plants, separate plants for
+  demonstration if needed"):
+  - **mix, then heat**: the recycle hydrogen joins the oil before the feed
+    furnace; one furnace (about 10 MW on the joined plant) heats both;
+  - **heat, then mix**: the hydrogen heated alone in its gas heater, the oil
+    in its own furnace, the two meeting just before the bed.
+  In the engine neither is a switch: both are plant layouts, and a plant
+  file picks one by where it puts the junction. So the engine must carry a
+  furnace on a mixed line (the first) AND a junction just before a bed (the
+  second); each layout gets its own demonstration plant.
+- **(c) The feed drum** ("do what is closer to reality"): real hydrocrackers
+  take their feed from a feed surge drum, so on the joined plant the gas
+  oil draw fills a low-pressure feed drum and a high-pressure charge pump
+  takes from it. This re-opens the user's M91 "no feed drum" choice, by
+  their own decision; crude-unit upsets still reach the bed, minutes later
+  and smoothed by the drum.
+- **The selectable part** (left to me): a new value of the existing line
+  flash setting (`[fidelity] line_flash`), e.g. `"equilibrium_with_gases"`,
+  so every plant that names `"none"` or `"equilibrium"` keeps today's
+  behaviour bit for bit. The phase guard (§3a) is lifted only on a plant
+  selecting it.
+
 ## What this replaces, and what it closes
 
 Today a hydrocracker bed's oil and hydrogen run as **two streams side by
@@ -94,7 +128,8 @@ Engine first, each slice proven on a small test plant; no shipped plant's
 fingerprint may move. The order may change if the study says so: say so,
 and why, before changing it.
 
-- [ ] **M92.0 the study** (probes, not tests; under
+- [x] **M92.0 the study** (done 2026-12-08: findings in
+  `tools/steptime/prototypes/m92_0/FINDINGS.md`; the answers above) (probes, not tests; under
   `tools/steptime/prototypes/m92_0/`, findings in a `FINDINGS.md` there).
   1. **The oil evaporating into the hydrogen, by the engine's own
      equilibrium — first.** By moles the hydrogen dominates (about
@@ -156,7 +191,11 @@ and why, before changing it.
   M53's with a third value: say what the study found);
   (c) whether the study re-cuts the slices.
 
-- [ ] **M92.1 the mixed stream in a line.** A gas member flowing in one
+- [ ] **M92.1 the mixed stream in a line.** First read Guo 2022's
+  supporting information for the solubility constants (decision (a)); the
+  hydrogen's equilibrium ratio from that law (K = y/x, with x from H at the
+  stream's pressure and temperature), its heat of solution named or its
+  neglect said and sized. A gas member flowing in one
   stream with liquid cuts, its share of vapour from the chosen equilibrium;
   where two lines meet (hydrogen into oil) the mixture settles; valves and
   pipes pass it at its homogeneous density (M53's, its slope carried). The
@@ -168,7 +207,10 @@ and why, before changing it.
   Every shipped plant byte-identical.
 
 - [ ] **M92.2 a furnace and a bed on a mixed line.** The furnace heats both
-  phases (the vapour share moving with the temperature). The bed as a
+  phases (the vapour share moving with the temperature): decision (b)'s
+  "mix, then heat". A junction just before the bed, a heated gas meeting a
+  heated oil: "heat, then mix" (M92.1's junction, its settle at bed
+  temperatures). Both on test plants. The bed as a
   trickle bed: its residence time from the LIQUID's volume (§62.2's rule,
   kept); its hydrogen pressure read from its own stream (the hydrogen's
   share of the vapour × the pressure), so `f = (p_H2/p_ref)^½` keeps its
@@ -194,21 +236,25 @@ and why, before changing it.
   outlet on a level loop; the drum's pressure against a hand calculation
   (ideal gas in the free space); books closed.
 
-- [ ] **M92.4 the loop closed, a standalone plant.** The recycle
-  compressor on the separator's gas, the gas heater replaced by the feed
-  furnace (or kept: ask if the study shows a choice), the makeup holding
+- [ ] **M92.4 the loop closed, standalone plants, one per layout.** The
+  recycle compressor on the separator's gas; "mix, then heat": the gas
+  heater gone, the feed furnace heating both; "heat, then mix": the gas
+  heater kept, the junction just before the bed. The makeup holding
   the pressure, a purge for the light ends (D16), the depressuring trip now
-  lowering the oil's pressure too. A NEW file (a name such as
-  `scenarios/hydrocracker_mixed.toml`) beside `hydrocracker_hydrogen.toml`;
-  its stories: the calm day, the purge shut (the hydrogen's purity falling,
+  lowering the oil's pressure too. Two NEW files (names such as
+  `scenarios/hydrocracker_mixed.toml` and
+  `scenarios/hydrocracker_mixed_hot_gas.toml`) beside
+  `hydrocracker_hydrogen.toml`; each with its stories: the calm day, the purge shut (the hydrogen's purity falling,
   the bed slowing), the bed's trip and depressuring, the makeup lost.
   Compared with the side-by-side plant where the two should agree.
 
 - [ ] **M92.5 the joined plant, mixed.** A NEW file (a name such as
   `scenarios/crude_unit_hydrocracker_mixed.toml`): the drum plant's crude
-  unit, its gas oil raised to the loop's pressure (the study's item 4,
-  ASK FIRST), mixed with the recycle hydrogen, through the furnace, the
-  8 m³ bed, the cooler and the separator. The loop's depressuring vents to
+  unit, its gas oil draw filling a low-pressure feed drum, a charge pump
+  taking from it up to the loop's pressure (decision (c)), mixed with the
+  recycle hydrogen, through the furnace, the 8 m³ bed, the cooler and the
+  separator. **ASK FIRST**: which layout the joined plant takes (one, or a
+  file for each). The loop's depressuring vents to
   the crude unit's flare if the engine then allows it (say whether it does).
   The bed's room measured again (M91.4's balance method,
   `W:\temp\claude\m91_5\margin.rs`, adapted); M91.5's five stories pinned

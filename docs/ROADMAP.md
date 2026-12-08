@@ -12199,14 +12199,22 @@ splitting them again. A part a plant selects; no working plant changes;
 then a new plant. Ledger rows B3 (a gas member with liquid cuts), B11 (a
 pressurised two-phase drum), D14, D16.
 
-- [ ] **M92.0** — the study: the oil evaporating into the hydrogen by the
-  engine's own equilibrium; how much hydrogen dissolves (a published
-  source); the engine paths a mixed stream reaches; how the oil reaches
-  150 bar on the joined plant; the cost of the flash in the flow solve.
-  Questions to the user after it.
-- [ ] **M92.1** — the mixed stream in a line (a junction, pipes, valves).
-- [ ] **M92.2** — a furnace and a bed on a mixed line (a trickle bed).
+- [x] **M92.0** — the study (2026-12-08,
+  `tools/steptime/prototypes/m92_0/FINDINGS.md`): about a quarter of the
+  oil evaporates into the hydrogen in the bed (the engine's own vapour
+  pressures); 13–22 g/s of hydrogen dissolves at the separator (Guo 2022)
+  against 61 g/s consumed; the bed itself pays about 0.5 MW of evaporation
+  against its 1 MW of reaction heat; depressured, the evaporated share rises
+  only from 23 % to about 30 % by 30 bar. The user's answers: hydrogen
+  dissolves by the published law; BOTH layouts ("mix, then heat" and "heat,
+  then mix"), a plant's choice, a demonstration plant each; a feed drum on
+  the joined plant (re-opening M91's "no feed drum", as closer to reality).
+- [ ] **M92.1** — the mixed stream in a line (a junction, pipes, valves),
+  hydrogen's solubility from Guo 2022's constants.
+- [ ] **M92.2** — a furnace and a bed on a mixed line (a trickle bed); a
+  junction just before a bed.
 - [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).
-- [ ] **M92.4** — the loop closed: a standalone mixed hydrocracker plant.
+- [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
+  plants, one per layout.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room
   and the five stories measured again).

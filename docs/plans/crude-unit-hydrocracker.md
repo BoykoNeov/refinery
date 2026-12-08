@@ -74,7 +74,9 @@ option every time); the user chose the larger, more realistic one each time:
    `ReactionModel`, never an `if`, with its reference test.
 2. **No feed drum: the engine changed** so a column's draw line can run
    through a furnace and the bed (DESIGN §67.13's draw lines), an upset in
-   the column reaching the bed at once.
+   the column reaching the bed at once. *Kept for this plant; the mixed
+   joined plant of M92.5 takes a feed drum instead (the user, 2026-12-08:
+   "do what is closer to reality"; plan `hydrogen-mixed-into-oil.md`).*
 3. **On the newest crude unit, the drum plant** (`crude_unit_overhead.toml`,
    M90: its pressure from physics, measured at its reflux drum). Its column
    screen runs 22–47 ms a tick while its pressure moves (§87.3).
