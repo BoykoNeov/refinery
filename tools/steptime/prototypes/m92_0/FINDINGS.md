@@ -279,6 +279,17 @@ well under a millisecond a tick: small next to the column. **To measure in
 M92.1** on its test plant (iterations and wall time per tick, both
 solvers), and again on M92.4's.
 
+**Measured in M92.1** (2026-12-08; release, corpus `--jobs 1`, 6 000
+ticks): the test plant (two supplies, a junction, a valve, a destination;
+the junction's stream and those after it mixed) **0.39 ms a tick on Newton**
+(2 367 ms; 8 solve iterations in all, the flows steady) and **0.42 ms on the
+game solver** (2 524 ms), against `flashing_rundown` run alone beside it at
+0.13 and 0.14 ms (752 and 842 ms). So a mixed node costs some 0.1–0.2 ms a
+tick, dearer than the estimate above: the hydrogen's dissolving is a loop of
+flashes inside every flash. A dozen mixed nodes would then be some 1–2 ms a
+tick, still well under the joined plant's 7.8 ms, but not "well under a
+millisecond". Measured again on M92.4's plant.
+
 ## 6. Where the hydrogen meets the oil (an option the plan did not have)
 
 Two real layouts (from search summaries, not read in full: US patent

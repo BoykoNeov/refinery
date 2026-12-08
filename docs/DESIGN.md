@@ -34401,9 +34401,10 @@ takes both systems at once, so the loop's moves shift where the solve
 stops, within its tolerance: 5.8e-11 of each number on Newton (its stop bar
 1e-8 of each node's flow; not rounding, some 1e5 ulps), 6.6e-7 on the game
 solver (its sweep stops at 1e-6 of the plant's throughput). Checked every
-tick of the trip story at 1e-9 and 1e-5, the second ten times the sweep's
-tolerance, as where an iterative sweep stops can move between machines (CI
-runs Linux). A real spread back is far larger: the stopped line pump's
+tick of the trip story at 1e-7 and 1e-5, each ten times its solver's
+tolerance, as where a solve stops can move between machines: first set at
+1e-9 on Newton, CI's Linux run moved the column pressure 2.9e-9 (tick
+7 107, identical on every run), so the bound was widened on 2026-12-08. A real spread back is far larger: the stopped line pump's
 3.6 K on the draw is 5e-3.
 
 **Mutations** (the plant file, the predicted test each): the trip without its
@@ -34548,8 +34549,11 @@ hydrogen line `"none"`'s; the refusals above. The flash's own tests
 bed at 395 °C and 150 bar: β = 0.952 596, x_H2 = 0.191; the separator at
 65 °C: x_H2 = 0.146, 12.3 % vapour by mass, so about 20 g/s of 2.06 kg/s
 of hydrogen leaves dissolved; 2 bar: all vapour), the books, the held law,
-the dissolved-whole density. Cost: the test plant's 40 ticks take some 0.1
-s on either solver in the test profile; measured properly on M92.4's plant.
+the dissolved-whole density. **Cost** (release, corpus `--jobs 1`, 6 000 ticks): the test plant 0.39 ms
+a tick on Newton, 0.42 on the game solver, against `flashing_rundown` beside
+it at 0.13 and 0.14: a mixed node some 0.1–0.2 ms a tick (the dissolving's
+loop of flashes inside each flash), dearer than M92.0's estimate (FINDINGS
+§5); measured again on M92.4's plant.
 
 **Mutations** (each with the test predicted to catch it): hydrogen given a
 latent heat (caught: the junction's hand calculation); the law not held

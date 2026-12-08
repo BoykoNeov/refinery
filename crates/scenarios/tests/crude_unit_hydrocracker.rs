@@ -486,11 +486,13 @@ fn crude_side(s: &Snapshot) -> Vec<(String, f64)> {
 ///    solve stops, within its tolerance (Newton's 1e-8 of each node's flow,
 ///    the game solver's sweep 1e-6 of the plant's throughput). Measured, each
 ///    number against `max(|x|, 1)`: 5.8e-11 on Newton, 6.6e-7 on the game
-///    solver; bounded at 1e-9 and 1e-5, the second ten times the sweep's own
-///    tolerance, as where it stops can move between machines. A real spread
+///    solver (Windows); CI's Linux run moved Newton's column pressure 2.9e-9
+///    at tick 7 107, past the first bound of 1e-9 (every run since M91.5).
+///    Bounded at 1e-7 and 1e-5, each ten times its solver's own tolerance, as
+///    where a solve stops can move between machines. A real spread
 ///    back is far larger: stopping the line's pump moves the draw 3.6 K, 5e-3.
 fn bed_trip(solver: &str) {
-    let within = if solver == "simple" { 1e-5 } else { 1e-9 };
+    let within = if solver == "simple" { 1e-5 } else { 1e-7 };
     let mut calm = build(solver);
     let mut hot = build(solver);
     let s = tick(&mut hot);
