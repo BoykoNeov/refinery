@@ -34250,10 +34250,11 @@ out, everything the loop needs already held on a line:
 cracker's gas cut `light_ends` (−10 °C), the loop's `hydrogen` (a gas,
 −252.87 °C) and its cooling `water`, in that order, so every shipped index
 keeps its place. With the three at zero the drum plant
-(`crude_unit_overhead`) runs as shipped to the bit, every tick, on both
-solvers (1 500 ticks probed, 600 in the test), and so does the crude unit
-(3 000 ticks probed): the column's heat model (`trouton`, `heat_balance`)
-never sees them. Each is a zero term in every sum, and Trouton's rule on a
+(`crude_unit_overhead`) runs as shipped, every number of every snapshot
+equal, every tick, on both solvers (1 500 ticks probed; 600 in the test, to
+the bit), and so does the crude unit (`crude_unit`, 3 000 ticks probed,
+every tick, both solvers): the column's heat model (`trouton`,
+`heat_balance`) never sees them. Each is a zero term in every sum, and Trouton's rule on a
 20 K boiler still gives a finite vapour pressure (`ln p` near 10 at 600 K).
 
 **What reaches the column: nothing, by construction.** A line runs one way,

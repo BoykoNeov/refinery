@@ -117,7 +117,12 @@ fn same_but_the_slate(shipped: &Value, joined: &Value, path: &str) {
                 same_but_the_slate(x, y, &format!("{path}[{i}]"));
             }
         }
-        // serde_json keeps an f64 as written, so equality is to the bit.
+        // Numbers by their bits: serde_json's `==` takes −0.0 for 0.0.
+        (Value::Number(a), Value::Number(b)) => assert_eq!(
+            a.as_f64().map(f64::to_bits),
+            b.as_f64().map(f64::to_bits),
+            "{path}: {a} against {b}"
+        ),
         (a, b) => assert_eq!(a, b, "{path}"),
     }
 }
