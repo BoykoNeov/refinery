@@ -34784,8 +34784,9 @@ mixed hydrogen on such a model is an `Err`). In order:
    energy still closes (the outflow comes from the stored change) but the
    bed's path through a tick is that much approximate. The reaction heat
    `Q = −ṁ·Δh_rxn` is the cracking's (§62.3's formation enthalpies on the
-   lumps as the network leaves them, before the consumed hydrogen joins
-   them).
+   lumps as the network leaves them), anchored at the calibration's 390 °C
+   for the consumed hydrogen that joins them (M92.2d, "The heat of reaction
+   holds at 390 °C" below).
 7. **The outlet**: the outflow from the stored change, as a
    liquid-equivalent temperature on the products, settled by the line flash
    at the bed's pressure — the pressure its split was held at, so at steady
@@ -34841,16 +34842,26 @@ FULL tier 1 551 passed; every shipped plant byte-identical on both solvers.
 
 **What is left, stated** (the hand script's last three lines):
 
-- **The bed's heat per kilogram of hydrogen is at the low end of published
-  figures**: 12.76 MJ/kg, 25.7 kJ per mol of H2, against about 48 Btu per
-  standard cubic foot of hydrogen consumed (≈ 42 kJ/mol) for a sample
-  hydrocracker in the US Department of Energy's refining bandwidth study
-  (2015) and 5–12 kcal/mol (21–50 kJ/mol) for hydrocracking reactions
-  (ScienceDirect topic overview, "Hydrocracking Reaction"). Inside the
-  range, 60 % of the DOE figure. The formation enthalpies and the uptake
-  table are chosen values (§62.3, §64.11); ledger row **B71**. The as-built
-  term happened to land nearer (≈ 35 kJ/mol): two errors cancelling, not a
-  reason to keep it.
+- **The bed's heat per kilogram of hydrogen is about half the published
+  figure**: 12.76 MJ/kg, 25.7 kJ per mol of H2, against −56 kJ/mol H2 for
+  paraffin hydrocracking (`n-C10 + H2 → n-C6 + n-C4`; Penn State, FSC 432
+  Petroleum Refining, lesson 8, "Undesired Reactions", read at the source).
+  Not used: a ScienceDirect topic summary's 5–12 kcal/mol (21–50 kJ/mol),
+  which a search quoted but the site refuses to serve to an automated read;
+  and the US Department of Energy's refining bandwidth study's (2015)
+  47.93 Btu per cubic foot of hydrogen, which is a Gibbs free energy (its
+  "thermodynamic minimum energy"), not a heat. The user's hydrocracking book
+  (`articles/`) states the process exothermic and gives no figure. The
+  formation enthalpies and the uptake table are chosen values (§62.3,
+  §64.11); ledger row **B71**. The as-built term happened to land nearer
+  (≈ 35 kJ/mol): two errors cancelling, not a reason to keep it.
+- **The paired pass's bed (M91.5) books the same heat at 390 °C**: it heats
+  all its hydrogen through the bed and takes the consumed share off at the
+  outlet temperature, `D·cp_H2·(T − 273.15)`; the anchored mixed bed's
+  stream carries `D·(cp_H2 − cp_lumps)·(T_ref − 273.15)` less plus D more of
+  oil at `cp_lumps`, which differ by `D·(cp_H2 − cp_lumps)·(T − T_ref)`, the
+  slope alone (as built, by the whole 4.76 MJ/kg). M92.5's comparison says
+  that share.
 - **The slope is somewhat overstated**: on constant heat capacities the
   hydrogen absorbed into the oil takes the lumps' mean heat capacity, less
   than a real bound hydrogen carries, so `cp_H2 − cp_lumps` (11.9 kJ/(kg·K)

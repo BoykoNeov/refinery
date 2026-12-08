@@ -12236,8 +12236,8 @@ pressurised two-phase drum), D14, D16.
   stated (B69). Every shipped plant byte-identical on both solvers.
   M92.2d, landed 2026-12-08 (the user: "closer to reality"): the bed's
   reaction heat anchored at the calibration's 390 °C, Kirchhoff's slope
-  from there (DEFERRED B70 closed); its heat per kg of hydrogen at the low
-  end of published figures (B71), the slope an upper bound (B72); four of
+  from there (DEFERRED B70 closed); its heat per kg of hydrogen about half
+  the published figure (B71), the slope an upper bound (B72); four of
   four mutations caught, every shipped plant byte-identical.
 - [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).
 - [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker

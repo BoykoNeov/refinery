@@ -218,7 +218,7 @@ and why, before changing it.
   component, energy); both solvers agree; a hand calculation of the split.
   Every shipped plant byte-identical.
 
-- [x] **M92.2 a furnace and a bed on a mixed line.** *(M92.2a, the furnace, landed 2026-12-08, DESIGN §89.2: a coil in cells wherever liquid reaches it, a lumped hydrogen heater allowed, an open hole in a mixed line halting by name pending the user; M92.2b, the mixed leak, landed 2026-12-08, DESIGN §89.3: Leung's jet from two flashes of the mixture, the hydrogen isothermal in it, 9.3 % under the isentropic case on the test hole (DEFERRED B68); M92.2c, the bed, landed 2026-12-08, DESIGN §89.4: the hydrogen read from the bed's own stream at its partial pressure, the liquid's residence time, the consumed hydrogen into the products spread by each lump's `y·uptake`, the outlet settled at the bed's pressure; the datum's heat from consumed hydrogen measured, 4.76 MJ/kg, adding 43–67 % to a settled bed's rise and moving the runaway edge from above 375 °C inlet to below 370 (DESIGN §89.4's table); M92.2d, the user's "closer to reality" (2026-12-08): the reaction heat anchored at 390 °C, Kirchhoff's slope from there (B70 closed; B71 the heat per kg of hydrogen at the low end of published figures, B72 the slope an upper bound); a feed with no liquid and a demand above the hydrogen present refused (B69).)*
+- [x] **M92.2 a furnace and a bed on a mixed line.** *(M92.2a, the furnace, landed 2026-12-08, DESIGN §89.2: a coil in cells wherever liquid reaches it, a lumped hydrogen heater allowed, an open hole in a mixed line halting by name pending the user; M92.2b, the mixed leak, landed 2026-12-08, DESIGN §89.3: Leung's jet from two flashes of the mixture, the hydrogen isothermal in it, 9.3 % under the isentropic case on the test hole (DEFERRED B68); M92.2c, the bed, landed 2026-12-08, DESIGN §89.4: the hydrogen read from the bed's own stream at its partial pressure, the liquid's residence time, the consumed hydrogen into the products spread by each lump's `y·uptake`, the outlet settled at the bed's pressure; the datum's heat from consumed hydrogen measured, 4.76 MJ/kg, adding 43–67 % to a settled bed's rise and moving the runaway edge from above 375 °C inlet to below 370 (DESIGN §89.4's table); M92.2d, the user's "closer to reality" (2026-12-08): the reaction heat anchored at 390 °C, Kirchhoff's slope from there (B70 closed; B71 the heat per kg of hydrogen about half the published figure, B72 the slope an upper bound); a feed with no liquid and a demand above the hydrogen present refused (B69).)*
   *Asked 2026-12-08 after M92.2a, the user's answers:* **(5) the hydrogen
   the bed consumes goes INTO the products the same tick** (taken from the
   stream's hydrogen, total mass kept; over §64.11's pressure-driven sink,
@@ -286,7 +286,13 @@ and why, before changing it.
   The bed's room measured again (M91.4's balance method,
   `W:\temp\claude\m91_5\margin.rs`, adapted); M91.5's five stories pinned
   again on the new plant, both solvers. `crude_unit_hydrocracker.toml`
-  untouched.
+  untouched. **Comparing its bed with M91.5's**: the paired pass heats all its
+  hydrogen through the bed and takes the consumed share off at the outlet
+  temperature; the mixed bed (anchored at 390 °C, M92.2d) puts it into the
+  products. Their heat books agree at 390 °C and differ by
+  `D·(cp_H2 − cp_lumps)·(T − 390 °C)` (0.36 MJ per kg of hydrogen per 30 K;
+  DESIGN §89.4) — say that share of any move apart from the mixing's own
+  (the latent heat, the partial pressure, the liquid's residence time).
 
 **After M92**: M91.6 (the screens) and M91.7 (the key range) resume. ASK
 FIRST then: on which joined plant (the side-by-side one, the mixed one, or
