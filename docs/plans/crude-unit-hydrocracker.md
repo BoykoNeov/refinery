@@ -143,11 +143,20 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   the drum plant bit-identical); nothing reaches the column, by
   construction. The drum plant already has a node `flare`: M91.5 decides
   whether the loop's depressuring vents to it.
-- **M91.4 the bed's window at its new size.** A probe (not a test, under
+- **M91.4 the bed's window at its new size — DONE 2026-12-08 (DESIGN §88.4).** A probe (not a test, under
   `tools/steptime/prototypes/m91_4/`): the bed on the new model fed the
   drum plant's gas oil as it leaves the column, at its ~15 kg/s, with its
   hydrogen, swept over catalyst volume and heat capacity; the calm window
   per size, as §62.9. **ASK FIRST** with the table: which size.
+  *Answered by the user (2026-12-08)*: **8 m³ of catalyst (12 MJ/K, the
+  shipped 1.5 MJ/K per m³), at M91.3's hydrogen** — the loop valve Kv 20
+  wide open, the gas heater at 375 °C, 2.15 kg/s at 150 bar: the calm bed
+  at 394.5 °C, 19 % of the gas oil cracked, 11 K of the oil's preheat
+  (10.5 K on the gas heater) before it runs away. For M91.5's stories:
+  the crude furnace +20 K leaves it 7 K; the crude feed halved settles
+  (the draw 49 K hotter and over half residue, the hydrogen outweighing the
+  oil); half the hydrogen runs it away on the calm day. Findings:
+  `tools/steptime/prototypes/m91_4/FINDINGS.md`.
 - **M91.5 the plant.** A NEW file, `scenarios/crude_unit_hydrocracker.toml`
   (the drum plant's crude unit; its gas oil down a draw line through the
   preheat furnace and the bed in its hydrogen loop; the product to a sink or

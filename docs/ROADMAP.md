@@ -12168,8 +12168,12 @@ it inside the bigger plant.
   joined slate (the cuts, then light ends, hydrogen, water) at zero leaves
   the drum plant bit-identical; nothing of the loop reaches the column;
   every plant byte-identical.
-- [ ] **M91.4** — the bed's window at its new size (a probe; the size put
-  to the user).
+- [x] **M91.4** — the bed's window at its new size — **probed 2026-12-08**
+  (DESIGN §88.4, `tools/steptime/prototypes/m91_4/`): swept 2–20 m³ at the
+  drum plant's gas oil (14.5 kg/s, 375 °C) and M91.3's hydrogen (2.15 kg/s
+  at 375 °C), at half and 1.5 times it; the user chose **8 m³ at that
+  hydrogen** (19 % of the gas oil cracked, 11 K of preheat before it runs
+  away; half the hydrogen runs it away on the calm day).
 - [ ] **M91.5** — the plant, `scenarios/crude_unit_hydrocracker.toml`, and
   its stories.
 - [ ] **M91.6** — the column and reactor screens on the joined plant; the

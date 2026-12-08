@@ -34300,3 +34300,33 @@ the wall's hydrogen hole never opening; the factor forced to one. (The last
 was first aimed at `hydrogen_pass_of`, which the sweep does not read the
 factor through: it changed nothing, and was moved to where the sweep takes
 the pass's kinetics.) Every shipped plant byte-identical on both solvers.
+
+### 88.4 M91.4 — the line bed's size (2026-12-08)
+
+A probe, not a test (`tools/steptime/prototypes/m91_4/`, its findings
+there): the line bed on the cracker over cuts, fed the drum plant's gas oil
+as it leaves the column (14.50 kg/s at 375.1 °C, 80 % gas oil, 16 % diesel,
+4 % residue), in M91.3's hydrogen loop (2.15 kg/s at 375.2 °C, the factor
+0.992), swept over 2–20 m³ of catalyst, its heat capacity at the shipped
+bed's 1.5 MJ/K per m³.
+
+**The balance has both streams.** §62.9's steady first law, the hydrogen
+added: `ṁ_o·h(y_in, T_oil) + ṁ_g·c_p,H2·(T_gas − T) = ṁ_o·[h(y_out(T), T) +
+Δh_rxn(T, f·τ)]`, as the engine's `bed_with_hydrogen` books it. The hydrogen
+is as large a coolant as the oil (31 against 28 kW/K), so the window has two
+knobs (the oil's preheat and the gas heater) and moves with the hydrogen's
+flow as much as with the size. Checked on the joined plant: the calm bed
+within 0.1 K of the balance at 6 and 8 m³; a light bed settles on the
+balance's root under the edge and runs away past it; the halved feed's real
+bed settles where the balance says.
+
+**The user's pick: 8 m³ at that hydrogen** (over 6 m³, comfortable, and 12 m³
+at 1.5 times the hydrogen). The calm bed at 394.5 °C, 11 K over its oil;
+19 % of the gas oil cracked, 1.0 MW released; 11 K of preheat (10.5 K on the
+gas heater) before the cool bed is lost; `C/W` 3.4 minutes, but just past
+the edge it creeps (2.8 K past: 427 °C after 40 minutes; 5.6 K past: 450 °C
+after 32). What M91.5's stories will meet: the crude furnace's outlet
++20 K warms the draw 4.8 K (the bed 7 K from its edge, settling); the crude
+feed halved hands the bed 441 °C oil, over half of it residue, and the bed
+settles at about 413.5 °C, cooler than its oil, the unchanged hydrogen
+outweighing the halved oil; half the hydrogen runs it away on the calm day.

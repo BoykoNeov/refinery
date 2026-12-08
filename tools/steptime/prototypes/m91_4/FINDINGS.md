@@ -1,5 +1,9 @@
 # M91.4 — the line bed's window at its new size (2026-12-08)
 
+**The user's pick (2026-12-08): 8 m³ of catalyst at this hydrogen flow**
+(2.15 kg/s; the loop valve Kv 20 wide open, the gas heater at 375 °C), over
+6 m³ (comfortable) and 12 m³ at 1.5 times the hydrogen.
+
 Probe: `m91_4_window.rs` (how to run it is in its header). Raw output of the
 runs is not kept; the numbers below are copied from them.
 
