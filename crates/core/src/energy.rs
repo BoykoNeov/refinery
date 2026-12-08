@@ -1454,12 +1454,16 @@ pub fn swept_density_change(
             None => {
                 for (eid, _, _) in graph.incident(id) {
                     let stream = &graph.pipe(eid).stream;
-                    befores.push(
+                    // A stream of gas and liquid read as one liquid, as the
+                    // solve reads it unflashed (M92.1, docs/DESIGN.md §89.1).
+                    befores.push(if stream.composition.holds_gas_and_liquid(slate) {
+                        stream.composition.condensed_density(slate).value()
+                    } else {
                         stream
                             .composition
                             .density_at(slate, pressure, stream.temperature)?
-                            .value(),
-                    );
+                            .value()
+                    });
                 }
             }
         }

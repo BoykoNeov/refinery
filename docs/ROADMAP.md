@@ -12209,8 +12209,16 @@ pressurised two-phase drum), D14, D16.
   dissolves by the published law; BOTH layouts ("mix, then heat" and "heat,
   then mix"), a plant's choice, a demonstration plant each; a feed drum on
   the joined plant (re-opening M91's "no feed drum", as closer to reality).
-- [ ] **M92.1** — the mixed stream in a line (a junction, pipes, valves),
-  hydrogen's solubility from Guo 2022's constants.
+- [x] **M92.1** — the mixed stream in a line (2026-12-08, DESIGN §89.1):
+  `[fidelity] line_flash = "equilibrium_with_gases"`; a stream with no gas
+  is `"equilibrium"`'s bit for bit, one with no liquid `"none"`'s, one with
+  both flashed with hydrogen dissolving by Guo 2022's per-compound fits
+  (held above each one's hottest measured point, mixed by linear addition,
+  the engine's rule); a dissolved gas takes no volume, carries no heat of
+  solution. Test plant: hydrogen and gas oil meeting at a junction, 8.46 %
+  vapour, the hand calculation to 1e-13, the books closed, both solvers
+  alike. Supplies, destinations, junctions and control valves only so far.
+  Every shipped plant byte-identical on both solvers.
 - [ ] **M92.2** — a furnace and a bed on a mixed line (a trickle bed); a
   junction just before a bed.
 - [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).

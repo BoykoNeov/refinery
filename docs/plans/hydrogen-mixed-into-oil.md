@@ -200,7 +200,7 @@ and why, before changing it.
   M53's with a third value: say what the study found);
   (c) whether the study re-cuts the slices.
 
-- [ ] **M92.1 the mixed stream in a line.** First read Guo 2022's
+- [x] **M92.1 the mixed stream in a line.** *(Landed 2026-12-08, DESIGN §89.1: `line_flash = "equilibrium_with_gases"`, the test plant `crates/scenarios/tests/gas_liquid_line_reference.rs`, every shipped plant byte-identical.)* First read Guo 2022's
   supporting information for the solubility constants (decision (a)); the
   hydrogen's equilibrium ratio from that law (K = y/x, with x from H at the
   stream's pressure and temperature), its heat of solution named or its

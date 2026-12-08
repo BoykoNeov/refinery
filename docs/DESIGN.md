@@ -34414,3 +34414,162 @@ plant: 13 beds (3 passes declaring a heating value) and 49 furnaces. Every
 shipped plant byte-identical on both solvers; the new one runs on both
 (corpus, 6 000 ticks) and on the map (`--auto`, drawn by the automatic
 layout until M91.6 gives it one).
+
+## 89. Hydrogen mixed into the oil: gas and liquid in one stream (M92)
+
+The user's pick (2026-12-08), after M91.5: the joined plant's hydrogen loop
+could not vent to the crude unit's flare because every connected part of a
+plant was all gas or all liquid (§3a). Of three ways past that (a shared
+flare, a shared flare header, hydrogen truly mixed into the oil), the user
+chose the third, as a part a plant SELECTS, no working plant changed, then a
+new plant. Plan: `docs/plans/hydrogen-mixed-into-oil.md`; the study's
+findings: `tools/steptime/prototypes/m92_0/FINDINGS.md`. The user's answers
+after the study: hydrogen dissolves by a published law (Guo et al. 2022),
+held at each compound's hottest measured point above it; both real layouts
+("mix, then heat" and "heat, then mix"), a plant's choice; a feed drum on
+the joined plant.
+
+### 89.1 M92.1 — the mixed stream in a line (2026-12-08)
+
+`[fidelity] line_flash = "equilibrium_with_gases"` (`EquilibriumWithGases`,
+`solvers/src/gas_line_flash.rs`). **Three answers, chosen by what the stream
+holds** (the slate's declared phases, a material property, not a fidelity
+`if`):
+
+| the stream holds | the answer |
+|---|---|
+| no gas member | `EquilibriumLineFlash`'s, through its own instance and memo (`begin_tick` forwarded): a plant naming the new value with no gas in its liquid boils it bit for bit as `"equilibrium"` |
+| no liquid member | `"none"`'s: no vapour share, no latent heat, the gas it was declared |
+| both | the new flash |
+
+**The flash** (isothermal, at `(T, P)`): each liquid cut's K from `trouton`;
+a gas member with a law `K = H(x, T)/P`, found by successive substitution
+(each round a Rachford–Rice solve, the gas's liquid share read back; closed
+at one part in 10¹² of K or on a two-cycle; measured: Rachford–Rice's own
+rounding leaves the read-back K wobbling among two to four values 6–18 ulps
+apart, worst where the liquid is a few parts in 10⁴ of the moles); a gas
+with no law never enters the liquid (its Rachford–Rice term `z/β` on
+`[z_gas, 1]`, the free-water flash's arrangement, §67.2).
+
+**The law** — Guo, Bai, Lu et al., "Hydrogen solubility prediction for
+diesel molecules based on a modified Henry equation", *Petroleum Science*
+19 (2022) 363–374, doi:10.1016/j.petsci.2021.10.020, eqs. 1–2: `P* = H·x`,
+`H = a + b·x + c·T` (MPa, °C), the per-compound fits of its supporting
+information (mmc1.xlsx), one per cut in the plant file:
+
+```toml
+[[components.gas_solubility]]
+gas = "hydrogen"
+stand_in = "n-eicosane"       # the model compound whose fit this is
+a_mpa = 117.55717829642199
+b_mpa = 97.048355832363995
+c_mpa_per_k = -0.37114383527897199
+held_above_c = 150.05          # its hottest point in Guo's Fig. 2
+```
+
+Three rules here are **the engine's, not Guo's**, each stated:
+- **Held above its data** (the user, 2026-12-08): the fits rest on 22–198 °C
+  of measurements (the paraffins 100–150 °C); above about 310 °C `a + c·T`
+  turns negative and the law keeps gas dissolved at zero pressure (FINDINGS
+  §2b: octadecane 32 % at 395 °C and no pressure). Above `held_above_c` the
+  law is read there. Real solubility keeps rising with temperature, so in a
+  bed this likely under-states it.
+- **Mixed by linear addition of the per-cut constants**: `H = Σ x'_j·H_j`
+  over the liquid cuts that carry a law, `x'_j` their share of those cuts'
+  moles; a cut with none takes no part. Guo mixes by averaging the cuts'
+  BULK properties into its bulk-property correlation (eqs. 3–5), which as
+  printed does not reproduce its own per-compound fits (FINDINGS §2b), so it
+  is not used.
+- **P\* the gas's own partial pressure** `y·P` (so `K = H/P`); Guo takes the
+  total pressure. Where the vapour is nearly all hydrogen (a hydrocracker's
+  separator: y = 0.999 998) the two agree.
+
+**The heat books** (FINDINGS §3): a gas member is on the saturated-liquid
+datum by its sensible heat alone, dissolved or not, as every gas-only part
+books it; **the heat of solution is zero**, a stated choice. So `latent` is
+the condensing cuts' vapour's alone, and Trouton's latent heat for a
+−253 °C boiler (about 0.9 MJ/kg) never enters a sum.
+
+**The settle** (isenthalpic, from the liquid-equivalent temperature `T_le`,
+the stream's enthalpy in temperature form with nothing condensable boiled):
+`h(T) + latent(T) = h(T_le)` searched over `[T_low, T_le]` by M56's search,
+where `h(T_low) = h(T_le) − Σ_cond w_c·λ_c` (every liquid cut boiled; with
+Trouton's temperature-independent latent heats the excess is ≤ 0 there; the
+bubble point is no bound once a gas is present). **The latent heat booked is
+`h(T_le) − h(T*)`** (the books close by construction); the vapour's mass
+share is the flash's at `T*` (M53's `(H − h)/λ` does not apply: the
+hydrogen in the vapour carries no latent heat). The two agree at the root
+(gated to 1e-6).
+
+**Density**: homogeneous (Wallis), as M53's, and **always answered for a
+stream of both**, even with every bit of the gas dissolved (the single-phase
+density has no answer for one). **A dissolved gas takes no volume**
+(`Composition::condensed_density`): hydrogen's partial molar volume in oil
+is some 20–30 cm³/mol, about 2 % of a gas oil's liquid at x = 0.2, not
+carried. The same rule is the density such a stream is read at before it has
+a flashed state (the flow solve's first tick), as a boiling line's liquid
+is.
+
+**The loader.** `boils_on_the_line` is the one predicate every "does this
+plant's line flash boil?" check reads (the four `== "equilibrium"` tests
+became it). On the new value the phase guard (§3a) is not run; what each
+node carries is what reaches it from the supplies along the pipes' drawn
+direction (`plant_phases_with_gases`): `Gas` where only gas does (its valves
+then need `x_t`), `Liquid` where any liquid does (a stream of both is carried
+as M53 carries a boiling liquid, every rule for one applying). Refused at
+load, by name: another thermo; free water (the oil–water–vapour flash takes
+no gas yet); a supply holding both; any unit but supplies, destinations,
+junctions and control valves; a leak path; a `gas_solubility` entry on any
+other plant, on a gas, or naming a member that is not a gas. **The two
+instances** (the engine's and the flow solver's) are each built from the
+file's laws, and are gated to answer alike to the bit.
+
+**The runtime readers** a stream of both now reaches, each answered: the
+flow solve's unflashed density (`condensed_density`); a valve without `x_t`
+(the liquid law at the mixture's density, as a boiling liquid's, M53 fork
+4; part-liquid choking stays B63's); a valve with `x_t` on a gas stream on
+this plant (in gas service as on any plant: until now a plant that boils
+read `x_t` for an all-vapour stream alone, since it held no gas); the
+cavitation check (a stream of both is not a liquid that cavitates); the
+tick's density check on a first tick. `Composition::phase`'s refusal no
+longer says the engine has no phase equilibrium.
+
+**The test plant** (`crates/scenarios/tests/gas_liquid_line_reference.rs`):
+gas oil (41.8 kg/s, 375 °C) and hydrogen (1.96 kg/s) from two supplies at
+160 bar meet at a junction, through a pipe and a valve to 120 bar. The
+junction settles 2.5 K below its feeds, 8.46 % vapour by mass, hydrogen at
+x = 0.201 in the liquid; `hand_flash.py` (beside the M92.0 probe; plain
+bisection and substitution) gives 0.084 567 691 228 415 at its state, the
+engine 0.084 567 691 228 425. Both solvers agree within 1e-9; each
+component's mass and the enthalpy close at the junction (1e-12, 1e-9); a
+naphtha line on the new value is `"equilibrium"`'s bit for bit and a
+hydrogen line `"none"`'s; the refusals above. The flash's own tests
+(`gas_line_flash`): three states against the hand calculation to 1e-9 (the
+bed at 395 °C and 150 bar: β = 0.952 596, x_H2 = 0.191; the separator at
+65 °C: x_H2 = 0.146, 12.3 % vapour by mass, so about 20 g/s of 2.06 kg/s
+of hydrogen leaves dissolved; 2 bar: all vapour), the books, the held law,
+the dissolved-whole density. Cost: the test plant's 40 ticks take some 0.1
+s on either solver in the test profile; measured properly on M92.4's plant.
+
+**Mutations** (each with the test predicted to catch it): hydrogen given a
+latent heat (caught: the junction's hand calculation); the law not held
+above its data (the held law, the hand calculation, the books); the cuts
+mixed unweighted (the hand calculation, the books); a gas valve's `x_t`
+dropped on a plant that boils (the hydrogen line's bit-for-bit gate); a
+gas-only node read as liquid (the same, refused at load); the unflashed
+mixed density dropped (the plant's three gates); a tank let onto a mixed
+plant (the refusals); the file's laws never reaching the model (the
+two-instance gate). One survived, and is equivalent: the latent heat booked
+from the flash at `T*` rather than from the energy agrees to about 1e-15 of
+the enthalpy at the root, below any gate. FULL tier 1 535 passed; every
+shipped plant (79) byte-identical on both solvers.
+
+**What it closes and what stays open.** B3's stream paths: **a gas member
+flowing with liquid cuts in a line is CLOSED on plants that select the new
+value**; a flashing feed into a column, a partial condenser and a vapour
+side draw stay open, as do (M92.2–M92.4) a furnace and a bed on a mixed
+line, a two-phase drum (B11), a mixed supply, holes in a mixed line, and a
+compressor's mixed feed. B63 gains a case: a mixed stream mostly vapour by
+volume (the junction above: 88 %; a hydrocracker's bed inlet about 97 %,
+FINDINGS §1) passes a valve by the liquid law at its mixture density, where
+a real valve chokes.

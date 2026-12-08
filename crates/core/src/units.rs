@@ -50,6 +50,13 @@ unit!(
     Kelvin
 );
 unit!(
+    /// A pressure's change per kelvin [Pa/K]: a dissolving gas's Henry
+    /// coefficient moving with the solvent's temperature (M92.1,
+    /// docs/DESIGN.md §89.1; Guo et al., *Petroleum Science* 19 (2022)
+    /// 363, eq. 2's `c`).
+    PascalPerKelvin
+);
+unit!(
     /// Mass flow [kg/s].
     KgPerSec
 );

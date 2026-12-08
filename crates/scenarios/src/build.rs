@@ -32,10 +32,11 @@ use crate::schema::{
     TripDef,
 };
 use crate::validate::{
-    plant_phases, require_bed_reactor_plant, require_blowdown_cushion, require_compatible_fidelity,
-    require_declared_iff_used, require_gas_machines, require_gas_valve_x_t,
-    require_pump_suction_answerable, require_supplies_below_boiling, seed_component_index,
-    validate_node_def, validate_pipe_def, validate_topology,
+    boils_on_the_line, plant_phases, plant_phases_with_gases, require_bed_reactor_plant,
+    require_blowdown_cushion, require_compatible_fidelity, require_declared_iff_used,
+    require_gas_machines, require_gas_valve_x_t, require_pump_suction_answerable,
+    require_supplies_below_boiling, seed_component_index, validate_node_def, validate_pipe_def,
+    validate_topology, GAS_AND_LIQUID,
 };
 
 /// Build a runnable engine from a scenario. Steps:
@@ -252,11 +253,18 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // pipe which phase it carries. Seeding the stream's composition needs the
     // topology, so it happens here rather than in the pipe loop above; the value
     // is a tick-1 density seed only (see `seed_component_index`).
-    let phases = plant_phases(&graph, &slate)?;
+    // A plant carrying gas and liquid in one stream (M92.1, docs/DESIGN.md
+    // §89.1) has no all-one-phase parts to find: what each node carries is
+    // what reaches it from the supplies.
+    let phases = if scenario.fidelity.line_flash == GAS_AND_LIQUID {
+        plant_phases_with_gases(&graph, &slate)?
+    } else {
+        plant_phases(&graph, &slate)?
+    };
     require_gas_valve_x_t(
         &graph,
         &phases,
-        scenario.fidelity.line_flash == "equilibrium",
+        boils_on_the_line(&scenario.fidelity.line_flash),
     )?;
     // A catalyst bed needs a reaction model it can ask at an infinite residence
     // time, and a liquid to measure that time in (M57.1, docs/DESIGN.md §62.2).
@@ -402,9 +410,9 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // two-phase edge's density through its own instance, with its own copies of
     // the two property seams. All four are stateless, so the copies cannot
     // disagree; `select_*` is the one place each name is read.
-    let line_flash = select_line_flash(&scenario.fidelity.line_flash)?;
+    let line_flash = select_line_flash(&scenario.fidelity.line_flash, scenario, &slate)?;
     let solver_flash = refinery_solvers::network::OwnedLineFlash::new(
-        select_line_flash(&scenario.fidelity.line_flash)?,
+        select_line_flash(&scenario.fidelity.line_flash, scenario, &slate)?,
         select_thermo(&scenario.fidelity.thermo)?,
         select_enthalpy(&scenario.fidelity.heat_capacity)?,
     );
@@ -461,14 +469,56 @@ fn select_enthalpy(name: &str) -> Result<Box<dyn EnthalpyModel>, SimError> {
 /// The line flash a `[fidelity] line_flash` name selects (M53,
 /// docs/DESIGN.md §58). What a plant selecting `"equilibrium"` may hold was
 /// settled in step 0 (`require_line_flash_plant`).
-fn select_line_flash(name: &str) -> Result<Box<dyn LineFlashModel>, SimError> {
+///
+/// `"equilibrium_with_gases"` (M92.1, docs/DESIGN.md §89.1) is built with the
+/// slate's dissolving laws, from each liquid cut's `gas_solubility` entries:
+/// called twice (the engine's and the flow solver's instance), it builds the
+/// same model twice from the same file.
+pub(crate) fn select_line_flash(
+    name: &str,
+    scenario: &ScenarioFile,
+    slate: &Slate,
+) -> Result<Box<dyn LineFlashModel>, SimError> {
     match name {
         "none" => Ok(Box::new(refinery_solvers::NoLineFlash)),
         "equilibrium" => Ok(Box::new(refinery_solvers::EquilibriumLineFlash::default())),
+        GAS_AND_LIQUID => Ok(Box::new(refinery_solvers::EquilibriumWithGases::new(
+            dissolving_gases(scenario, slate)?,
+        )?)),
         other => Err(SimError::Scenario(format!(
-            "unknown line flash model '{other}' (valid: none, equilibrium)"
+            "unknown line flash model '{other}' (valid: none, equilibrium, {GAS_AND_LIQUID})"
         ))),
     }
+}
+
+/// Each gas member some cut dissolves, with its law in every cut (M92.1):
+/// slate order, so the model is the same whichever instance asks.
+fn dissolving_gases(
+    scenario: &ScenarioFile,
+    slate: &Slate,
+) -> Result<Vec<refinery_solvers::DissolvingGas>, SimError> {
+    use refinery_core::units::{Kelvin, Pascal, PascalPerKelvin};
+    let mut gases = Vec::new();
+    for (gas, member) in slate.iter().enumerate() {
+        let mut laws = vec![None; slate.len()];
+        let mut any = false;
+        for (cut, def) in scenario.components.iter().enumerate() {
+            for entry in def.gas_solubility.iter().filter(|e| e.gas == member.name) {
+                // Guo's law in MPa and °C, carried in Pa and K.
+                laws[cut] = Some(refinery_solvers::HenryLaw {
+                    a: Pascal(entry.a_mpa * 1e6),
+                    b: Pascal(entry.b_mpa * 1e6),
+                    c: PascalPerKelvin(entry.c_mpa_per_k * 1e6),
+                    held_above: Kelvin(entry.held_above_c + 273.15),
+                });
+                any = true;
+            }
+        }
+        if any {
+            gases.push(refinery_solvers::DissolvingGas { gas, laws });
+        }
+    }
+    Ok(gases)
 }
 
 /// Select the boil-off model, and say whether it needs vent edges.
@@ -5995,4 +6045,107 @@ fn build_coil_cells(
         inlets.insert(furnace, chain[0]);
     }
     Ok(inlets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use refinery_core::units::Pascal;
+
+    /// **The two instances one key builds are one model** (M92.1,
+    /// docs/DESIGN.md §89.1): the engine's line flash and the flow solver's
+    /// are each built from the file's dissolving laws, and answer the same
+    /// question with the same bits.
+    #[test]
+    fn the_engines_and_the_solvers_gas_flash_agree_to_the_bit() {
+        let file = crate::load_str(
+            r#"
+[meta]
+name = "two_instances"
+description = "Two instances of one line flash."
+[simulation]
+dt = 0.5
+[fidelity]
+flow = "newton"
+thermo = "trouton"
+line_flash = "equilibrium_with_gases"
+[[components]]
+name = "gas_oil"
+tb_c = 380.0
+molar_mass_kg_per_mol = 0.30
+density_kg_per_m3 = 900.0
+cp_j_per_kg_k = 2400.0
+[[components.gas_solubility]]
+gas = "hydrogen"
+stand_in = "n-eicosane"
+a_mpa = 117.55717829642199
+b_mpa = 97.048355832363995
+c_mpa_per_k = -0.37114383527897199
+held_above_c = 150.05
+[[components]]
+name = "hydrogen"
+phase = "gas"
+tb_c = -252.87
+molar_mass_kg_per_mol = 0.002016
+cp_j_per_kg_k = 14300.0
+[nodes.a]
+type = "source"
+pressure_bar = 150.0
+temperature_c = 66.0
+composition = { gas_oil = 1.0 }
+[nodes.b]
+type = "sink"
+pressure_bar = 140.0
+temperature_c = 66.0
+composition = { gas_oil = 1.0 }
+[[pipes]]
+name = "line"
+from = "a"
+to = "b"
+length_m = 10.0
+diameter_m = 0.1
+"#,
+        )
+        .unwrap();
+        let slate = build_slate(&file.components).unwrap();
+        let engines = select_line_flash(&file.fidelity.line_flash, &file, &slate).unwrap();
+        let solvers = select_line_flash(&file.fidelity.line_flash, &file, &slate).unwrap();
+        let thermo = select_thermo(&file.fidelity.thermo).unwrap();
+        let enthalpy = select_enthalpy(&file.fidelity.heat_capacity).unwrap();
+        let mixed = Composition::from_weights(&[0.9, 0.1]).unwrap();
+        for (kelvin, pascal) in [(338.15, 150e5), (668.15, 150e5), (500.0, 20e5)] {
+            let ask = |model: &dyn LineFlashModel| {
+                (
+                    model
+                        .settle(
+                            &slate,
+                            &mixed,
+                            Kelvin(kelvin),
+                            Pascal(pascal),
+                            thermo.as_ref(),
+                            enthalpy.as_ref(),
+                        )
+                        .unwrap(),
+                    model
+                        .density(
+                            &slate,
+                            &mixed,
+                            Kelvin(kelvin),
+                            Pascal(pascal),
+                            thermo.as_ref(),
+                            enthalpy.as_ref(),
+                        )
+                        .unwrap(),
+                )
+            };
+            let (engine, solver) = (ask(engines.as_ref()), ask(solvers.as_ref()));
+            assert_eq!(engine, solver);
+            // The laws reached the model: with them some hydrogen dissolves,
+            // so less of the stream is vapour than with a gas that never does.
+            let lawless = refinery_solvers::EquilibriumWithGases::new(Vec::new()).unwrap();
+            let without = ask(&lawless).0.vapour.unwrap().mass_fraction;
+            let with = engine.0.vapour.unwrap().mass_fraction;
+            assert!(with < without, "{with} with the laws, {without} without");
+        }
+    }
 }

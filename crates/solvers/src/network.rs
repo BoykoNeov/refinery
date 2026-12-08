@@ -1891,7 +1891,14 @@ fn liquid_density(
     let temperature = boundary_temperature(&graph.node(node).kind)
         .or_else(|| previous_states.temperature.get(&node).copied())
         .unwrap_or(pipe.stream.temperature);
-    Ok(carried_composition(graph, previous_states, eid)
+    let composition = carried_composition(graph, previous_states, eid);
+    // A stream of gas and liquid (M92.1, docs/DESIGN.md §89.1) as one liquid,
+    // its gas dissolved: the density it is read at before it has a flashed
+    // state, as a boiling line's liquid is (M53).
+    if composition.holds_gas_and_liquid(slate) {
+        return Ok(composition.condensed_density(slate).value());
+    }
+    Ok(composition
         .density_at(slate, Pascal(pressure), temperature)
         .map_err(|e| SimError::Numerical(format!("pipe {} ({eid:?}): {e}", pipe.name)))?
         .value())
@@ -2429,8 +2436,8 @@ fn compile_edge_at(
 /// - **All vapour on a plant that boils** (`vapour_inlet`): an ideal gas
 ///   through the valve, `fold_vapour_valve` — the ISA gas law on the valve's
 ///   declared `x_t`, or an ideal nozzle without one. On such a plant `x_t` is
-///   read here alone: the line flash admits no gas-phase member, so no valve
-///   there is in gas service.
+///   read here, and for a stream of a declared gas, which only
+///   `"equilibrium_with_gases"` admits there (M92.1), in gas service below.
 /// - **Otherwise** `fold_gas_service`: the ISA fold in gas service, the liquid
 ///   fold in liquid service, and a valve whose stream boils across it
 ///   (`valve_flashing`, dormant behind its gate, ledger row B63) Leung's jet.
@@ -2465,7 +2472,14 @@ fn fold_valve(
         let choke = choke_slope(dp, upwind, upwind_is_src, fold, folded)?;
         return Ok((folded, choke));
     }
-    let gas_x_t = if flash.model.carries_vapour() {
+    // On a plant that boils, `x_t` is the vapour's alone — except for a stream
+    // of a declared gas, which only `"equilibrium_with_gases"` admits beside a
+    // boiling line (M92.1, docs/DESIGN.md §89.1): that valve is in gas service
+    // as on any plant.
+    let composition = &pipe.stream.composition;
+    let gas_service =
+        !composition.holds_gas_and_liquid(slate) && composition.phase(slate)? == Phase::Gas;
+    let gas_x_t = if flash.model.carries_vapour() && !gas_service {
         None
     } else {
         x_t
@@ -2613,7 +2627,11 @@ fn fold_gas_service(
             ))
         }
         None => {
-            if pipe.stream.composition.phase(slate)? == Phase::Gas {
+            // A stream of gas and liquid takes the liquid law at its mixture's
+            // density, as a boiling liquid does (M53 fork 4; M92.1,
+            // docs/DESIGN.md §89.1): its choke is B63's, open.
+            let composition = &pipe.stream.composition;
+            if !composition.holds_gas_and_liquid(slate) && composition.phase(slate)? == Phase::Gas {
                 return Err(SimError::Numerical(format!(
                     "valve '{}' carries a gas-phase stream but has no x_T, so the \
                      incompressible sizing law would be applied to a compressible \

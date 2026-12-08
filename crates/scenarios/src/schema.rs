@@ -141,6 +141,35 @@ pub struct ComponentDef {
     /// (which refuses a gas component itself).
     #[serde(default)]
     pub free_water: bool,
+    /// A gas's solubility in this liquid cut (M92.1, docs/DESIGN.md §89.1):
+    /// Guo et al.'s modified Henry law, one entry per gas that dissolves in
+    /// it. Read by `line_flash = "equilibrium_with_gases"` alone and refused
+    /// on any other plant, on a gas component, and naming a member that is
+    /// not a gas.
+    #[serde(default)]
+    pub gas_solubility: Vec<GasSolubilityDef>,
+}
+
+/// One `[[components.gas_solubility]]` entry (M92.1, docs/DESIGN.md §89.1):
+/// `P* = H·x`, `H = a + b·x + c·T` (Guo et al., *Petroleum Science* 19
+/// (2022) 363–374, eqs. 1–2; T in °C), read at `held_above_c` above it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GasSolubilityDef {
+    /// The gas component that dissolves, by name.
+    pub gas: String,
+    /// The model compound whose fit this is (documentation: the paper fits
+    /// pure compounds, a cut borrows one). REQUIRED, so a file says which.
+    pub stand_in: String,
+    /// `a` [MPa]. Finite and > 0.
+    pub a_mpa: f64,
+    /// `b` [MPa]. Finite and > 0.
+    pub b_mpa: f64,
+    /// `c` [MPa/K]. Finite.
+    pub c_mpa_per_k: f64,
+    /// The stand-in's hottest measured temperature [°C]: above it the law is
+    /// read there (the user, 2026-12-08; M92.0 FINDINGS §2b). Finite.
+    pub held_above_c: f64,
 }
 
 impl ComponentDef {

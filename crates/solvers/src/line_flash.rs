@@ -427,7 +427,7 @@ pub(crate) fn flash_holdup(
 /// `excess(high) < 0`; a secant through two same-signed ends leaves the bracket.
 /// There the root is the end the halving loop would have closed on, and that
 /// end is the answer.
-fn temperature_root(
+pub(crate) fn temperature_root(
     low: f64,
     high: f64,
     excess: impl Fn(f64) -> Result<f64, SimError>,
@@ -556,7 +556,7 @@ pub(crate) fn flash_on_the_line(
 /// Rachford–Rice's `β` for feed `z` at K-values `k`: `0` at or below the bubble
 /// point, `1` at or above the dew point, else the root of `f(β) = Σ z(K−1)/(1 +
 /// β(K−1))` by the safeguarded Newton search (`safeguarded_root`).
-fn rachford_rice(
+pub(crate) fn rachford_rice(
     z: &[f64],
     k: &[f64],
     temperature: Kelvin,
@@ -618,7 +618,7 @@ fn rachford_rice(
 /// wide; `VAPOUR_FRACTION_MAX_EVALUATIONS` is the backstop. Started at the
 /// bracket's middle, its steps at the bracket's width — on `[0, 1]` exactly the
 /// search M56 wrote, float for float.
-fn safeguarded_root(
+pub(crate) fn safeguarded_root(
     objective: &dyn Fn(f64) -> f64,
     slope: &dyn Fn(f64) -> f64,
     rounding: &dyn Fn(f64) -> f64,

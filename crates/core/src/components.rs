@@ -352,9 +352,10 @@ impl Composition {
                 Some(p) => {
                     return Err(SimError::Scenario(format!(
                         "composition mixes phases: '{}' is {:?} but an earlier component \
-                         is {p:?}. This model has no phase equilibrium, so a two-phase \
-                         mixture would be volume-averaged into a fluid that is neither \
-                         (docs/DESIGN.md §3a)",
+                         is {p:?}. One phase law cannot read it: volume-averaged it would \
+                         be a fluid that is neither. Only a plant selecting line_flash = \
+                         \"equilibrium_with_gases\" carries gas and liquid in one stream, \
+                         settled by its own flash (docs/DESIGN.md §3a, §89.1)",
                         component.name, component.phase
                     )))
                 }
@@ -363,6 +364,43 @@ impl Composition {
         // Unreachable: fractions are normalized to sum to 1, so at least one is
         // positive. Liquid is the answer that changes nothing if it ever is.
         Ok(seen.unwrap_or(Phase::Liquid))
+    }
+
+    /// Whether this composition holds both a gas member and a liquid one —
+    /// a stream only a plant selecting `line_flash = "equilibrium_with_gases"`
+    /// carries (M92.1, docs/DESIGN.md §89.1).
+    pub fn holds_gas_and_liquid(&self, slate: &Slate) -> bool {
+        let mut gas = false;
+        let mut liquid = false;
+        for (i, f) in self.mass_fractions.iter().enumerate() {
+            if *f > 0.0 {
+                match slate.get(i).phase {
+                    Phase::Gas => gas = true,
+                    Phase::Liquid => liquid = true,
+                }
+            }
+        }
+        gas && liquid
+    }
+
+    /// The density [kg/m³] of this composition as ONE liquid, any gas member
+    /// dissolved in it (M92.1, docs/DESIGN.md §89.1): the liquid cuts'
+    /// volumes add, as `mixture_density`'s, and **a dissolved gas takes no
+    /// volume** while its mass counts. On a composition with no gas member it
+    /// is `mixture_density` bit for bit.
+    ///
+    /// The single-phase density a stream of gas and liquid is read at before
+    /// it has a flashed state (a flow solve's first tick, as a boiling line's
+    /// liquid density is, M53), and the liquid of a flashed one.
+    pub fn condensed_density(&self, slate: &Slate) -> KgPerM3 {
+        let inv_rho: f64 = self
+            .mass_fractions
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| **f > 0.0)
+            .filter_map(|(i, f)| slate.get(i).density.map(|d| f / d.value()))
+            .sum();
+        KgPerM3(1.0 / inv_rho)
     }
 
     /// Density [kg/m³] at the given state, dispatched on the composition's

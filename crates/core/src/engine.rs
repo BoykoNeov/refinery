@@ -2954,9 +2954,11 @@ impl Engine {
             // A vapour does not cavitate — it is already vapour. `Composition`
             // is the existing owner of that question (M5.2's density dispatch
             // asks the same one), so no second notion of phase is invented here.
-            // A mixed-phase composition is an `Err` everywhere else in the
-            // engine and stays one.
-            if composition.phase(&self.slate)? != crate::components::Phase::Liquid {
+            // A stream of gas and liquid (M92.1, docs/DESIGN.md §89.1) has its
+            // vapour already: it is not a liquid that cavitates either.
+            if composition.holds_gas_and_liquid(&self.slate)
+                || composition.phase(&self.slate)? != crate::components::Phase::Liquid
+            {
                 continue;
             }
             let bubble = match self
