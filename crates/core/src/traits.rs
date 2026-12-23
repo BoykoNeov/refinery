@@ -1644,7 +1644,7 @@ pub trait BoilOffModel: Send {
 /// vapour it made, and `liquid_equivalent` is the enthalpy the two came from.
 /// Re-deriving any of them downstream (at another temperature, over the other
 /// phase's fractions) gives a plausible number that does not close the books.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VapourShare {
     /// Vapour's share of the stream's MASS, in `(0, 1]` [-].
     pub mass_fraction: f64,
@@ -1880,15 +1880,15 @@ pub struct DrumStep<'a> {
 /// What a drum's inventory comes to (M92.3a, docs/DESIGN.md §89.5).
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrumHold {
-    /// Both phases, in equilibrium.
+    /// Both phases, in equilibrium, or the gas alone (M92.3b, docs/DESIGN.md
+    /// §89.6): its liquid then an empty phase at the start's composition and
+    /// density.
     Holds {
         temperature: Kelvin,
         contents: DrumContents,
     },
     /// The liquid alone fills the volume, or no gas is left over it.
     Full,
-    /// No liquid is left.
-    Dry,
 }
 
 /// How a column divides its feed among its draws — the separation seam.

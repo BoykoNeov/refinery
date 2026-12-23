@@ -1905,7 +1905,9 @@ pub(crate) fn plant_phases(graph: &PlantGraph, slate: &Slate) -> Result<Vec<Phas
 ///
 /// **A separator parts them** (M92.3a, docs/DESIGN.md §89.5): no liquid goes on
 /// into its gas outlet, whose oil vapour is a gas's to every rule read here;
-/// its liquid outlet, its gas dissolved, is `Liquid`.
+/// its liquid outlet, its gas dissolved, is `Liquid`. This is the drum in its
+/// working range, what its equipment is sized for; overfilled or empty, either
+/// outlet carries both (M92.3b, §89.6), by the stream's own flash.
 ///
 /// Each declared composition must still be one phase: a supply of both is
 /// not modelled (`EquilibriumWithGases::supply`).

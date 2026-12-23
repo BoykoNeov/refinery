@@ -4257,6 +4257,14 @@ fn separator_kind(
             select_enthalpy(&scenario.fidelity.heat_capacity)?.as_ref(),
         )
         .map_err(|e| SimError::Scenario(format!("separator '{name}': {e}")))?;
+    let [gas_nozzle, liquid_nozzle] = SeparatorState::nozzles(
+        CubicMeter(area_m2 * height_m),
+        &contents,
+        temperature,
+        [0.0; 2],
+        slate,
+        select_enthalpy(&scenario.fidelity.heat_capacity)?.as_ref(),
+    )?;
     Ok(NodeKind::Separator(Box::new(SeparatorState {
         area,
         height,
@@ -4266,6 +4274,8 @@ fn separator_kind(
         contents,
         gas_outlet: EdgeId(u32::MAX),
         liquid_outlet: EdgeId(u32::MAX),
+        gas_nozzle,
+        liquid_nozzle,
     })))
 }
 

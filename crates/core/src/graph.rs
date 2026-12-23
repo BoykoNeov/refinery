@@ -11,7 +11,7 @@
 use crate::components::{Composition, Slate};
 use crate::error::SimError;
 use crate::stream::Stream;
-use crate::traits::VapourShare;
+use crate::traits::{EnthalpyModel, VapourShare};
 use crate::units::*;
 use petgraph::stable_graph::{EdgeIndex, NodeIndex, StableDiGraph};
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,8 @@ pub enum NodeKind {
     /// docs/DESIGN.md §89.5): a hydrocracker's high-pressure separator. Its
     /// liquid's level and its gas's pressure are both states; what arrives is
     /// flashed with what it holds; the gas leaves by one named pipe, the
-    /// liquid by another. Hydraulically a capacitive node, as `Vessel` is,
+    /// liquid by another, each with some of the other phase once the liquid's
+    /// surface reaches its nozzle (M92.3b, §89.6). Hydraulically a capacitive node, as `Vessel` is,
     /// whose capacitance is its gas space's and whose balance counts each
     /// stream by the gas it displaces.
     Separator(Box<SeparatorState>),
@@ -1699,11 +1700,116 @@ impl DrumContents {
     }
 }
 
-/// The share of a separator's volume its liquid may take before the drum
-/// counts as FULL [-] (M92.3a, docs/DESIGN.md §89.5): the engine's choice, the
-/// room a top nozzle and its demister need. Until carry-over is modelled
-/// (M92.3b) a full drum halts the run by name.
+/// The share of a separator's volume its liquid may take before it reaches the
+/// GAS outlet [-] (M92.3a, docs/DESIGN.md §89.5): the engine's choice, the room
+/// a top nozzle and its demister need. Past it the gas carries liquid over,
+/// from none here to nothing but liquid at the brim (M92.3b, §89.6).
 pub const SEPARATOR_FULL_SHARE: f64 = 0.95;
+
+/// The share of a separator's volume its liquid must take to cover the LIQUID
+/// outlet [-] (M92.3b, docs/DESIGN.md §89.6): the engine's choice, the top's
+/// own share. Below it gas blows through with the liquid, down to nothing but
+/// gas from an empty drum.
+pub const SEPARATOR_DRY_SHARE: f64 = 0.05;
+
+/// The share of what a nozzle draws over a tick that is the phase it stands in
+/// [-] (M92.3b, docs/DESIGN.md §89.6), by volume: `held` of that phase in the
+/// drum, `band` the volume of it that just covers the nozzle, `through` what
+/// the nozzle draws in all (each m³).
+///
+/// While the phase covers the nozzle it draws nothing else. Uncovered, it draws
+/// the phase in proportion to what is left, `held/band`, so over a tick the
+/// phase runs down as an emptying stirred volume does, `band·dh/dV = −h`: the
+/// draw is `h·(1 − e^{−V/band})`, never more than there is, whatever the tick.
+fn covering_share(held: f64, band: f64, through: f64) -> f64 {
+    let excess = (held - band).max(0.0);
+    if through <= excess && excess > 0.0 {
+        return 1.0;
+    }
+    let left = held.min(band);
+    if through <= 0.0 {
+        return left / band;
+    }
+    let drawn = excess - left * (-(through - excess) / band).exp_m1();
+    (drawn / through).clamp(0.0, 1.0)
+}
+
+/// What a separator's nozzle sends out: one of its phases, or, uncovered, a mix
+/// of the two (M92.3b, docs/DESIGN.md §89.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NozzleStream {
+    /// The stream's gas by mass [-].
+    pub gas_share: f64,
+    pub composition: Composition,
+    /// The stream's density at the drum's temperature and pressure [kg/m³].
+    pub density: KgPerM3,
+    /// Its vapour, or `None` where it is liquid alone.
+    pub vapour: Option<VapourShare>,
+}
+
+impl NozzleStream {
+    /// The stream that is gas by `gas_volume` of its volume [-]. The phases are
+    /// in equilibrium, so any mix of them is too, at the drum's temperature.
+    fn of(
+        contents: &DrumContents,
+        temperature: Kelvin,
+        gas_volume: f64,
+        slate: &Slate,
+        enthalpy: &dyn EnthalpyModel,
+    ) -> Result<Self, SimError> {
+        let (gas, liquid) = (&contents.gas, &contents.liquid);
+        if gas_volume <= 0.0 {
+            return Ok(Self {
+                gas_share: 0.0,
+                composition: liquid.composition.clone(),
+                density: liquid.density,
+                vapour: None,
+            });
+        }
+        if gas_volume >= 1.0 {
+            return Ok(Self {
+                gas_share: 1.0,
+                composition: gas.composition.clone(),
+                density: gas.density,
+                vapour: Some(VapourShare {
+                    mass_fraction: 1.0,
+                    latent: contents.gas_latent,
+                    liquid_equivalent: contents.gas_liquid_equivalent,
+                }),
+            });
+        }
+        // Each phase's mass in a cubic metre of the stream.
+        let from_gas = gas_volume * gas.density.value();
+        let from_liquid = (1.0 - gas_volume) * liquid.density.value();
+        let density = from_gas + from_liquid;
+        let gas_share = from_gas / density;
+        let weights: Vec<f64> = gas
+            .composition
+            .fractions()
+            .iter()
+            .zip(liquid.composition.fractions())
+            .map(|(g, l)| from_gas * g + from_liquid * l)
+            .collect();
+        let composition = Composition::from_weights(&weights)?;
+        let latent = gas_share * contents.gas_latent.value();
+        let carried = enthalpy
+            .specific_enthalpy(slate, &composition, temperature)?
+            .value()
+            + latent;
+        let liquid_equivalent =
+            enthalpy.temperature_from_enthalpy(slate, &composition, carried, 1.0)?;
+        Ok(Self {
+            gas_share,
+            composition,
+            density: KgPerM3(density),
+            vapour: Some(VapourShare {
+                mass_fraction: gas_share,
+                latent: JPerKg(latent),
+                liquid_equivalent,
+            }),
+        })
+    }
+}
 
 /// A separator's inventory. See `NodeKind::Separator`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1723,6 +1829,10 @@ pub struct SeparatorState {
     pub gas_outlet: EdgeId,
     /// The pipe the liquid leaves by.
     pub liquid_outlet: EdgeId,
+    /// What leaves at the top: the gas, and liquid once it reaches the nozzle.
+    pub gas_nozzle: NozzleStream,
+    /// What leaves at the bottom: the liquid, and gas once it is uncovered.
+    pub liquid_nozzle: NozzleStream,
 }
 
 impl SeparatorState {
@@ -1741,25 +1851,47 @@ impl SeparatorState {
         self.contents.gas.mass.value() / self.contents.pressure.value()
     }
 
-    /// The phase that leaves by `edge`: the liquid by its outlet, the gas by
-    /// every other pipe. A feed pipe run backwards draws gas: its nozzle opens
-    /// into the gas space.
-    pub fn leaving(&self, edge: EdgeId) -> &DrumPhase {
+    /// What leaves by `edge`: the bottom nozzle's stream by the liquid outlet,
+    /// the top's by every other pipe. A feed pipe run backwards draws from the
+    /// top: its nozzle opens into the gas space.
+    pub fn leaving(&self, edge: EdgeId) -> &NozzleStream {
         if edge == self.liquid_outlet {
-            &self.contents.liquid
+            &self.liquid_nozzle
         } else {
-            &self.contents.gas
+            &self.gas_nozzle
         }
     }
 
-    /// The vapour share of the stream that leaves by `edge`: all vapour, or
-    /// none from the liquid outlet.
+    /// The vapour share of the stream that leaves by `edge`, `None` where it is
+    /// liquid alone.
     pub fn leaving_vapour(&self, edge: EdgeId) -> Option<VapourShare> {
-        (edge != self.liquid_outlet).then_some(VapourShare {
-            mass_fraction: 1.0,
-            latent: self.contents.gas_latent,
-            liquid_equivalent: self.contents.gas_liquid_equivalent,
-        })
+        self.leaving(edge).vapour
+    }
+
+    /// The two nozzles' streams off what `contents` holds at `temperature`, the
+    /// top and the bottom drawing `through` [m³] over the tick (M92.3b, docs/
+    /// DESIGN.md §89.6): `[gas_nozzle, liquid_nozzle]`.
+    pub fn nozzles(
+        volume: CubicMeter,
+        contents: &DrumContents,
+        temperature: Kelvin,
+        through: [f64; 2],
+        slate: &Slate,
+        enthalpy: &dyn EnthalpyModel,
+    ) -> Result<[NozzleStream; 2], SimError> {
+        let top = covering_share(
+            contents.gas_volume().value(),
+            (1.0 - SEPARATOR_FULL_SHARE) * volume.value(),
+            through[0],
+        );
+        let bottom = covering_share(
+            contents.liquid_volume().value(),
+            SEPARATOR_DRY_SHARE * volume.value(),
+            through[1],
+        );
+        let stream =
+            |gas_volume| NozzleStream::of(contents, temperature, gas_volume, slate, enthalpy);
+        Ok([stream(top)?, stream(1.0 - bottom)?])
     }
 }
 
@@ -4548,6 +4680,34 @@ fn unpaired_actuator(name: &str, max_duty: Option<Watt>) -> SimError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A separator's nozzle (M92.3b, docs/DESIGN.md §89.6), by hand: covered it
+    /// draws its phase alone; uncovered, the share left; over a tick, the
+    /// emptying of a stirred volume, never more than was there.
+    #[test]
+    fn a_nozzle_draws_what_covers_it() {
+        let near = |found: f64, expected: f64| {
+            assert!((found - expected).abs() < 1e-12, "{found}, {expected}");
+        };
+        assert_eq!(covering_share(3.0, 1.0, 2.0), 1.0);
+        assert_eq!(covering_share(1.0, 1.0, 0.0), 1.0);
+        assert_eq!(covering_share(0.0, 1.0, 0.5), 0.0);
+        near(covering_share(0.25, 1.0, 0.0), 0.25);
+        // Half a volume from a quarter-covered nozzle: 0.25·(1 − e^−½) of it.
+        near(
+            covering_share(0.25, 1.0, 0.5),
+            0.25 * (1.0 - (-0.5f64).exp()) / 0.5,
+        );
+        // 1.5 m³ from 1.2: 0.2 above the nozzle, then 1.3 down from the brim
+        // of the band.
+        near(
+            covering_share(1.2, 1.0, 1.5),
+            (0.2 + 1.0 - (-1.3f64).exp()) / 1.5,
+        );
+        for through in [0.1, 1.0, 10.0, 1e6] {
+            assert!(covering_share(1.2, 1.0, through) * through < 1.2 + 1e-9);
+        }
+    }
 
     /// M62.3's tank layers (docs/DESIGN.md §67.3): an oil of 800 kg/m³ over
     /// free water, in a 1 m² tank 10 m tall.

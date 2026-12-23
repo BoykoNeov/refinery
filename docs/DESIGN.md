@@ -34927,8 +34927,8 @@ AND liquid that cannot vent). A plant on `line_flash =
 whose level and pressure are both states. **The user's answer (2026-12-23) to
 the plan's question, what the drum does full or dry: the real behaviour** —
 liquid carried over into the gas line, gas blown through the liquid valve.
-It is M92.3b. Until then either end halts the run and names the drum and the
-pipe.
+It is M92.3b, landed the same day (§89.6); until then either end halted the run
+by name.
 
 **One inventory, everything else derived** (`NodeKind::Separator`,
 `SeparatorState`). The drum integrates each member's mass and its enthalpy;
@@ -35027,3 +35027,99 @@ swapped; the liquid, then the feed, counted by its mass in the drum's balance;
 its share left out of Newton's slope; no haze; no relaxation; no dry check;
 full at the brim. Twelve of twelve caught. Every shipped plant (79) stayed
 byte-identical on both solvers.
+
+### 89.6 M92.3b — the separator full and dry: carry-over and blow-through (2026-12-23)
+
+The rest of the drum of §89.5, by the user's answer there: at its two ends it
+does **the real thing**. Both halts are gone; one refusal by name is left, a drum
+with no gas at all.
+
+**Each outlet is a nozzle, and what covers it is what it draws**
+(`NozzleStream`, `SeparatorState::nozzles`). The top nozzle stands clear until
+the liquid takes 95 % of the drum (`SEPARATOR_FULL_SHARE`), the bottom one is
+covered down to 5 % (`SEPARATOR_DRY_SHARE`). Past either the outlet carries both
+phases, the covering phase's share of its VOLUME falling in proportion to what
+is left of it: nothing but liquid at the brim, nothing but gas from an empty
+drum. The phases are in equilibrium, so any mix of them is too, at the drum's
+temperature: its mass, latent heat and volume are the phases' own, summed, and
+the line downstream flashes it as any stream of oil and gas. Both shares are the
+engine's choice. Real entrainment depends on the flow, the nozzle and the
+demister; the literature's onset for a drain (Lubin & Springer, J. Fluid Mech. 29,
+1967) also moves with the draw. A feed run backwards draws from the top.
+
+**Over a tick, the emptying of a stirred volume** (`covering_share`). With `h`
+of the phase left under a band `B`, a draw `V` takes `h·(1 − e^{−V/B})` of it
+and never more than there is, whatever the tick. A phase standing above its band
+is drawn alone until it reaches it.
+
+**The volume is last tick's, and is read again only where it must be**
+(`Engine::solve_tick`). The mix is fixed over a solve. A valve opened at once can
+draw many times last tick's volume, and then more of a phase than the drum
+holds; the nozzles are then read on what the solve just found and the tick is
+solved again, until no phase is overdrawn. Most ticks take one
+pass, and the sweep below never more than five. A plant with no separator
+goes through once, the arithmetic it had.
+
+**An empty drum is a drum of gas** (`EquilibriumWithGases::gas_alone`): its
+pressure the ideal gas's in the whole volume, its level zero, its bottom valve
+passing gas; liquid that comes back is found by the next flash.
+
+**A drum with no gas is still refused, by name** (`SEPARATOR_MIN_GAS_SHARE`,
+1e-4 of the volume). With hydrogen arriving an overfed drum never gets there: it
+settles at some twentieth of the gas's share of the feed. With none arriving,
+fresh oil dissolves the pocket. The drum's pressure is then its pipes', not its
+gas's, which this drum does not model (ledger row B76).
+
+**A slip of §89.5's found on the way** (`network::liquid_density`). A pipe's
+composition was picked by the last tick's direction. When a trial turned the
+recycle line round, the pure hydrogen coming in was weighed as the oily gas the
+line last carried, all as one liquid: 47.8 t/m³ for some 8 kg/m³, a flow seventy
+times too large, and Newton stopped on the tick the drum fell below its recycle
+line's pressure. Such a pipe is now read at the composition of the end the trial
+draws from. No shipped plant carries such a stream.
+
+**Measured** on §89.5's test plant (15 m³, 120 bar, 65 °C, 0.5 s ticks):
+
+- *full*: the bottom shut at 5.6 m, the drum settles at 5.734 m and 125.6 bar,
+  19.6 kg/s going over the top, 5.5 % of it gas by mass;
+- *dry*: the bottom wide open on a 3 cm oil line, it settles at 3.7 mm and
+  112.7 bar, the bottom passing 10.7 kg/s, 47 % of it gas;
+- *empty*: with no oil arriving, all gas within 15 s;
+- the game solver takes some 30–40 ms a tick there, up to 1.2 s on a filling
+  drum at a 2 s tick (Newton 5–16 ms).
+
+**What it leaves out**, each stated:
+
+- the valves' laws are §89.5's: a blown-through valve passes the mixture by
+  the liquid law, unchoked (B63), and changes to the gas's law when under
+  0.1 % of it is liquid (B74). On the emptying drum the bottom's flow then halves, 7.8
+  to 3.9 kg/s, and the drum's pressure climbs back 3 bar;
+- the solved and the flashed pressure part as the gas shrinks (B73): 0.2 kPa on
+  the settled full drum, 7.7 bar on one with no hydrogen coming in, its pocket
+  dissolving;
+- an overfilled drum's pressure climbs toward its supplies'. A hydrogen supply
+  below it takes oil backwards, and the tick may not settle (B75). A check valve
+  is the real plant's answer, and a mixed line does not admit one yet: **M92.4
+  needs it on the recycle's return.**
+
+**Checked** (`separator_reference.rs`; the drum and the nozzle's rule in unit
+tests): both stories to rest and back on both solvers, which agree to 1e-5; every
+tick each member's books to 1e-9 of the mass and the first law to 1e-7, both
+nozzles' streams against their phases by hand; the settled level against
+the nozzle's rule by hand; the drum run empty; a 200 Kv bottom on 2 s and 0.1 s
+ticks; the gasless refusal. A sweep of 216 harsh starts (two solvers, levels of
+0.05–5.6 m, ticks of 0.1–2 s, the bottom shut or open at Kv 30 and 200, two oil
+lines, hydrogen at 121 and 126 bar) ran 101 of 108 through 101 ticks
+on Newton and 99 on the game solver, the two within 60 Pa and 2 g/s where both ran.
+Newton's seven stops are all the hydrogen at 121 bar, taking oil backwards (B75). The game
+solver's nine are five of those, one first tick its sweeps do not close and three
+at a 2 s tick that ran out of the 150 s allowed (B77).
+
+**Mutations**, twelve: the nozzles never read again; the share not taken over the
+tick; the mix's composition, latent heat and density each the gas's or none; the
+reversed line weighed as before; the bottom band doubled; the volume drawn at the
+gas's density; a mix passed by a valve as gas; no least gas; the gas alone without
+its latent heat, or at the trial's pressure. Two survived at first, the mix without
+its latent heat and the mix passed as gas, and got a check each; twelve of twelve
+are now caught.
+Every shipped plant (79) stayed byte-identical on both solvers. FULL tier 1 571 passed.

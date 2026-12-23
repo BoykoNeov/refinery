@@ -580,9 +580,9 @@ enum Trial {
 
 /// A drum's inventory at one temperature, filling its volume.
 enum Filled {
+    /// Both phases, or the gas over an empty liquid.
     Phases(Box<DrumContents>),
     Full,
-    Dry,
 }
 
 impl EquilibriumWithGases {
@@ -632,6 +632,51 @@ impl EquilibriumWithGases {
         })))
     }
 
+    /// `mass` kilograms of `feed`, all gas at `(T, P)` (M92.3b, docs/DESIGN.md
+    /// §89.6), over an empty liquid that keeps `start`'s composition and
+    /// density. The evaporated cuts carry their latent heat, as in `split_of`.
+    #[allow(clippy::too_many_arguments)] // one argument per input the flash reads
+    fn gas_alone(
+        &self,
+        slate: &Slate,
+        feed: &MoleFractions,
+        mass: f64,
+        temperature: Kelvin,
+        pressure: Pascal,
+        start: &DrumContents,
+        thermo: &dyn ThermoModel,
+        enthalpy: &dyn EnthalpyModel,
+    ) -> Result<DrumContents, SimError> {
+        let composition = feed.to_mass(slate)?;
+        let molar_mass = feed.mean_molar_mass(slate).value();
+        let mut latent = 0.0;
+        for (c, y) in feed.fractions().iter().enumerate() {
+            if *y > 0.0 && slate.get(c).phase == Phase::Liquid {
+                latent += y * thermo.dh_vap(slate, c, temperature)?.value() / molar_mass;
+            }
+        }
+        let sensible = enthalpy
+            .specific_enthalpy(slate, &composition, temperature)?
+            .value();
+        let gas_liquid_equivalent =
+            enthalpy.temperature_from_enthalpy(slate, &composition, sensible + latent, 1.0)?;
+        Ok(DrumContents {
+            pressure,
+            gas: DrumPhase {
+                mass: Kg(mass),
+                composition,
+                // Ideal gas, ρ = P·M̄/(R·T) (docs/DESIGN.md §3a).
+                density: KgPerM3(pressure.value() * molar_mass / (R_GAS * temperature.value())),
+            },
+            liquid: DrumPhase {
+                mass: Kg(0.0),
+                ..start.liquid.clone()
+            },
+            gas_latent: JPerKg(latent),
+            gas_liquid_equivalent,
+        })
+    }
+
     /// The pressure at which `mass` kilograms of `feed` fill `volume` at
     /// `temperature`, from `guess`.
     ///
@@ -648,6 +693,7 @@ impl EquilibriumWithGases {
         mass: f64,
         volume: CubicMeter,
         temperature: Kelvin,
+        start: &DrumContents,
         guess: Pascal,
         thermo: &dyn ThermoModel,
         enthalpy: &dyn EnthalpyModel,
@@ -682,7 +728,21 @@ impl EquilibriumWithGases {
                         let gas =
                             mass * R_GAS * temperature.value() / (molar_mass * pressure.value());
                         if gas <= volume.value() {
-                            return Ok(Filled::Dry);
+                            // Thinner yet, it is all gas still: the ideal
+                            // gas's own pressure in the whole drum.
+                            let pressure = Pascal(pressure.value() * gas / volume.value());
+                            return self
+                                .gas_alone(
+                                    slate,
+                                    feed,
+                                    mass,
+                                    temperature,
+                                    pressure,
+                                    start,
+                                    thermo,
+                                    enthalpy,
+                                )
+                                .map(|contents| Filled::Phases(Box::new(contents)));
                         }
                         low = log_p;
                         last = None;
@@ -770,13 +830,13 @@ impl LineFlashModel for EquilibriumWithGases {
                 mass,
                 step.volume,
                 Kelvin(temperature),
+                step.start,
                 guess,
                 thermo,
                 enthalpy,
             )? {
                 Filled::Phases(contents) => contents,
                 Filled::Full => return Ok(DrumHold::Full),
-                Filled::Dry => return Ok(DrumHold::Dry),
             };
             guess = contents.pressure;
             let held = mass
@@ -1575,9 +1635,10 @@ mod tests {
         }
     }
 
-    /// Past either end there is no such drum, and the model says which.
+    /// Past the brim there is no such drum, and the model says so; empty of
+    /// liquid it is a drum of gas (M92.3b, docs/DESIGN.md §89.6).
     #[test]
-    fn a_drum_past_its_ends_says_which() {
+    fn a_drum_past_its_ends() {
         let (slate, model) = (slate(), model());
         let (thermo, enthalpy) = (TroutonThermo::new(), ConstantEnthalpy);
         let (masses, start) = model
@@ -1611,6 +1672,18 @@ mod tests {
         };
         // 11 m³ of oil in 10; and oil enough to evaporate whole.
         assert_eq!(ask(&[0.0, 9900.0, masses[2]]), DrumHold::Full);
-        assert_eq!(ask(&[0.0, 1e-9, masses[2]]), DrumHold::Dry);
+        // The gas alone, by hand: P·V = n·R·T, the oil's trace evaporated in it.
+        let DrumHold::Holds {
+            temperature,
+            contents,
+        } = ask(&[0.0, 1e-9, masses[2]])
+        else {
+            panic!("not held");
+        };
+        assert_eq!(contents.liquid.mass.value(), 0.0);
+        assert_eq!(contents.liquid.density, start.liquid.density);
+        let ideal = masses[2] / 0.002016 * R_GAS * temperature.value() / 10.0;
+        assert!((contents.pressure.value() / ideal - 1.0).abs() < 1e-9);
+        assert!(contents.gas_latent.value() > 0.0);
     }
 }

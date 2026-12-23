@@ -11,7 +11,7 @@ use crate::graph::{
     Actuator, ActuatorLimit, ControlAction, ControlLoop, ControlMode, ControlledValue, EdgeId,
     LeakRole, LoopId, MeasuredVariable, MeasurementPoint, NodeId, NodeKind, PlantGraph,
     SeparatorState, SetpointRange, Trip, TripAction, TripDirection, TripId, TripReset, TripState,
-    TubeState, WallState, SEPARATOR_FULL_SHARE,
+    TubeState, WallState,
 };
 use crate::snapshot::{
     CavitationSnapshot, ColumnDuty, ColumnOperation, Command, ComponentSnapshot, ControlSnapshot,
@@ -89,6 +89,17 @@ const MAX_RELAXED_PASSES: u32 = 2 * MAX_STATE_PASSES;
 /// they hold. A flow moves with its density at most in proportion, so this
 /// leaves one part in a million of it.
 const RELAXED_DENSITY_TOL: f64 = 1e-6;
+
+/// The share of a separator's volume its gas must keep [-] (M92.3b, docs/
+/// DESIGN.md §89.6): below it the drum is liquid alone, whose pressure is its
+/// pipes' and not its gas's. An overfed drum with gas still arriving stands far
+/// above it, at some twentieth of the gas's share of the feed's volume.
+const SEPARATOR_MIN_GAS_SHARE: f64 = 1e-4;
+
+/// Times one tick may be solved over while a separator's nozzles are read again
+/// (M92.3b, `Engine::solve_tick`). A backstop: see docs/DESIGN.md §89.6 for what
+/// was measured.
+const MAX_NOZZLE_PASSES: u32 = 30;
 
 /// The first relaxed pass's share of the step, before there are two passes to
 /// read one off, and the range Aitken's rule is held to.
@@ -1660,66 +1671,79 @@ impl Engine {
         moved.then_some(predicted)
     }
 
-    pub fn tick(&mut self) -> Result<(), SimError> {
-        let dt = self.config.dt;
-        // The line flash may forget the last tick's answers (M69.1,
-        // docs/DESIGN.md §74.1): it remembers them for one tick only.
-        self.line_flash.begin_tick();
+    /// One tick's flows and the zero-volume states they resolve (step 1 of
+    /// `tick`), solved again while a separator's nozzle would draw more of a
+    /// phase than the drum holds (M92.3b, docs/DESIGN.md §89.6).
+    ///
+    /// A nozzle's mix is read before the solve, on the volume it drew last tick;
+    /// a valve opened at once can draw several times that. Read again on what the
+    /// solve just found, the draw is bounded by what is there
+    /// (`SeparatorState::nozzles`), so the loop ends once the two are close. No
+    /// other plant takes it twice.
+    fn solve_tick(
+        &mut self,
+        dt: Seconds,
+    ) -> Result<(HydraulicSolution, energy::NodeStates), SimError> {
+        for _ in 0..MAX_NOZZLE_PASSES {
+            let solved = self.solve_once(dt)?;
+            if !self.redraw_nozzles(&solved.0, dt)? {
+                return Ok(solved);
+            }
+        }
+        Err(SimError::Numerical(format!(
+            "a separator's outlets would draw more of a phase than it holds after \
+             {MAX_NOZZLE_PASSES} solves of one tick (docs/DESIGN.md §89.6)"
+        )))
+    }
 
-        // A stop that ended without a restart is forgotten once a person has
-        // restarted the equipment (M43, docs/DESIGN.md §48), so cutting it
-        // again by hand later does not bring the old reason back. Report-only
-        // state: nothing below reads it.
-        let not_restarted = std::mem::take(&mut self.not_restarted);
-        self.not_restarted = not_restarted
-            .into_iter()
-            .filter(|(_, ended)| self.still_stopped(ended.action))
-            .collect();
+    /// Reads the nozzles of every separator that `solution` overdraws again, on
+    /// the volumes it found, and says whether there was one.
+    fn redraw_nozzles(
+        &mut self,
+        solution: &HydraulicSolution,
+        dt: Seconds,
+    ) -> Result<bool, SimError> {
+        let mut redrawn = Vec::new();
+        for id in self.graph.node_ids() {
+            let NodeKind::Separator(drum) = &self.graph.node(id).kind else {
+                continue;
+            };
+            let flow = |edge| solution.edge_mass_flow.get(&edge).copied().unwrap_or(0.0);
+            let drawn = drawn_from(&self.graph, id, drum, flow, dt);
+            let (mut gas, mut liquid) = (0.0, 0.0);
+            for (nozzle, volume) in [&drum.gas_nozzle, &drum.liquid_nozzle].iter().zip(drawn) {
+                let mass = volume * nozzle.density.value();
+                gas += mass * nozzle.gas_share;
+                liquid += mass * (1.0 - nozzle.gas_share);
+            }
+            let held = &drum.contents;
+            if gas > held.gas.mass.value() || liquid > held.liquid.mass.value() {
+                let nozzles = SeparatorState::nozzles(
+                    drum.volume(),
+                    held,
+                    drum.temperature,
+                    drawn,
+                    &self.slate,
+                    self.enthalpy.as_ref(),
+                )?;
+                redrawn.push((id, nozzles));
+            }
+        }
+        let any = !redrawn.is_empty();
+        for (id, [gas_nozzle, liquid_nozzle]) in redrawn {
+            if let NodeKind::Separator(drum) = &mut self.graph.node_mut(id).kind {
+                drum.gas_nozzle = gas_nozzle;
+                drum.liquid_nozzle = liquid_nozzle;
+            }
+        }
+        Ok(any)
+    }
 
-        // 0a. Protection (M22). Trips run FIRST, before the loops, on the same
-        //     start-of-tick state (docs/DESIGN.md §26 fork 5). A trip that fires
-        //     forces the loops on its valves to MANUAL, so the loop pass below
-        //     already sees MANUAL and tracks the tripped position; had the loops
-        //     run first, an AUTO loop would update its memory and report an
-        //     output on the tripping tick that the trip then overwrote. And the
-        //     solve below sees the safe state, so the flow a trip stops is zero
-        //     in this tick's own snapshot.
-        self.run_trips()?;
-
-        // 0a″. Pop reliefs (M48, docs/DESIGN.md §53 fork 3). Each one's latch
-        //     moves here, between ticks, from the pressure its spring sensed in
-        //     the last solve — never inside a solve, which reads it as a fixed
-        //     curve. Beside the trips and on the same start-of-tick state; a
-        //     trip writes pumps, valves and duties and a latch reads only a
-        //     pressure, so the order between them is free.
-        self.run_relief_latches();
-
-        // 0a‴. Pump suctions (M50, docs/DESIGN.md §55). Each pump with a suction
-        //     limit takes the bubble pressure the last tick's cavitation
-        //     criterion found at it, and the solve below reads it as a fixed
-        //     number — the relief latch's arrangement. Reads only the last
-        //     tick's report, so its order among these passes is free.
-        self.run_pump_suctions();
-
-        // 0a′. Damage the plant does to itself (M37, docs/DESIGN.md §42). A
-        //     furnace whose coil stands at or past its tubes' limit bursts them,
-        //     on the same start-of-tick state the trips read. After the trips,
-        //     and it does not matter which way round: a trip writes pumps,
-        //     valves and duties, a burn-out writes a hole, and neither reads what
-        //     the other writes. So a trip on a coil and a burn-out reached on the
-        //     same tick both happen — protection does not un-burst a tube.
-        self.run_burnouts()?;
-
-        // 0b. Regulation (M8.2). The control loops run at the TOP of the tick, on
-        //    the state standing at the start of it, and write their actuators
-        //    before anything is solved. See `run_control_loops` for why this is
-        //    an ordering decision and not a convenience.
-        self.run_control_loops(dt)?;
-
-        // 1. Quasi-steady hydraulic solve (read-only over graph). `mut` because
-        //    step 2b writes prescribed column draw flows back into it once the
-        //    feed composition is known — the solver deliberately leaves those at
-        //    zero (see `network::edge_flows`).
+    /// `solve_tick`'s one solve, its re-solves included.
+    fn solve_once(
+        &mut self,
+        dt: Seconds,
+    ) -> Result<(HydraulicSolution, energy::NodeStates), SimError> {
         let resolve_at = |solution: &HydraulicSolution,
                           flows: &BTreeMap<EdgeId, f64>,
                           earlier: Option<&energy::NodeStates>| {
@@ -1875,6 +1899,71 @@ impl Engine {
             }
         };
         solution.diagnostics.guess_dropped = guess_dropped;
+        Ok((solution, node_states))
+    }
+
+    pub fn tick(&mut self) -> Result<(), SimError> {
+        let dt = self.config.dt;
+        // The line flash may forget the last tick's answers (M69.1,
+        // docs/DESIGN.md §74.1): it remembers them for one tick only.
+        self.line_flash.begin_tick();
+
+        // A stop that ended without a restart is forgotten once a person has
+        // restarted the equipment (M43, docs/DESIGN.md §48), so cutting it
+        // again by hand later does not bring the old reason back. Report-only
+        // state: nothing below reads it.
+        let not_restarted = std::mem::take(&mut self.not_restarted);
+        self.not_restarted = not_restarted
+            .into_iter()
+            .filter(|(_, ended)| self.still_stopped(ended.action))
+            .collect();
+
+        // 0a. Protection (M22). Trips run FIRST, before the loops, on the same
+        //     start-of-tick state (docs/DESIGN.md §26 fork 5). A trip that fires
+        //     forces the loops on its valves to MANUAL, so the loop pass below
+        //     already sees MANUAL and tracks the tripped position; had the loops
+        //     run first, an AUTO loop would update its memory and report an
+        //     output on the tripping tick that the trip then overwrote. And the
+        //     solve below sees the safe state, so the flow a trip stops is zero
+        //     in this tick's own snapshot.
+        self.run_trips()?;
+
+        // 0a″. Pop reliefs (M48, docs/DESIGN.md §53 fork 3). Each one's latch
+        //     moves here, between ticks, from the pressure its spring sensed in
+        //     the last solve — never inside a solve, which reads it as a fixed
+        //     curve. Beside the trips and on the same start-of-tick state; a
+        //     trip writes pumps, valves and duties and a latch reads only a
+        //     pressure, so the order between them is free.
+        self.run_relief_latches();
+
+        // 0a‴. Pump suctions (M50, docs/DESIGN.md §55). Each pump with a suction
+        //     limit takes the bubble pressure the last tick's cavitation
+        //     criterion found at it, and the solve below reads it as a fixed
+        //     number — the relief latch's arrangement. Reads only the last
+        //     tick's report, so its order among these passes is free.
+        self.run_pump_suctions();
+
+        // 0a′. Damage the plant does to itself (M37, docs/DESIGN.md §42). A
+        //     furnace whose coil stands at or past its tubes' limit bursts them,
+        //     on the same start-of-tick state the trips read. After the trips,
+        //     and it does not matter which way round: a trip writes pumps,
+        //     valves and duties, a burn-out writes a hole, and neither reads what
+        //     the other writes. So a trip on a coil and a burn-out reached on the
+        //     same tick both happen — protection does not un-burst a tube.
+        self.run_burnouts()?;
+
+        // 0b. Regulation (M8.2). The control loops run at the TOP of the tick, on
+        //    the state standing at the start of it, and write their actuators
+        //    before anything is solved. See `run_control_loops` for why this is
+        //    an ordering decision and not a convenience.
+        self.run_control_loops(dt)?;
+
+        // 1. Quasi-steady hydraulic solve, and the zero-volume states its flows
+        //    resolve (`solve_tick`). `mut` because step 2b′ writes prescribed
+        //    column draw flows back into it once the feed composition is known —
+        //    the solver deliberately leaves those at zero (see
+        //    `network::edge_flows`).
+        let (mut solution, node_states) = self.solve_tick(dt)?;
 
         // 2. Apply flows to edge streams.
         for eid in self.graph.edge_ids().collect::<Vec<_>>() {
@@ -4878,9 +4967,8 @@ impl Engine {
     /// [W] the streams' enthalpy, net, latent heat included, plus any fire's.
     ///
     /// # Errors
-    /// `SimError::Numerical`, naming the drum, when it runs out of liquid or
-    /// fills with it: what it then does — gas blown through the liquid valve,
-    /// liquid carried into the gas line — is not modelled yet (M92.3b).
+    /// `SimError::Numerical`, naming the drum, when no gas is left over its
+    /// liquid (M92.3b, §89.6): its pressure is the gas's.
     fn held_separator(
         &self,
         id: NodeId,
@@ -4890,30 +4978,12 @@ impl Engine {
         dt: Seconds,
     ) -> Result<SeparatorState, SimError> {
         let name = self.graph.node(id).name.as_str();
-        let dry = || {
+        let gasless = || {
             SimError::Numerical(format!(
-                "separator '{name}' has run out of liquid: its gas would now blow through the \
-                 liquid outlet '{}', which is not modelled yet (docs/DESIGN.md §89.5)",
-                self.graph.pipe(drum.liquid_outlet).name
+                "separator '{name}' has filled with liquid: no gas is left over it to hold its \
+                 pressure, and a drum of liquid alone is not modelled (docs/DESIGN.md §89.6)"
             ))
         };
-        let full = |share: f64| {
-            SimError::Numerical(format!(
-                "separator '{name}' is full: its liquid takes {:.1} % of the drum, past the \
-                 {:.0} % that leaves its gas outlet clear, and would now carry over into '{}', \
-                 which is not modelled yet (docs/DESIGN.md §89.5)",
-                100.0 * share,
-                100.0 * SEPARATOR_FULL_SHARE,
-                self.graph.pipe(drum.gas_outlet).name
-            ))
-        };
-        // The liquid outlet draws what the drum held at the start of the tick.
-        let (from, _) = self.graph.endpoints(drum.liquid_outlet);
-        let along = self.graph.pipe(drum.liquid_outlet).stream.mass_flow.value();
-        let drawn = if from == id { along } else { -along };
-        if drawn * dt.value() >= drum.contents.liquid.mass.value() {
-            return Err(dry());
-        }
         let mut masses = energy::starved_holdup_weights(
             &drum.composition,
             drum.mass.value(),
@@ -4959,21 +5029,36 @@ impl Engine {
                 temperature,
                 contents,
             } => (temperature, contents),
-            DrumHold::Dry => return Err(dry()),
-            DrumHold::Full => return Err(full(1.0)),
+            DrumHold::Full => return Err(gasless()),
         };
-        let held = SeparatorState {
+        if contents.gas_volume().value() < SEPARATOR_MIN_GAS_SHARE * drum.volume().value() {
+            return Err(gasless());
+        }
+        // The next tick's nozzles, on the volumes this one drew.
+        let through = drawn_from(
+            &self.graph,
+            id,
+            drum,
+            |edge| self.graph.pipe(edge).stream.mass_flow.value(),
+            dt,
+        );
+        let [gas_nozzle, liquid_nozzle] = SeparatorState::nozzles(
+            drum.volume(),
+            &contents,
+            temperature,
+            through,
+            &self.slate,
+            self.enthalpy.as_ref(),
+        )?;
+        Ok(SeparatorState {
             mass: Kg(mass),
             temperature,
             composition: Composition::from_weights(&masses)?,
             contents,
+            gas_nozzle,
+            liquid_nozzle,
             ..drum.clone()
-        };
-        let share = held.level().value() / held.height.value();
-        if share >= SEPARATOR_FULL_SHARE {
-            return Err(full(share));
-        }
-        Ok(held)
+        })
     }
 
     /// The LAST tick's hydraulic solution, as the engine finished it (draw and
@@ -4988,6 +5073,27 @@ impl Engine {
     pub fn last_solution(&self) -> Option<&HydraulicSolution> {
         self.last_solution.as_ref()
     }
+}
+
+/// The volume [m³] each of a separator's nozzles draws over a tick at the flows
+/// `flow` gives, `[top, bottom]` (M92.3b, docs/DESIGN.md §89.6): what leaves, at
+/// the density it left with. A feed run backwards draws at the top.
+fn drawn_from(
+    graph: &PlantGraph,
+    id: NodeId,
+    drum: &SeparatorState,
+    flow: impl Fn(EdgeId) -> f64,
+    dt: Seconds,
+) -> [f64; 2] {
+    let mut drawn = [0.0; 2];
+    for (edge, _, incoming) in graph.incident(id) {
+        let out = if incoming { -flow(edge) } else { flow(edge) };
+        if out > 0.0 {
+            drawn[usize::from(edge == drum.liquid_outlet)] +=
+                out * dt.value() / drum.leaving(edge).density.value();
+        }
+    }
+    drawn
 }
 
 /// Which node kinds the cavitation criterion is about (docs/DESIGN.md §13

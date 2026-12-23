@@ -12239,10 +12239,12 @@ pressurised two-phase drum), D14, D16.
   from there (DEFERRED B70 closed); its heat per kg of hydrogen about half
   the published figure (B71), the slope an upper bound (B72); four of
   four mutations caught, every shipped plant byte-identical.
-- [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).
+- [x] **M92.3** — the high-pressure separator (gas and liquid in one drum).
   M92.3a, the drum in its working range, landed 2026-12-23 (DESIGN §89.5;
-  B11 closed in part, B73–B75 stated). M92.3b next: carry-over when full,
-  blow-through when dry (the user: the real behaviour), over today's halts.
+  B11 closed in part, B73–B75 stated). M92.3b landed the same
+  day (DESIGN §89.6): full, liquid goes over the top with the gas; dry, gas
+  blows through the bottom; empty, a drum of gas. A drum with no gas at all
+  is still refused (B76); the game solver weak at a 2 s tick (B77).
 - [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
   plants, one per layout.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room

@@ -8,7 +8,7 @@
 use refinery_core::energy::T_REF;
 use refinery_core::graph::{ControlMode, NodeKind, SeparatorState};
 use refinery_core::snapshot::{Command, EdgeSnapshot, NodeSnapshot, Snapshot};
-use refinery_core::units::{SquareMeter, Watt, R_GAS};
+use refinery_core::units::{Pascal, SquareMeter, Watt, R_GAS};
 use refinery_core::Engine;
 
 /// The plant on a solver, the drum starting at `level` metres.
@@ -255,6 +255,36 @@ fn check_state(s: &Snapshot) {
         1e-12,
         "the two phases' mass",
     );
+    // Each nozzle's stream (M92.3b, §89.6): the two phases as they stand, by
+    // its gas's share of the mass, evaporated oil's latent heat with the gas.
+    let liquid = &d.contents.liquid;
+    for nozzle in [&d.gas_nozzle, &d.liquid_nozzle] {
+        let x = nozzle.gas_share;
+        for (c, w) in nozzle.composition.fractions().iter().enumerate() {
+            let by_hand =
+                x * gas.composition.fractions()[c] + (1.0 - x) * liquid.composition.fractions()[c];
+            assert!((w - by_hand).abs() < 1e-12, "{w}, by hand {by_hand}");
+        }
+        close(
+            1.0 / nozzle.density.value(),
+            x / gas.density.value() + (1.0 - x) / liquid.density.value(),
+            1e-12,
+            "a nozzle's volume",
+        );
+        let latent = nozzle.vapour.map_or(0.0, |v| v.latent.value());
+        assert!(
+            (latent - x * d.contents.gas_latent.value()).abs() < 1e-6,
+            "{latent} J/kg"
+        );
+        let equivalent = nozzle.vapour.map_or(d.temperature, |v| v.liquid_equivalent);
+        let w = nozzle.composition.fractions();
+        close(
+            sensible(w, equivalent.value()),
+            sensible(w, d.temperature.value()) + latent,
+            1e-9,
+            "a nozzle's enthalpy",
+        );
+    }
     assert_eq!(
         node(s, "drum").separator_level_m,
         Some(d.level().value()),
@@ -285,7 +315,7 @@ fn check_books(before: &Snapshot, after: &Snapshot, heat: f64) {
             brought[c] += mass * fractions[c];
         }
         // Leaving, a stream is still at the drum's own temperature.
-        let temperature = if sign > 0.0 {
+        let temperature = if mass > 0.0 {
             stream.temperature
         } else {
             d0.temperature
@@ -461,49 +491,300 @@ fn it_is_deterministic() {
     assert_eq!(run(), run());
 }
 
-/// Runs `src` with the level loop in manual and its valve at `opening` until
-/// it stops, and gives the message.
-fn runs_until_it_stops(src: &str, opening: f64) -> String {
+/// The plant with the level loop in manual and its valve at `opening`.
+fn by_hand(src: &str, opening: f64) -> Engine {
     let mut engine = build(src).unwrap();
-    let s = engine.snapshot();
+    set_mode(&mut engine, ControlMode::Manual);
+    open_liquid_valve(&mut engine, opening);
     engine
-        .apply(Command::SetControllerMode {
-            loop_id: s.controls[0].id,
-            mode: ControlMode::Manual,
-        })
-        .unwrap();
-    engine
-        .apply(Command::SetValveOpening {
-            node: node(&s, "liquid_valve").id,
-            opening,
-        })
-        .unwrap();
-    for _ in 0..200 {
-        if let Err(e) = engine.tick() {
-            return e.to_string();
-        }
-    }
-    panic!("it never stopped");
 }
 
-/// At either end the drum halts the run by name: what it then does is M92.3b.
+fn set_mode(engine: &mut Engine, mode: ControlMode) {
+    let loop_id = engine.snapshot().controls[0].id;
+    engine
+        .apply(Command::SetControllerMode { loop_id, mode })
+        .unwrap();
+}
+
+fn open_liquid_valve(engine: &mut Engine, opening: f64) {
+    let node = node(&engine.snapshot(), "liquid_valve").id;
+    engine
+        .apply(Command::SetValveOpening { node, opening })
+        .unwrap();
+}
+
+/// One tick, its books and its state checked.
+fn checked_tick(engine: &mut Engine) -> Snapshot {
+    let before = engine.snapshot();
+    engine.tick().unwrap();
+    let after = engine.snapshot();
+    check_books(&before, &after, 0.0);
+    check_state(&after);
+    after
+}
+
+/// `src` with `name`'s line `diameter` metres across.
+fn line_across(src: &str, name: &str, length: &str, from: &str, to: f64) -> String {
+    let at =
+        |d: &str| format!("from = \"{name}\"\nto = \"mix\"\nlength_m = {length}\ndiameter_m = {d}");
+    assert_eq!(src.matches(&at(from)).count(), 1);
+    src.replace(&at(from), &at(&to.to_string()))
+}
+
+/// Little oil coming.
+fn starved(level: f64, diameter: f64) -> impl Fn(&str) -> String {
+    move |solver| line_across(&plant(solver, level), "oil", "50.0", "0.10", diameter)
+}
+
+/// The share of a nozzle's volume that is the phase it stands in, by hand: the
+/// phase's volume `left` of the `band` that covers the nozzle runs down as
+/// `band·dh/dV = −h` while `through` m³ leave.
+fn covered(left: f64, band: f64, through: f64) -> f64 {
+    left * (1.0 - (-through / band).exp()) / through
+}
+
+/// The bottom shut (M92.3b, docs/DESIGN.md §89.6): the drum fills past its top
+/// nozzle and carries over, until all that comes in leaves there; the bottom
+/// opened again, the loop brings the level back and the top clears.
+fn it_carries_over(solver: &str) -> [f64; 4] {
+    let mut engine = by_hand(&plant(solver, 5.6), 0.0);
+    assert_eq!(drum(&engine.snapshot()).gas_nozzle.gas_share, 1.0);
+    let mut s = engine.snapshot();
+    for _ in 0..300 {
+        s = checked_tick(&mut engine);
+    }
+    let d = drum(&s);
+    // Settled between the nozzle and the brim: what comes in goes over the top.
+    assert!((5.7..6.0).contains(&d.level().value()), "{:?}", d.level());
+    let (feed, over) = (&edge(&s, "feed_line").stream, &edge(&s, "gas_line").stream);
+    close(
+        over.mass_flow.value(),
+        feed.mass_flow.value(),
+        3e-4,
+        "the carry-over",
+    );
+    for (o, f) in over
+        .composition
+        .fractions()
+        .iter()
+        .zip(feed.composition.fractions())
+    {
+        // The oil it started with is still washing out: ten minutes' worth.
+        assert!((o - f).abs() < 2e-3, "{o} of it, {f} of the feed");
+    }
+    // The level by hand: the gas left covers the nozzle by the gas's share of
+    // the volume drawn.
+    let (gas, liquid) = (&d.contents.gas, &d.contents.liquid);
+    let gas_mass = d.gas_nozzle.gas_share;
+    let volume = gas_mass / gas.density.value() + (1.0 - gas_mass) / liquid.density.value();
+    let through = over.mass_flow.value() * DT * volume;
+    close(
+        gas_mass / gas.density.value() / volume,
+        covered(d.contents.gas_volume().value(), 0.05 * 15.0, through),
+        1e-5,
+        "the gas's share of the volume",
+    );
+    let settled = [
+        d.contents.pressure.value(),
+        d.level().value(),
+        over.mass_flow.value(),
+        gas_mass,
+    ];
+
+    open_liquid_valve(&mut engine, 1.0);
+    set_mode(&mut engine, ControlMode::Auto);
+    for _ in 0..300 {
+        s = checked_tick(&mut engine);
+    }
+    let d = drum(&s);
+    assert!(d.level().value() < 5.6, "{:?}", d.level());
+    assert_eq!(d.gas_nozzle.gas_share, 1.0);
+    settled
+}
+
+/// The bottom wide open on little oil: the drum runs down past its bottom
+/// nozzle and gas blows through, until the oil that comes in leaves as it
+/// comes; the bottom shut, the level comes back and covers it.
+fn it_blows_through(solver: &str) -> [f64; 4] {
+    let mut engine = by_hand(&starved(0.5, 0.05)(solver), 1.0);
+    assert_eq!(drum(&engine.snapshot()).liquid_nozzle.vapour, None);
+    let mut s = engine.snapshot();
+    let mut covered_to = f64::INFINITY;
+    for _ in 0..400 {
+        let before = drum(&s).clone();
+        s = checked_tick(&mut engine);
+        if before.liquid_nozzle.gas_share == 0.0 {
+            covered_to = covered_to.min(before.level().value());
+        }
+    }
+    // Liquid alone while the nozzle is covered, to 0.05 × 6 m but for the
+    // tick's own fall.
+    assert!((0.3..0.36).contains(&covered_to), "{covered_to}");
+    let d = drum(&s);
+    assert!(d.level().value() < 0.3, "{:?}", d.level());
+    let blown = d.liquid_nozzle.gas_share;
+    assert!((0.05..0.9).contains(&blown), "{blown}");
+    // The product line carries the gas on, beside what flashes out of the oil.
+    let product = &edge(&s, "product_line").stream;
+    assert!(product.composition.fractions()[HYDROGEN] > 0.9 * blown);
+    let settled = [
+        d.contents.pressure.value(),
+        d.level().value(),
+        flow(&s, "liquid_line"),
+        blown,
+    ];
+
+    open_liquid_valve(&mut engine, 0.0);
+    for _ in 0..400 {
+        s = checked_tick(&mut engine);
+    }
+    let d = drum(&s);
+    assert!(d.level().value() > 0.3, "{:?}", d.level());
+    assert_eq!(d.liquid_nozzle.vapour, None);
+    settled
+}
+
+/// The solvers agree on both stories.
 #[test]
-fn it_halts_by_name_full_and_dry() {
+fn slow_it_carries_over_and_blows_through() {
+    std::thread::scope(|scope| {
+        for story in [it_carries_over, it_blows_through] {
+            let newton = scope.spawn(move || story("newton"));
+            let simple = scope.spawn(move || story("simple"));
+            for (n, s) in newton
+                .join()
+                .unwrap()
+                .into_iter()
+                .zip(simple.join().unwrap())
+            {
+                close(n, s, 1e-5, "Newton against the game solver");
+            }
+        }
+    });
+}
+
+/// No oil coming, the bottom open: the drum empties and goes on as a drum of
+/// gas, the bottom valve passing gas.
+fn it_runs_empty(solver: &str) {
+    let mut engine = by_hand(&starved(0.05, 0.001)(solver), 1.0);
+    let mut s = engine.snapshot();
+    for _ in 0..80 {
+        s = checked_tick(&mut engine);
+    }
+    let d = drum(&s);
+    assert!(d.level().value() < 1e-6, "{:?}", d.level());
+    assert!(d.liquid_nozzle.gas_share > 0.999);
+    assert!(flow(&s, "liquid_line") > 1.0);
+}
+
+#[test]
+fn it_runs_empty_newton() {
+    it_runs_empty("newton");
+}
+
+#[test]
+fn slow_it_runs_empty_simple() {
+    it_runs_empty("simple");
+}
+
+/// A bottom valve many times too large, on a long tick: the first solve draws
+/// more than the drum holds, and the nozzle is read again on what it drew. And
+/// a drum drawn below its recycle line's pressure, which then feeds it: the
+/// hydrogen that turns round is weighed as hydrogen, not as the oily gas the
+/// line last carried (47.8 t/m³, where Newton stopped).
+fn it_empties_at_once(solver: &str) {
+    for (dt, ticks, level) in [("2.0", 20, 1.0), ("0.1", 30, 0.05)] {
+        let src = starved(level, 0.03)(solver)
+            .replace("kv = 30.0", "kv = 200.0")
+            .replace("dt = 0.5", &format!("dt = {dt}"));
+        let mut engine = by_hand(&src, 1.0);
+        for tick in 0..ticks {
+            let before = drum(&engine.snapshot()).contents.liquid.mass.value();
+            engine
+                .tick()
+                .unwrap_or_else(|e| panic!("{solver}, {dt} s, tick {tick}: {e}"));
+            let s = engine.snapshot();
+            check_state(&s);
+            let out = &edge(&s, "liquid_line").stream;
+            let gas = out.latent.map_or(0.0, |_| {
+                // What left is a mix of the two phases: its hydrogen, but for
+                // the dissolved trace, is the gas's.
+                out.composition.fractions()[HYDROGEN]
+            });
+            let drawn = out.mass_flow.value() * dt.parse::<f64>().unwrap() * (1.0 - gas - 0.03);
+            assert!(
+                drawn <= before * 1.001,
+                "tick {tick}: {drawn} of {before} kg"
+            );
+        }
+        assert!(flow(&engine.snapshot(), "gas_line") < 0.0);
+    }
+}
+
+#[test]
+fn slow_it_empties_at_once_newton() {
+    it_empties_at_once("newton");
+}
+
+#[test]
+fn slow_it_empties_at_once_simple() {
+    it_empties_at_once("simple");
+}
+
+/// An overfilled drum whose supplies fall away sends its mix back through the
+/// valve on its feed, by the liquid law at the mixture's density, `Q = Kv·√(ΔP/
+/// SG)` (B63), not by the gas's.
+#[test]
+fn a_full_drum_runs_back_through_its_feed_valve() {
+    let src = plant("newton", 5.69)
+        .replace(
+            "from = \"mix\"\nto = \"drum\"",
+            "from = \"feed_valve\"\nto = \"drum\"",
+        )
+        .replace(
+            "[[pipes]]\nname = \"feed_line\"",
+            "[[pipes]]\nname = \"inlet_line\"\nfrom = \"mix\"\nto = \"feed_valve\"\nlength_m = 2.0\n\
+             diameter_m = 0.3\n\n[[pipes]]\nname = \"feed_line\"",
+        )
+        .replace(
+            "[nodes.mix]",
+            "[nodes.feed_valve]\ntype = \"valve\"\nkv = 30.0\nopening = 1.0\nx_t = 0.7\n\n[nodes.mix]",
+        );
+    let mut engine = by_hand(&src, 0.0);
+    while drum(&engine.snapshot()).gas_nozzle.gas_share > 0.5 {
+        checked_tick(&mut engine);
+        assert!(engine.snapshot().tick < 400);
+    }
+    let s = engine.snapshot();
+    for name in ["oil", "hydrogen"] {
+        engine
+            .apply(Command::SetReservoirPressure {
+                node: node(&s, name).id,
+                pressure: Pascal(70.0e5),
+            })
+            .unwrap();
+    }
+    let density = drum(&s).gas_nozzle.density.value();
+    let s = checked_tick(&mut engine);
+    let dp = node(&s, "drum").pressure_pa - node(&s, "mix").pressure_pa;
+    assert!(dp > 20.0e5, "{dp}");
+    let by_hand = 30.0 / 3600.0 * (dp / 1e5 / (density / 1000.0)).sqrt() * density;
+    close(-flow(&s, "feed_line"), by_hand, 0.05, "the flow back");
+}
+
+/// No hydrogen coming and the bottom shut: the oil takes the gas over it into
+/// solution, and a drum of liquid alone is refused by name.
+#[test]
+fn slow_a_drum_with_no_gas_left_is_refused_by_name() {
     for solver in ["newton", "simple"] {
-        let full = runs_until_it_stops(&plant(solver, 5.6), 0.0);
+        let src = line_across(&plant(solver, 5.6), "hydrogen", "50.0", "0.08", 0.001);
+        let mut engine = by_hand(&src, 0.0);
+        let stopped = (0..200).find_map(|_| engine.tick().err()).unwrap();
         assert!(
-            full.contains("separator 'drum' is full") && full.contains("gas_line"),
-            "{full}"
-        );
-        // Little liquid and little oil coming: the bottom outruns it.
-        let starved = plant(solver, 0.05).replace(
-            "from = \"oil\"\nto = \"mix\"\nlength_m = 50.0\ndiameter_m = 0.10",
-            "from = \"oil\"\nto = \"mix\"\nlength_m = 50.0\ndiameter_m = 0.03",
-        );
-        let dry = runs_until_it_stops(&starved, 1.0);
-        assert!(
-            dry.contains("separator 'drum' has run out of liquid") && dry.contains("liquid_line"),
-            "{dry}"
+            stopped
+                .to_string()
+                .contains("separator 'drum' has filled with liquid"),
+            "{stopped}"
         );
     }
 }

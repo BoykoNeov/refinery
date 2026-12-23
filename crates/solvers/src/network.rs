@@ -1329,7 +1329,7 @@ fn vapour_inlet(
             (share.is_some_and(|s| s.mass_fraction == 1.0), composition)
         }
         NodeKind::Separator(drum) => (
-            drum.leaving_vapour(eid).is_some(),
+            drum.leaving(eid).gas_share >= 1.0 - GAS_HAZE_SHARE,
             &drum.leaving(eid).composition,
         ),
         _ => {
@@ -1957,6 +1957,13 @@ fn carried_composition<'a>(
 /// [Pa]: at the node's own temperature where it has one, else the previous
 /// tick's resolved value, else the pipe's stored outlet (see `compile_edge`);
 /// at the composition the pipe carries (`carried_composition`).
+///
+/// **A pipe that last carried gas and oil the other way is read at `node`'s own
+/// composition** (M92.3b, docs/DESIGN.md §89.6). What it carries is picked by
+/// the last tick's direction; a trial that turns it round has a boundary's pure
+/// gas entering, and that gas weighed as the oily one it pushes back, all as one
+/// liquid, came to 48 t/m³: a flow seventy times too large the moment a
+/// recycle line reversed, and Newton found no way past it.
 fn liquid_density(
     graph: &PlantGraph,
     slate: &Slate,
@@ -1969,7 +1976,19 @@ fn liquid_density(
     let temperature = boundary_temperature(&graph.node(node).kind)
         .or_else(|| previous_states.temperature.get(&node).copied())
         .unwrap_or(pipe.stream.temperature);
-    let composition = carried_composition(graph, previous_states, eid);
+    let mut composition = carried_composition(graph, previous_states, eid);
+    if composition.holds_gas_and_liquid(slate) {
+        composition = match &graph.node(node).kind {
+            NodeKind::Source { composition, .. } | NodeKind::Sink { composition, .. } => {
+                composition
+            }
+            NodeKind::Separator(drum) => &drum.leaving(eid).composition,
+            _ => previous_states
+                .composition
+                .get(&node)
+                .unwrap_or(composition),
+        };
+    }
     // A stream of gas and liquid (M92.1, docs/DESIGN.md §89.1) as one liquid,
     // its gas dissolved: the density it is read at before it has a flashed
     // state, as a boiling line's liquid is (M53).

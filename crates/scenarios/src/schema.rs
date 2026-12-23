@@ -540,7 +540,8 @@ pub enum NodeDef {
     /// separator (M92.3a, docs/DESIGN.md §89.5). Only on `line_flash =
     /// "equilibrium_with_gases"`. It declares a pressure AND a level: its
     /// inventory is whatever oil and gas, in equilibrium at that pressure and
-    /// temperature, fill it so.
+    /// temperature, fill it so. Its liquid within a twentieth of the drum's
+    /// height of either nozzle, that outlet carries both phases (M92.3b, §89.6).
     Separator {
         area_m2: f64,
         height_m: f64,
