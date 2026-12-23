@@ -971,10 +971,10 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 /// - **No free water**: the three-state flash of oil, water and vapour takes
 ///   no gas member yet.
 /// - **Supplies, destinations, the atmosphere, junctions, control valves,
-///   furnaces and catalyst beds** (furnaces since M92.2a, docs/DESIGN.md
-///   §89.2; the atmosphere since M92.2b, §89.3; beds since M92.2c, §89.4):
-///   a separator and a compressor (M92.3–M92.4) are not built yet, nor a
-///   hydrogen pass, whose hydrogen a mixed bed reads from its own stream. A
+///   furnaces, catalyst beds and separators** (furnaces since M92.2a, docs/
+///   DESIGN.md §89.2; the atmosphere since M92.2b, §89.3; beds since M92.2c,
+///   §89.4; separators since M92.3a, §89.5): a compressor (M92.4) is not
+///   built yet, nor a hydrogen pass, whose hydrogen a mixed bed reads from its own stream. A
 ///   bed declares `hydrogen_order` and `hydrogen_reference_bar`, and the
 ///   slate exactly one gas member, the hydrogen it reads. Holes are admitted since
 ///   M92.2b (§89.3): a mixed stream leaks as Leung's two-flash jet, as a
@@ -1011,11 +1011,12 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                 | NodeDef::Valve { .. }
                 | NodeDef::Furnace { .. }
                 | NodeDef::BedReactor { .. }
+                | NodeDef::Separator { .. }
         ) {
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
-                 supplies, destinations, the atmosphere, junctions, control valves, furnaces \
-                 and catalyst beds so far"
+                 supplies, destinations, the atmosphere, junctions, control valves, furnaces, \
+                 catalyst beds and separators so far"
             ));
         }
         // A bed reads its own stream's hydrogen (M92.2c, §89.4): with no
@@ -1229,6 +1230,7 @@ pub(crate) fn require_line_flash_plant(scenario: &ScenarioFile) -> Result<(), Si
                      would change nothing. Remove the key"
                 ));
             }
+            NodeDef::Separator { .. } => "a separator",
             NodeDef::Vessel { .. } => "a vessel",
             NodeDef::ReliefValve { .. } => "a relief valve",
             NodeDef::HeatExchanger => "a heat exchanger",
@@ -1901,6 +1903,10 @@ pub(crate) fn plant_phases(graph: &PlantGraph, slate: &Slate) -> Result<Vec<Phas
 /// liquid law at the mixture's density, M53 fork 4). A node no supply
 /// reaches keeps its own declared phase, else liquid.
 ///
+/// **A separator parts them** (M92.3a, docs/DESIGN.md §89.5): no liquid goes on
+/// into its gas outlet, whose oil vapour is a gas's to every rule read here;
+/// its liquid outlet, its gas dissolved, is `Liquid`.
+///
 /// Each declared composition must still be one phase: a supply of both is
 /// not modelled (`EquilibriumWithGases::supply`).
 pub(crate) fn plant_phases_with_gases(
@@ -1935,7 +1941,10 @@ pub(crate) fn plant_phases_with_gases(
             reached[id.0 as usize] = true;
             for eid in graph.edge_ids() {
                 let (from, to) = graph.endpoints(eid);
-                if from == id && !reached[to.0 as usize] {
+                let parted = matches!(&graph.node(id).kind,
+                    NodeKind::Separator(drum)
+                        if phase == Phase::Liquid && eid != drum.liquid_outlet);
+                if from == id && !parted && !reached[to.0 as usize] {
                     stack.push(to);
                 }
             }

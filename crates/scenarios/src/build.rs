@@ -12,8 +12,9 @@ use refinery_core::graph::{
     ControlMode, ControlledValue, EdgeId, FurnaceCoil, FurnaceTubes, HeatExchangerCoupling,
     HydrogenConsumption, HydrogenKinetics, HydrogenLeak, LeakRole, LoopId, MeasuredVariable,
     MeasurementPoint, MixedHydrogen, Node, NodeId, NodeKind, OnPumpStop, Pipe, PlantGraph,
-    PumpSuction, QuenchCheck, QuenchReading, SetpointRange, TankState, Trip, TripAction,
-    TripDirection, TripId, TripReset, TripState, TubeState, VesselState, WallState,
+    PumpSuction, QuenchCheck, QuenchReading, SeparatorState, SetpointRange, TankState, Trip,
+    TripAction, TripDirection, TripId, TripReset, TripState, TubeState, VesselState, WallState,
+    SEPARATOR_FULL_SHARE,
 };
 use refinery_core::stream::Stream;
 use refinery_core::traits::{
@@ -76,7 +77,10 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     let mut graph = PlantGraph::new();
     for (name, def) in &scenario.nodes {
         validate_node_def(name, def)?;
-        let kind = node_kind(name, def, &slate)?;
+        let kind = match def {
+            NodeDef::Separator { .. } => separator_kind(name, def, scenario, &slate)?,
+            _ => node_kind(name, def, &slate)?,
+        };
         graph.add_node(Node {
             name: name.clone(),
             kind,
@@ -194,6 +198,9 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
         }
     }
 
+    // Each separator's two outlets, now that the pipes exist (M92.3a,
+    // docs/DESIGN.md §89.5).
+    resolve_separator_outlets(&mut graph, scenario)?;
     // Step 2a''': each column's steam inlet, now that its pipe exists (M62.6,
     // docs/DESIGN.md §67.18) — before the topology is validated, which counts
     // it as the column's second inlet.
@@ -1077,6 +1084,9 @@ fn resolve_vent_destination(
         // and it is the only holdup in this engine whose state is an inventory
         // of LIQUID, which is what a condensate is.
         NodeKind::Atmosphere | NodeKind::Tank(_) => return Ok(target),
+        NodeKind::Separator(_) => {
+            "a separator, which only a plant with no tanks to vent holds so far"
+        }
         NodeKind::Vessel(_) => {
             "a gas holdup whose state is a pressure, so an arriving condensate has nowhere \
              to be. That is the pressurised two-phase holdup (`docs/DEFERRED.md` B11)"
@@ -2961,6 +2971,14 @@ fn check_trip_limit(
             m.value() >= 0.0 && m.value() <= t.height.value(),
             format!("[0, {}] m, the tank's height", t.height.value()),
         ),
+        (ControlledValue::Level { m }, NodeKind::Separator(s)) => {
+            let full = SEPARATOR_FULL_SHARE * s.height.value();
+            (
+                m.value(),
+                m.value() > 0.0 && m.value() < full,
+                format!("(0, {full}) m, from empty of liquid to full"),
+            )
+        }
         (ControlledValue::Pressure { pa }, _) => {
             (pa.value(), pa.value() > 0.0, "above 0 Pa".to_string())
         }
@@ -3714,7 +3732,7 @@ fn holdup_pairing(
         (MeasurementPoint::Node(node), _)
             if matches!(
                 graph.node(node).kind,
-                NodeKind::Tank(_) | NodeKind::Vessel(_)
+                NodeKind::Tank(_) | NodeKind::Vessel(_) | NodeKind::Separator(_)
             ) =>
         {
             Err(holdup_inner_refusal(
@@ -4142,6 +4160,188 @@ fn resolve_composition(
 /// unnoticed through M1 and M2; with a crude slate, filling a tank with a light
 /// cut and computing its mass at 998 kg/m³ would over-charge the inventory by
 /// ~40% and break mass conservation at tick zero.
+/// A separator, filled to its declared pressure and level (M92.3a, docs/
+/// DESIGN.md §89.5). Its outlets are placeholders until the pipes exist
+/// (`resolve_separator_outlets`).
+fn separator_kind(
+    name: &str,
+    def: &NodeDef,
+    scenario: &ScenarioFile,
+    slate: &Slate,
+) -> Result<NodeKind, SimError> {
+    let NodeDef::Separator {
+        area_m2,
+        height_m,
+        initial_level_m,
+        pressure_bar,
+        temperature_c,
+        composition,
+        gas_composition,
+        ..
+    } = def
+    else {
+        return Err(SimError::Scenario(format!(
+            "internal: '{name}' is not a separator"
+        )));
+    };
+    let refuse = |why: String| {
+        Err(SimError::Scenario(format!(
+            "separator '{name}' {why} (docs/DESIGN.md §89.5)"
+        )))
+    };
+    if scenario.fidelity.line_flash != GAS_AND_LIQUID {
+        return refuse(format!(
+            "needs [fidelity] line_flash = \"{GAS_AND_LIQUID}\", got \"{}\": it flashes \
+             gas and liquid together",
+            scenario.fidelity.line_flash
+        ));
+    }
+    for (key, value) in [
+        ("area_m2", *area_m2),
+        ("height_m", *height_m),
+        ("pressure_bar", *pressure_bar),
+    ] {
+        if !value.is_finite() || value <= 0.0 {
+            return refuse(format!("declares {key} = {value}, which must be above 0"));
+        }
+    }
+    let full = SEPARATOR_FULL_SHARE * height_m;
+    if !initial_level_m.is_finite() || *initial_level_m <= 0.0 || *initial_level_m >= full {
+        return refuse(format!(
+            "declares initial_level_m = {initial_level_m}, outside (0, {full}) m: it starts \
+             with liquid in it and room for gas over it"
+        ));
+    }
+    let oil = resolve_composition(name, composition, slate)?;
+    if oil.holds_gas_and_liquid(slate) || oil.phase(slate)? != Phase::Liquid {
+        return refuse(
+            "declares a gas in `composition`, which is its oil alone: how much gas dissolves \
+             in it is the equilibrium's; name the gas over it in `gas_composition`"
+                .to_string(),
+        );
+    }
+    let gas = match gas_composition {
+        Some(_) => {
+            let gas = resolve_composition(name, gas_composition, slate)?;
+            if gas.holds_gas_and_liquid(slate) || gas.phase(slate)? != Phase::Gas {
+                return refuse("declares a liquid cut in `gas_composition`".to_string());
+            }
+            gas
+        }
+        None => {
+            let gases: Vec<usize> = (0..slate.len())
+                .filter(|&c| slate.get(c).phase == Phase::Gas)
+                .collect();
+            let [only] = gases[..] else {
+                return refuse(format!(
+                    "declares no gas_composition on a slate of {} gas members: say which gas \
+                     stands over its liquid",
+                    gases.len()
+                ));
+            };
+            Composition::pure(slate.len(), only)
+        }
+    };
+    let (area, height) = (SquareMeter(*area_m2), Meter(*height_m));
+    let temperature = c_to_k(*temperature_c);
+    let (masses, contents) = select_line_flash(&scenario.fidelity.line_flash, scenario, slate)?
+        .fill_drum(
+            slate,
+            &oil,
+            &gas,
+            temperature,
+            bar_to_pa(*pressure_bar),
+            CubicMeter(area_m2 * height_m),
+            CubicMeter(area_m2 * initial_level_m),
+            select_thermo(&scenario.fidelity.thermo)?.as_ref(),
+            select_enthalpy(&scenario.fidelity.heat_capacity)?.as_ref(),
+        )
+        .map_err(|e| SimError::Scenario(format!("separator '{name}': {e}")))?;
+    Ok(NodeKind::Separator(Box::new(SeparatorState {
+        area,
+        height,
+        mass: Kg(masses.iter().sum()),
+        temperature,
+        composition: Composition::from_weights(&masses)?,
+        contents,
+        gas_outlet: EdgeId(u32::MAX),
+        liquid_outlet: EdgeId(u32::MAX),
+    })))
+}
+
+/// Finds each separator's two outlet pipes by the names its node gives (M92.3a,
+/// docs/DESIGN.md §89.5). A pipe with a leak path is split at load; its half
+/// at the drum keeps its name (`split_for_leak`). Every other pipe at the drum is a feed
+/// and ends there.
+fn resolve_separator_outlets(
+    graph: &mut PlantGraph,
+    scenario: &ScenarioFile,
+) -> Result<(), SimError> {
+    for (name, def) in &scenario.nodes {
+        let NodeDef::Separator {
+            gas_outlet,
+            liquid_outlet,
+            ..
+        } = def
+        else {
+            continue;
+        };
+        let refuse = |why: String| {
+            Err(SimError::Scenario(format!(
+                "separator '{name}' {why} (docs/DESIGN.md §89.5)"
+            )))
+        };
+        if gas_outlet == liquid_outlet {
+            return refuse(format!(
+                "names pipe '{gas_outlet}' as both its gas and its liquid outlet"
+            ));
+        }
+        let id = graph.find_node(name).ok_or_else(|| {
+            SimError::Scenario(format!("internal: separator '{name}' has no node"))
+        })?;
+        let leaving = |pipe: &str| {
+            scenario
+                .pipes
+                .iter()
+                .any(|p| p.name == pipe && p.from == *name)
+                .then(|| {
+                    graph
+                        .incident(id)
+                        .into_iter()
+                        .find(|&(eid, _, incoming)| !incoming && graph.pipe(eid).name == pipe)
+                })
+                .flatten()
+                .map(|(eid, _, _)| eid)
+        };
+        let (Some(gas), Some(liquid)) = (leaving(gas_outlet), leaving(liquid_outlet)) else {
+            return refuse(format!(
+                "names outlets '{gas_outlet}' (gas) and '{liquid_outlet}' (liquid): each must \
+                 be a pipe declared from it"
+            ));
+        };
+        let mut feeds = 0;
+        for (eid, _, incoming) in graph.incident(id) {
+            if incoming {
+                feeds += 1;
+            } else if eid != gas && eid != liquid {
+                return refuse(format!(
+                    "has a third pipe leaving it, '{}': gas leaves by gas_outlet and liquid by \
+                     liquid_outlet, and a feed ends at the drum",
+                    graph.pipe(eid).name
+                ));
+            }
+        }
+        if feeds == 0 {
+            return refuse("has no pipe feeding it".to_string());
+        }
+        if let NodeKind::Separator(drum) = &mut graph.node_mut(id).kind {
+            drum.gas_outlet = gas;
+            drum.liquid_outlet = liquid;
+        }
+    }
+    Ok(())
+}
+
 fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimError> {
     Ok(match def {
         NodeDef::Source {
@@ -4216,6 +4416,12 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
             };
             tank.mass = tank.mass_at_level(slate, Meter(*initial_level_m));
             NodeKind::Tank(tank)
+        }
+        // Built with the plant's line flash (`separator_kind`).
+        NodeDef::Separator { .. } => {
+            return Err(SimError::Scenario(format!(
+                "internal: separator '{name}' reached the plain node builder"
+            )))
         }
         NodeDef::Vessel {
             volume_m3,

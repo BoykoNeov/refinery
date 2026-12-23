@@ -434,7 +434,8 @@ fn a_one_phase_plant_is_the_older_models_bit_for_bit() {
 /// **What M92.1 does not carry is refused at load, by name**: a supply of
 /// gas and liquid, any unit but a supply, a destination, a junction, a
 /// control valve, (since M92.2) a furnace, (since M92.2b, a hole now
-/// leaking) the atmosphere and (since M92.2c) a catalyst bed; free water,
+/// leaking) the atmosphere, (since M92.2c) a catalyst bed and (since M92.3a) a
+/// separator; free water,
 /// another thermo model; and a law
 /// on a plant that would not read it, or naming no gas.
 #[test]
@@ -458,7 +459,7 @@ fn what_the_mixed_line_does_not_carry_is_refused() {
             "[nodes.mix]\ntype = \"junction\"",
             "[nodes.mix]\ntype = \"tank\"\narea_m2 = 1.0\nheight_m = 5.0\ninitial_level_m = 2.0\ntemperature_c = 375.0\ncomposition = { gas_oil = 1.0 }",
         ),
-        "supplies, destinations, the atmosphere, junctions, control valves, furnaces and catalyst beds",
+        "supplies, destinations, the atmosphere, junctions, control valves, furnaces, catalyst beds and separators so far",
     );
     refused(
         base.replace("thermo = \"trouton\"", "thermo = \"constant\""),

@@ -695,6 +695,6 @@ fn what_a_mixed_bed_may_not_be_is_refused() {
             "{base}\n[nodes.pass]\ntype = \"bed_hydrogen\"\nbed = \"bed\"\nhydrogen_order = 0.5\n\
              hydrogen_reference_bar = 100.0\n"
         ),
-        "furnaces and catalyst beds so far",
+        "furnaces, catalyst beds and separators so far",
     );
 }

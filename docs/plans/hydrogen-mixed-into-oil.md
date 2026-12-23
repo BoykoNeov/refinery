@@ -251,7 +251,12 @@ and why, before changing it.
   bed, a destination; the bed's steady state against a hand calculation;
   the shipped hydrogen plants byte-identical.
 
-- [ ] **M92.3 the high-pressure separator.** A closed drum holding gas and
+- [ ] **M92.3 the high-pressure separator.** *(M92.3a, the drum in its working
+  range, landed 2026-12-23, DESIGN §89.5. The user, asked 2026-12-23: at its two
+  ends the drum does **the real thing**, liquid carried over into the gas line
+  when full, gas blown through the liquid valve when dry. That is **M92.3b,
+  next**; until it lands either end halts by name. M92.4 must then say what the
+  recycle compressor does when liquid reaches it.)* A closed drum holding gas and
   liquid at one pressure (B11): its liquid level and its gas inventory are
   both states; its pressure comes from the gas in the space the liquid
   leaves; what arrives is flashed at the drum; the gas leaves at the top,

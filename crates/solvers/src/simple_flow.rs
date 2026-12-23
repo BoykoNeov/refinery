@@ -44,10 +44,10 @@
 //! `build_groups` and `correct_groups`.
 
 use crate::network::{
-    accumulation, compile_edge_with, compile_edges_with, edge_flows, meets_node_bar, pump_inlets,
-    solve_pump_inlet, solve_remembering_reliefs, solve_with_active_anchoring_with,
-    validate_degrees, AnchorPass, Capacitance, CompiledEdge, LineFlash, OwnedLineFlash, Prepared,
-    PumpInlet, DENSITY_SLOPE_DELTA,
+    accumulation, compile_edge_with, compile_edges_with, declared_shares, edge_flows,
+    meets_node_bar, pump_inlets, solve_pump_inlet, solve_remembering_reliefs,
+    solve_with_active_anchoring_with, validate_degrees, AnchorPass, Capacitance, CompiledEdge,
+    LineFlash, OwnedLineFlash, Prepared, PumpInlet, DENSITY_SLOPE_DELTA,
 };
 use refinery_core::components::Slate;
 use refinery_core::energy::NodeStates;
@@ -296,6 +296,17 @@ impl SimpleFlowSolver {
         // satisfies the reported bound, and matches the invariants-test balance).
         let mut history: Vec<f64> = Vec::new();
         let mut iterations = 0u32;
+        let declared = match declared_shares(graph, slate, previous_states, self.line_flash.view())
+        {
+            Ok(shares) => shares,
+            Err(e) => {
+                return AnchorPass {
+                    result: Err(e),
+                    pressures,
+                }
+            }
+        };
+        let separates = !declared.is_empty();
         while iterations < self.max_iter {
             iterations += 1;
 
@@ -362,24 +373,27 @@ impl SimpleFlowSolver {
                         }
                     };
                     let dp = pressures[&c.src] - pressures[&c.tgt];
-                    let mdot = c.rho * c.branch.flow(dp, self.eps_dp);
-                    g_sum += c.conductance(dp, self.eps_dp); // ≥ 0
-                                                             // A cavitating pump's head moves with its own node's
-                                                             // pressure (M50, §55): that share of the slope is this
-                                                             // node's only when it is the pump.
+                    // By what it counts as here: itself, but at a separator
+                    // the gas it displaces (M92.3a, docs/DESIGN.md §89.5).
+                    let counts = c.share_at(nid);
+                    let mdot = c.rho * c.branch.flow(dp, self.eps_dp) * counts;
+                    g_sum += c.conductance(dp, self.eps_dp) * counts; // ≥ 0
+                                                                      // A cavitating pump's head moves with its own node's
+                                                                      // pressure (M50, §55): that share of the slope is this
+                                                                      // node's only when it is the pump.
                     if c.src == nid {
-                        g_sum += c.suction_share(dp, self.eps_dp);
+                        g_sum += c.suction_share(dp, self.eps_dp) * counts;
                     }
                     // A two-phase edge's flow moves with its upwind node's
                     // pressure through its density (M53, §58 fork 3): this
                     // node's share when it is that end, signed as the side of
                     // the edge it stands on.
-                    let share = c.density_share(nid, dp, self.eps_dp);
+                    let share = c.density_share(nid, dp, self.eps_dp) * counts;
                     if share != 0.0 {
                         g_sum += if c.src == nid { share } else { -share };
                     }
                     // A choking valve's flow through its jet (M62.6c, §67.20).
-                    g_sum += c.choke_share(nid, dp, self.eps_dp);
+                    g_sum += c.choke_share(nid, dp, self.eps_dp) * counts;
                     imbalance += if incoming { mdot } else { -mdot };
                     scale = scale.max(mdot.abs());
                 }
@@ -490,10 +504,16 @@ impl SimpleFlowSolver {
                 // ever (measured: 5 000 sweeps on the M50 demo's second tick).
                 // The node's imbalance is still monotone in its own pressure, so a
                 // full step whose residual changes sign brackets its root.
-                let pump_node = incident[&nid]
-                    .iter()
-                    .any(|(eid, incoming)| !*incoming && compiled[eid].pump_suction.is_some());
-                let mut step = if pump_node {
+                //
+                // **So is every node of a plant with a separator** (M92.3a,
+                // docs/DESIGN.md §89.5): where the feed turns round, its
+                // density jumps from the mixture's to the gas's, eightyfold on
+                // an oil, and the ladder steps across that knee and back.
+                let on_its_bracket = separates
+                    || incident[&nid]
+                        .iter()
+                        .any(|(eid, incoming)| !*incoming && compiled[eid].pump_suction.is_some());
+                let mut step = if on_its_bracket {
                     match bracketed_step(full, imbalance, &mut residual_at, |r| {
                         meets_node_bar(r, scale, self.tol_abs_kg_s, self.tol_rel)
                     }) {
@@ -559,6 +579,7 @@ impl SimpleFlowSolver {
                 previous_states,
                 dt.value(),
                 &inlets,
+                &declared,
             ) {
                 return AnchorPass {
                     result: Err(e),
@@ -608,7 +629,7 @@ impl SimpleFlowSolver {
                 // both fidelities stop on one rule (M9.2).
                 let mut scale = 0.0f64;
                 for &(eid, incoming) in &incident[&nid] {
-                    let f = flows[&eid];
+                    let f = flows[&eid] * compiled[&eid].share_at(nid);
                     bal += if incoming { f } else { -f };
                     scale = scale.max(f.abs());
                 }
@@ -662,9 +683,11 @@ impl SimpleFlowSolver {
         capacitive: &BTreeMap<NodeId, Capacitance>,
         (graph, slate, previous_states): (&PlantGraph, &Slate, &NodeStates),
         dt: f64,
+        declared: &BTreeMap<EdgeId, [f64; 2]>,
     ) -> Result<(), SimError> {
         let flash = self.line_flash.view();
         let tol = 0.01 * self.tol_abs_kg_s;
+        let weights = member_weights(group, incident, compiled, declared);
         let resolved = |shift: f64| -> Result<f64, SimError> {
             let mut trial = pressures.clone();
             for nid in group {
@@ -686,6 +709,7 @@ impl SimpleFlowSolver {
             }
             let (imbalance, _) = group_imbalance(
                 group,
+                weights.as_deref(),
                 0.0,
                 Some(TrialCompile {
                     graph,
@@ -778,6 +802,7 @@ impl SimpleFlowSolver {
         previous_states: &NodeStates,
         dt: f64,
         inlets: &[PumpInlet],
+        declared: &BTreeMap<EdgeId, [f64; 2]>,
     ) -> Result<(), SimError> {
         for group in groups {
             let settled = group.iter().all(|&nid| {
@@ -786,7 +811,8 @@ impl SimpleFlowSolver {
                     let c = &compiled[&eid];
                     let f = c.rho
                         * c.branch
-                            .flow(pressures[&c.src] - pressures[&c.tgt], self.eps_dp);
+                            .flow(pressures[&c.src] - pressures[&c.tgt], self.eps_dp)
+                        * c.share_at(nid);
                     bal += if incoming { f } else { -f };
                     scale = scale.max(f.abs());
                 }
@@ -826,12 +852,15 @@ impl SimpleFlowSolver {
                     capacitive,
                     (graph, slate, previous_states),
                     dt,
+                    declared,
                 )?;
                 continue;
             }
 
+            let weights = member_weights(group, incident, compiled, declared);
             let (r0, d0) = group_imbalance(
                 group,
+                weights.as_deref(),
                 0.0,
                 None,
                 incident,
@@ -849,7 +878,7 @@ impl SimpleFlowSolver {
                 continue;
             }
 
-            let step = armijo_step(full, r0, |shift| {
+            let mut shifted = |shift: f64| -> Result<f64, SimError> {
                 let mut trial = pressures.clone();
                 for nid in group {
                     if let Some(p) = trial.get_mut(nid) {
@@ -858,6 +887,7 @@ impl SimpleFlowSolver {
                 }
                 let (after, _) = group_imbalance(
                     group,
+                    weights.as_deref(),
                     shift,
                     Some(TrialCompile {
                         graph,
@@ -874,7 +904,24 @@ impl SimpleFlowSolver {
                     self.eps_dp,
                 )?;
                 Ok(after)
-            })?;
+            };
+            // **A separator's group is solved on its bracket when its full step
+            // throws it past the root** (M92.3a, docs/DESIGN.md §89.5). The
+            // ladder accepts a step whose residual comes back a hair smaller
+            // with the other sign, the mirror of the square-root law; the sweep
+            // between two shifts gives that hair back, and a drum starting
+            // full swung 1 MPa up and down for 5 000 sweeps. A tenth of the
+            // residual left is enough: the next shift starts from there.
+            let separates = weights.is_some();
+            let enough = |r: f64| r.abs() <= 0.1 * r0.abs();
+            let step = if separates && !enough(shifted(full)?) {
+                match bracketed_step(full, r0, &mut shifted, enough)? {
+                    0.0 => armijo_step(full, r0, &mut shifted)?,
+                    step => step,
+                }
+            } else {
+                armijo_step(full, r0, &mut shifted)?
+            };
             if step != 0.0 {
                 for nid in group {
                     if let Some(p) = pressures.get_mut(nid) {
@@ -970,6 +1017,60 @@ struct TrialCompile<'a> {
     flash: LineFlash<'a>,
 }
 
+/// What each member's balance counts for in a group's sum, in `group`'s order,
+/// so that the edges inside it cancel; `None`, every member for itself, where
+/// no edge counts otherwise than as its mass (M92.3a, docs/DESIGN.md §89.5).
+///
+/// A separator's balance is of the gas its streams displace, so a kilogram
+/// crossing from a neighbour leaves one balance as 1 and enters the other as
+/// some other share: the plain sum keeps the difference, a flow the group's
+/// common shift cannot move, and the step chases it without end. Each
+/// neighbour's balance is counted in the separator's own terms instead, out
+/// along the group's edges from its first such member. In a ring the last edge
+/// may not close; `group_imbalance` keeps what it leaves.
+///
+/// Read off the pipes' declared directions (`network::declared_shares`), not
+/// the iterate's: a feed that runs backwards for one sweep counts a kilogram as
+/// one of gas, not a hundredth, and weights that followed it made the group's
+/// sum jump with every turn of the flow, the shift chasing it for 5 000 sweeps.
+/// An edge flowing the other way leaves its difference in the sum instead,
+/// which passes through nothing as the flow does.
+fn member_weights(
+    group: &[NodeId],
+    incident: &BTreeMap<NodeId, Vec<(EdgeId, bool)>>,
+    compiled: &BTreeMap<EdgeId, CompiledEdge>,
+    declared: &BTreeMap<EdgeId, [f64; 2]>,
+) -> Option<Vec<f64>> {
+    let share_at = |eid: &EdgeId, end: NodeId| match declared.get(eid) {
+        Some(shares) if compiled[eid].src == end => shares[0],
+        Some(shares) => shares[1],
+        None => 1.0,
+    };
+    let first = group.iter().position(|nid| {
+        incident[nid]
+            .iter()
+            .any(|(eid, _)| share_at(eid, *nid) != 1.0)
+    })?;
+    let mut weights: Vec<Option<f64>> = vec![None; group.len()];
+    weights[first] = Some(1.0);
+    let mut reached = vec![first];
+    while let Some(at) = reached.pop() {
+        let (nid, own) = (group[at], weights[at].unwrap_or(1.0));
+        for (eid, _) in &incident[&nid] {
+            let c = &compiled[eid];
+            let other = if c.src == nid { c.tgt } else { c.src };
+            let Ok(next) = group.binary_search(&other) else {
+                continue;
+            };
+            if weights[next].is_none() {
+                weights[next] = Some(own * share_at(eid, nid) / share_at(eid, other));
+                reached.push(next);
+            }
+        }
+    }
+    Some(weights.into_iter().map(|w| w.unwrap_or(1.0)).collect())
+}
+
 /// A group's net imbalance `Σ_{i∈K} R_i` [kg/s] with every member shifted by
 /// `shift` [Pa], and its slope `Σ_boundary g_e + Σ C_i/dt` [kg/(s·Pa)].
 ///
@@ -981,6 +1082,7 @@ struct TrialCompile<'a> {
 #[allow(clippy::too_many_arguments)]
 fn group_imbalance(
     group: &[NodeId],
+    weights: Option<&[f64]>,
     shift: f64,
     recompile: Option<TrialCompile<'_>>,
     incident: &BTreeMap<NodeId, Vec<(EdgeId, bool)>>,
@@ -993,6 +1095,10 @@ fn group_imbalance(
     let in_group = |n: &NodeId| group.binary_search(n).is_ok();
     let at = |n: NodeId| pressures[&n] + if in_group(&n) { shift } else { 0.0 };
     let (mut imbalance, mut slope) = (0.0, 0.0);
+    let weight = |n: NodeId| match (weights, group.binary_search(&n)) {
+        (Some(w), Ok(at)) => w[at],
+        _ => 1.0,
+    };
     for &nid in group {
         for &(eid, incoming) in &incident[&nid] {
             let frozen = &compiled[&eid];
@@ -1002,6 +1108,16 @@ fn group_imbalance(
                 frozen.src
             };
             if in_group(&other) {
+                // What is left of an edge inside the group: nothing, but
+                // where a separator stands in a ring of the group's own
+                // (`member_weights`). A common shift leaves its flow, so it
+                // has no share in the slope.
+                if weights.is_some() && frozen.src == nid {
+                    let left = weight(frozen.tgt) * frozen.shares[1]
+                        - weight(frozen.src) * frozen.shares[0];
+                    let dp = pressures[&frozen.src] - pressures[&frozen.tgt];
+                    imbalance += frozen.rho * frozen.branch.flow(dp, eps_dp) * left;
+                }
                 continue;
             }
             let fresh;
@@ -1020,25 +1136,26 @@ fn group_imbalance(
                 None => frozen,
             };
             let dp = at(c.src) - at(c.tgt);
-            let mdot = c.rho * c.branch.flow(dp, eps_dp);
+            let counts = c.share_at(nid) * weight(nid);
+            let mdot = c.rho * c.branch.flow(dp, eps_dp) * counts;
             imbalance += if incoming { mdot } else { -mdot };
-            slope += c.conductance(dp, eps_dp);
+            slope += c.conductance(dp, eps_dp) * counts;
             // The pump's suction share moves with the group only when the pump
             // is in it (M50, §55); `other` is outside, so that is `c.src == nid`.
             if c.src == nid {
-                slope += c.suction_share(dp, eps_dp);
+                slope += c.suction_share(dp, eps_dp) * counts;
             }
             // Its upwind density's share moves with the group when that end is
             // in it (M53, §58 fork 3); `other` is outside, so that is `nid`.
-            let share = c.density_share(nid, dp, eps_dp);
+            let share = c.density_share(nid, dp, eps_dp) * counts;
             if share != 0.0 {
                 slope += if c.src == nid { share } else { -share };
             }
         }
         if let Some(cap) = capacitive.get(&nid) {
             let (term, accumulation_slope) = accumulation(cap, at(nid), dt);
-            imbalance += term;
-            slope -= accumulation_slope;
+            imbalance += term * weight(nid);
+            slope -= accumulation_slope * weight(nid);
         }
     }
     Ok((imbalance, slope))
@@ -1213,7 +1330,7 @@ fn node_imbalance_at(
             None if n == nid => p_trial,
             None => pressures[&n],
         };
-        let mdot = c.rho * c.branch.flow(at(c.src) - at(c.tgt), eps_dp);
+        let mdot = c.rho * c.branch.flow(at(c.src) - at(c.tgt), eps_dp) * c.share_at(nid);
         imbalance += if incoming { mdot } else { -mdot };
     }
     if let Some(cap) = capacitive {
@@ -1526,6 +1643,7 @@ mod tests {
                     &NodeStates::default(),
                     0.1,
                     &[],
+                    &BTreeMap::new(),
                 )
                 .expect("a liquid group corrects");
             pressures

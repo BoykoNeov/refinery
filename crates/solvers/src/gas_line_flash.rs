@@ -28,10 +28,14 @@
 
 use refinery_core::components::{Composition, Phase, Slate};
 use refinery_core::error::SimError;
+use refinery_core::graph::{DrumContents, DrumPhase};
 use refinery_core::traits::{
-    EnthalpyModel, HeldSplit, LineFlashModel, Settled, ThermoModel, TwoPhaseDensity, VapourShare,
+    DrumHold, DrumStep, EnthalpyModel, HeldSplit, LineFlashModel, Settled, ThermoModel,
+    TwoPhaseDensity, VapourShare,
 };
-use refinery_core::units::{JPerKg, Kelvin, KgPerM3, Pascal, PascalPerKelvin, R_GAS};
+use refinery_core::units::{
+    CubicMeter, JPerKg, Kelvin, Kg, KgPerM3, Pascal, PascalPerKelvin, R_GAS,
+};
 
 use crate::flash::FlashResult;
 use crate::line_flash::{rachford_rice, safeguarded_root, temperature_root, EquilibriumLineFlash};
@@ -55,6 +59,17 @@ const DISSOLVING_MAX_ROUNDS: u32 = 200;
 /// 10¹² is still a million times finer than the density slope the flow solve
 /// differentiates at.
 const K_CLOSE: f64 = 1e-12;
+
+/// Steps a drum's pressure or its temperature may take before it is an `Err`
+/// (M92.3a). A backstop: from the last tick's state a drum takes 3–5 of each.
+const DRUM_MAX_STEPS: u32 = 60;
+
+/// A drum's pressure is settled within this share of itself [-]: ten times the
+/// flash's own `K_CLOSE`, the noise its two volumes carry.
+const DRUM_PRESSURE_CLOSE: f64 = 1e-11;
+
+/// A drum's temperature is settled within this many kelvin.
+const DRUM_TEMPERATURE_CLOSE: f64 = 1e-9;
 
 /// A gas's solubility in one liquid cut — Guo et al.'s modified Henry law
 /// (R. Guo, X. Bai, Y. Lu et al., "Hydrogen solubility prediction for diesel
@@ -266,6 +281,17 @@ impl EquilibriumWithGases {
             }
             let (beta, liquid, vapour) =
                 Self::rachford_rice_with_gases(z, &k, temperature, pressure)?;
+            // `x_c = z_c/(1 − β + β·K_c)`: at the edge of condensing, and for a
+            // cut whose own K is small, that sum is far below one, and β's last
+            // digit moves the liquid, and with it this K, by more than
+            // `K_CLOSE`. It can close no nearer than that (M92.3a: a
+            // separator's gas flashed in its own outlet went round three K's
+            // 1e-11 apart).
+            let thinnest = (0..n)
+                .filter(|&c| z[c] > 0.0)
+                .filter_map(|c| k[c].map(|kc| 1.0 - beta + beta * kc))
+                .fold(1.0_f64, f64::min);
+            let close = K_CLOSE + 4.0 * f64::EPSILON / thinnest;
             // Read each dissolving gas's K back from the liquid it gives.
             let mut moved = false;
             for entry in dissolving_k.iter_mut() {
@@ -293,7 +319,7 @@ impl EquilibriumWithGases {
                 // it (a two-cycle closes however wide).
                 let closed = match (entry.1, next) {
                     (Some(old), Some(new)) => {
-                        (new - old).abs() <= K_CLOSE * old.abs() || entry.2 == Some(new)
+                        (new - old).abs() <= close * old.abs() || entry.2 == Some(new)
                     }
                     (None, None) => true,
                     _ => false,
@@ -543,7 +569,337 @@ impl EquilibriumWithGases {
     }
 }
 
+/// A drum's inventory flashed at one temperature and pressure.
+enum Trial {
+    Phases(Box<DrumContents>),
+    /// No gas is left over the liquid.
+    AllLiquid,
+    /// No liquid is left under the gas.
+    AllGas,
+}
+
+/// A drum's inventory at one temperature, filling its volume.
+enum Filled {
+    Phases(Box<DrumContents>),
+    Full,
+    Dry,
+}
+
+impl EquilibriumWithGases {
+    /// `mass` kilograms of `feed` flashed at `(T, P)`: the two phases, or
+    /// which of them is missing.
+    #[allow(clippy::too_many_arguments)] // one argument per input the flash reads
+    fn phases_at(
+        &self,
+        slate: &Slate,
+        feed: &MoleFractions,
+        mass: f64,
+        temperature: Kelvin,
+        pressure: Pascal,
+        thermo: &dyn ThermoModel,
+        enthalpy: &dyn EnthalpyModel,
+    ) -> Result<Trial, SimError> {
+        let result = self.flash(feed, slate, thermo, temperature, pressure)?;
+        if result.vapour_fraction <= 0.0 {
+            return Ok(Trial::AllLiquid);
+        }
+        if result.vapour_fraction >= 1.0 {
+            return Ok(Trial::AllGas);
+        }
+        let split = Self::split_of(&result, slate, feed, temperature, pressure, thermo)?;
+        let gas = result.vapour.to_mass(slate)?;
+        // Per kilogram of the gas phase; the flash's is of the whole.
+        let gas_latent = split.latent / split.mass_fraction;
+        let sensible = enthalpy
+            .specific_enthalpy(slate, &gas, temperature)?
+            .value();
+        let gas_liquid_equivalent =
+            enthalpy.temperature_from_enthalpy(slate, &gas, sensible + gas_latent, 1.0)?;
+        Ok(Trial::Phases(Box::new(DrumContents {
+            pressure,
+            gas: DrumPhase {
+                mass: Kg(split.mass_fraction * mass),
+                composition: gas,
+                density: KgPerM3(split.vapour_density),
+            },
+            liquid: DrumPhase {
+                mass: Kg((1.0 - split.mass_fraction) * mass),
+                composition: result.liquid.to_mass(slate)?,
+                density: KgPerM3(split.liquid_density),
+            },
+            gas_latent: JPerKg(gas_latent),
+            gas_liquid_equivalent,
+        })))
+    }
+
+    /// The pressure at which `mass` kilograms of `feed` fill `volume` at
+    /// `temperature`, from `guess`.
+    ///
+    /// Substitution on Boyle's law, `P' = P·V_gas(P)/(V − V_liquid(P))`:
+    /// exact in one step where nothing dissolves or evaporates. A gas that
+    /// dissolves makes the step overshoot, by as much again in a nearly full
+    /// drum, so later steps are a secant's on the two logarithms' difference,
+    /// held between the trials on either side of the answer.
+    #[allow(clippy::too_many_arguments)] // one argument per input the flash reads
+    fn fill_at(
+        &self,
+        slate: &Slate,
+        feed: &MoleFractions,
+        mass: f64,
+        volume: CubicMeter,
+        temperature: Kelvin,
+        guess: Pascal,
+        thermo: &dyn ThermoModel,
+        enthalpy: &dyn EnthalpyModel,
+    ) -> Result<Filled, SimError> {
+        // The whole as liquid, its gas dissolved and taking no volume, and its
+        // molar mass as gas: what a trial with one phase is held against.
+        let whole = feed.to_mass(slate)?;
+        let all_liquid = mass / whole.condensed_density(slate).value();
+        let molar_mass = feed.mean_molar_mass(slate).value();
+        let mut log_p = guess.value().ln();
+        // The two phases' volume falls as the pressure rises, so every trial
+        // is a bound on the answer from one side.
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        let mut last: Option<(f64, f64)> = None;
+        for _ in 0..DRUM_MAX_STEPS {
+            let pressure = Pascal(log_p.exp());
+            let next =
+                match self.phases_at(slate, feed, mass, temperature, pressure, thermo, enthalpy)? {
+                    // Dissolved whole at this pressure: too high a trial, unless
+                    // the liquid alone overfills the drum.
+                    Trial::AllLiquid => {
+                        if all_liquid >= volume.value() {
+                            return Ok(Filled::Full);
+                        }
+                        high = log_p;
+                        last = None;
+                        f64::NAN
+                    }
+                    // Evaporated whole: too low a trial, unless the gas is thinner
+                    // than the drum already.
+                    Trial::AllGas => {
+                        let gas =
+                            mass * R_GAS * temperature.value() / (molar_mass * pressure.value());
+                        if gas <= volume.value() {
+                            return Ok(Filled::Dry);
+                        }
+                        low = log_p;
+                        last = None;
+                        f64::NAN
+                    }
+                    Trial::Phases(contents) => {
+                        let room = volume.value() - contents.liquid_volume().value();
+                        if room <= 0.0 {
+                            return Ok(Filled::Full);
+                        }
+                        let gap = (contents.gas_volume().value() / room).ln();
+                        if gap.abs() <= DRUM_PRESSURE_CLOSE {
+                            return Ok(Filled::Phases(contents));
+                        }
+                        if gap > 0.0 {
+                            low = log_p;
+                        } else {
+                            high = log_p;
+                        }
+                        let step = match last {
+                            // `d gap/d ln P` is −1 where nothing dissolves, and
+                            // steeper as more does; a secant slope flatter than
+                            // that, or rising, is the flash's rounding, and Boyle's
+                            // step stands.
+                            Some((at, was)) if (gap - was) / (log_p - at) < -0.3 => {
+                                -gap * (log_p - at) / (gap - was)
+                            }
+                            _ => gap,
+                        };
+                        last = Some((log_p, gap));
+                        log_p + step
+                    }
+                };
+            // Kept inside the bounds: halfway between them, or half or twice
+            // the pressure where one is still open.
+            log_p = if next > low && next < high {
+                next
+            } else {
+                match (low.is_finite(), high.is_finite()) {
+                    (true, true) => 0.5 * (low + high),
+                    (true, false) => low + std::f64::consts::LN_2,
+                    _ => high - std::f64::consts::LN_2,
+                }
+            };
+        }
+        Err(SimError::Numerical(format!(
+            "its pressure did not settle within {DRUM_MAX_STEPS} steps at {} K",
+            temperature.value()
+        )))
+    }
+}
+
 impl LineFlashModel for EquilibriumWithGases {
+    /// The drum's temperature and pressure (M92.3a, docs/DESIGN.md §89.5).
+    ///
+    /// The first law for a rigid drum, on the engine's datum. Real: `U = H −
+    /// P·V`, `dU = Σ ṁ·h dt + Q dt`, so `dH = Σ ṁ·h dt + Q dt + V·dP`. The
+    /// engine's liquid enthalpy carries no `P/ρ` term, in the drum or in a
+    /// stream, so the liquid's own share cancels on both sides and what is left
+    /// is the gas's: `dH = Σ ṁ·h dt + Q dt + V_gas·dP`. The gas space's mean
+    /// volume over the tick makes that exact for `d(P·V_gas) = P̄·dV_gas +
+    /// V̄_gas·dP`: liquid that rises compresses the gas, and warms it.
+    fn hold_drum(
+        &self,
+        slate: &Slate,
+        step: &DrumStep<'_>,
+        thermo: &dyn ThermoModel,
+        enthalpy: &dyn EnthalpyModel,
+    ) -> Result<DrumHold, SimError> {
+        let mass: f64 = step.masses.iter().sum();
+        let composition = Composition::from_weights(step.masses)?;
+        let feed = MoleFractions::from_mass(&composition, slate)?;
+        let capacity = mass
+            * enthalpy
+                .spot_cp(slate, &composition, step.temperature)?
+                .value();
+        let (p_start, v_start) = (step.start.pressure.value(), step.start.gas_volume().value());
+        let mut temperature = step.temperature.value();
+        let mut guess = step.start.pressure;
+        let mut last: Option<(f64, f64)> = None;
+        for _ in 0..DRUM_MAX_STEPS {
+            let contents = match self.fill_at(
+                slate,
+                &feed,
+                mass,
+                step.volume,
+                Kelvin(temperature),
+                guess,
+                thermo,
+                enthalpy,
+            )? {
+                Filled::Phases(contents) => contents,
+                Filled::Full => return Ok(DrumHold::Full),
+                Filled::Dry => return Ok(DrumHold::Dry),
+            };
+            guess = contents.pressure;
+            let held = mass
+                * enthalpy
+                    .specific_enthalpy(slate, &composition, Kelvin(temperature))?
+                    .value()
+                + contents.gas.mass.value() * contents.gas_latent.value();
+            let squeeze = 0.5
+                * (v_start + contents.gas_volume().value())
+                * (contents.pressure.value() - p_start);
+            let excess = held - step.enthalpy - squeeze;
+            // The sensible capacity, until a secant has the real one, which
+            // the oil evaporating raises and `V·dP` lowers.
+            let slope = match last {
+                Some((at, was)) => {
+                    let secant = (excess - was) / (temperature - at);
+                    if secant > 0.1 * capacity && secant < 100.0 * capacity {
+                        secant
+                    } else {
+                        capacity
+                    }
+                }
+                None => capacity,
+            };
+            let correction = -excess / slope;
+            if correction.abs() <= DRUM_TEMPERATURE_CLOSE {
+                return Ok(DrumHold::Holds {
+                    temperature: Kelvin(temperature),
+                    contents: *contents,
+                });
+            }
+            last = Some((temperature, excess));
+            temperature += correction;
+            if !temperature.is_finite() || temperature <= 0.0 {
+                return Err(SimError::Numerical(format!(
+                    "no temperature above absolute zero closes its heat balance (tried \
+                     {temperature} K)"
+                )));
+            }
+        }
+        Err(SimError::Numerical(format!(
+            "its temperature did not settle within {DRUM_MAX_STEPS} steps, last at \
+             {temperature} K"
+        )))
+    }
+
+    /// Bisection on the logarithm of the gas's mass per kilogram of oil: the
+    /// liquid's share of the volume falls as gas is added.
+    fn fill_drum(
+        &self,
+        slate: &Slate,
+        oil: &Composition,
+        gas: &Composition,
+        temperature: Kelvin,
+        pressure: Pascal,
+        volume: CubicMeter,
+        liquid_volume: CubicMeter,
+        thermo: &dyn ThermoModel,
+        enthalpy: &dyn EnthalpyModel,
+    ) -> Result<(Vec<f64>, DrumContents), SimError> {
+        let target = liquid_volume.value() / volume.value();
+        let weights = |log_ratio: f64| -> Vec<f64> {
+            oil.fractions()
+                .iter()
+                .zip(gas.fractions())
+                .map(|(o, g)| o + log_ratio.exp() * g)
+                .collect()
+        };
+        let at = |log_ratio: f64| -> Result<Trial, SimError> {
+            let masses = weights(log_ratio);
+            let feed = MoleFractions::from_mass(&Composition::from_weights(&masses)?, slate)?;
+            self.phases_at(
+                slate,
+                &feed,
+                masses.iter().sum(),
+                temperature,
+                pressure,
+                thermo,
+                enthalpy,
+            )
+        };
+        // From no gas to speak of to nothing but gas.
+        let (mut low, mut high) = (1e-9_f64.ln(), 1e9_f64.ln());
+        let mut found = None;
+        for _ in 0..200 {
+            let mid = 0.5 * (low + high);
+            if mid <= low || mid >= high {
+                break;
+            }
+            match at(mid)? {
+                Trial::AllLiquid => low = mid,
+                Trial::AllGas => high = mid,
+                Trial::Phases(contents) => {
+                    let share = contents.liquid_volume().value()
+                        / (contents.liquid_volume().value() + contents.gas_volume().value());
+                    if share > target {
+                        low = mid;
+                    } else {
+                        high = mid;
+                    }
+                    found = Some((mid, contents));
+                }
+            }
+        }
+        let Some((log_ratio, contents)) = found else {
+            return Err(SimError::Scenario(format!(
+                "no mixture of the oil and the gas stands as both phases at {:.2} °C and {:.3} bar",
+                temperature.value() - CELSIUS_ZERO,
+                pressure.value() / 1e5
+            )));
+        };
+        // Per kilogram of oil until here: scaled to fill the drum.
+        let scale =
+            volume.value() / (contents.liquid_volume().value() + contents.gas_volume().value());
+        let mut contents = *contents;
+        contents.gas.mass = contents.gas.mass * scale;
+        contents.liquid.mass = contents.liquid.mass * scale;
+        Ok((
+            weights(log_ratio).iter().map(|w| w * scale).collect(),
+            contents,
+        ))
+    }
+
     fn name(&self) -> &'static str {
         "equilibrium_with_gases"
     }
@@ -747,6 +1103,7 @@ mod tests {
     use super::*;
     use crate::{ConstantEnthalpy, TroutonThermo};
     use refinery_core::components::PseudoComponent;
+    use refinery_core::energy::T_REF;
     use refinery_core::units::{JPerKgK, KgPerMol};
 
     fn cut(name: &str, tb_c: f64, molar_mass: f64, density: f64, cp: f64) -> PseudoComponent {
@@ -1061,5 +1418,199 @@ mod tests {
             "c is negative: H falls as the oil heats"
         );
         assert_eq!(law.coefficient(&[0.0, 0.0, 1.0], 1.0, Kelvin(400.0)), None);
+    }
+
+    fn drum_mass(contents: &DrumContents, c: usize) -> f64 {
+        contents.gas.mass.value() * contents.gas.composition.fractions()[c]
+            + contents.liquid.mass.value() * contents.liquid.composition.fractions()[c]
+    }
+
+    /// A drum of gas oil under a gas that dissolves in nothing (M92.3a,
+    /// docs/DESIGN.md §89.5), by hand: filling, a sealed drum heated (its gas
+    /// at `cv = cp − R/M`), and oil pumped in, which compresses the gas.
+    #[test]
+    fn a_drum_matches_the_hand_calculation() {
+        let slate = slate();
+        let model = EquilibriumWithGases::new(Vec::new()).unwrap();
+        let (thermo, enthalpy) = (TroutonThermo::new(), ConstantEnthalpy);
+        let (volume, level_volume) = (CubicMeter(10.0), CubicMeter(4.0));
+        let (t0, p0) = (Kelvin(320.0), Pascal(100.0e5));
+        let oil = Composition::pure(3, 1);
+        let (masses, start) = model
+            .fill_drum(
+                &slate,
+                &oil,
+                &Composition::pure(3, 2),
+                t0,
+                p0,
+                volume,
+                level_volume,
+                &thermo,
+                &enthalpy,
+            )
+            .unwrap();
+        // 4 m³ of oil at 900 kg/m³; 6 m³ of gas at P·M/(R·T).
+        let (oil_mass, gas_mass) = (3600.0, 6.0 * 100.0e5 * 0.002016 / (R_GAS * 320.0));
+        let near = |found: f64, expected: f64, relative: f64, what: &str| {
+            assert!(
+                (found / expected - 1.0).abs() < relative,
+                "{what}: {found}, by hand {expected}"
+            );
+        };
+        // 1e-6: gas oil's own vapour, some 1e-8 of the gas by mole.
+        near(masses[1], oil_mass, 1e-6, "the oil");
+        near(masses[2], gas_mass, 1e-5, "the gas");
+        let h0 = enthalpy
+            .specific_enthalpy(&slate, &Composition::from_weights(&masses).unwrap(), t0)
+            .unwrap()
+            .value()
+            * masses.iter().sum::<f64>()
+            + start.gas.mass.value() * start.gas_latent.value();
+        let hold = |masses: &[f64], h: f64| {
+            let step = DrumStep {
+                masses,
+                volume,
+                enthalpy: h,
+                temperature: t0,
+                start: &start,
+            };
+            match model.hold_drum(&slate, &step, &thermo, &enthalpy).unwrap() {
+                DrumHold::Holds {
+                    temperature,
+                    contents,
+                } => (temperature.value(), contents),
+                other => panic!("{other:?}"),
+            }
+        };
+        let gas_cv = 14_300.0 - R_GAS / 0.002016;
+        // Sealed and heated by 50 MJ.
+        let (t, contents) = hold(&masses, h0 + 50.0e6);
+        let rise = 50.0e6 / (oil_mass * 2400.0 + gas_mass * gas_cv);
+        near(t - 320.0, rise, 1e-4, "the rise");
+        near(
+            contents.pressure.value(),
+            100.0e5 * (320.0 + rise) / 320.0,
+            1e-6,
+            "the heated pressure",
+        );
+        // 0.1 m³ more oil, at the drum's own temperature: the gas takes the
+        // work P̄·ΔV, and all the drum shares its warmth.
+        let more = [masses[0], masses[1] + 90.0, masses[2]];
+        let (t, contents) = hold(&more, h0 + 90.0 * 2400.0 * (320.0 - T_REF.value()));
+        let squeezed = 100.0e5 * 6.0 / 5.9;
+        let rise =
+            0.5 * (100.0e5 + squeezed) * 0.1 / ((oil_mass + 90.0) * 2400.0 + gas_mass * gas_cv);
+        near(t - 320.0, rise, 2e-3, "the warming by compression");
+        near(
+            contents.pressure.value(),
+            squeezed * (320.0 + rise) / 320.0,
+            1e-6,
+            "the squeezed pressure",
+        );
+    }
+
+    /// Over the drum's whole range: a filled drum holds itself, its phases are
+    /// what the flash gives at its own state, and its parts add up.
+    #[test]
+    fn a_filled_drum_holds_itself() {
+        let (slate, model) = (slate(), model());
+        let (thermo, enthalpy) = (TroutonThermo::new(), ConstantEnthalpy);
+        let volume = CubicMeter(10.0);
+        let oil = Composition::from_weights(&[1.0, 3.0, 0.0]).unwrap();
+        for t in [300.0, 400.0, 600.0] {
+            for bar in [5.0, 60.0, 180.0] {
+                for share in [0.01, 0.4, 0.94] {
+                    let (masses, start) = model
+                        .fill_drum(
+                            &slate,
+                            &oil,
+                            &Composition::pure(3, 2),
+                            Kelvin(t),
+                            Pascal(bar * 1e5),
+                            volume,
+                            CubicMeter(share * 10.0),
+                            &thermo,
+                            &enthalpy,
+                        )
+                        .unwrap();
+                    let what = format!("{t} K, {bar} bar, {share} liquid");
+                    assert!(
+                        (start.liquid_volume().value() / (share * 10.0) - 1.0).abs() < 1e-9,
+                        "{what}"
+                    );
+                    let mass: f64 = masses.iter().sum();
+                    for (c, held) in masses.iter().enumerate() {
+                        let found = drum_mass(&start, c);
+                        assert!((found - held).abs() < 1e-9 * mass, "{what}: {c}");
+                    }
+                    let whole = Composition::from_weights(&masses).unwrap();
+                    let h = mass
+                        * enthalpy
+                            .specific_enthalpy(&slate, &whole, Kelvin(t))
+                            .unwrap()
+                            .value()
+                        + start.gas.mass.value() * start.gas_latent.value();
+                    // Started 3 K off: the same state is found again.
+                    let step = DrumStep {
+                        masses: &masses,
+                        volume,
+                        enthalpy: h,
+                        temperature: Kelvin(t + 3.0),
+                        start: &start,
+                    };
+                    let DrumHold::Holds {
+                        temperature,
+                        contents,
+                    } = model.hold_drum(&slate, &step, &thermo, &enthalpy).unwrap()
+                    else {
+                        panic!("{what}: not held");
+                    };
+                    assert!((temperature.value() - t).abs() < 1e-7, "{what}");
+                    assert!(
+                        (contents.pressure.value() / start.pressure.value() - 1.0).abs() < 1e-8,
+                        "{what}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Past either end there is no such drum, and the model says which.
+    #[test]
+    fn a_drum_past_its_ends_says_which() {
+        let (slate, model) = (slate(), model());
+        let (thermo, enthalpy) = (TroutonThermo::new(), ConstantEnthalpy);
+        let (masses, start) = model
+            .fill_drum(
+                &slate,
+                &Composition::pure(3, 1),
+                &Composition::pure(3, 2),
+                Kelvin(340.0),
+                Pascal(120.0e5),
+                CubicMeter(10.0),
+                CubicMeter(5.0),
+                &thermo,
+                &enthalpy,
+            )
+            .unwrap();
+        let ask = |masses: &[f64]| {
+            let whole = Composition::from_weights(masses).unwrap();
+            let h = masses.iter().sum::<f64>()
+                * enthalpy
+                    .specific_enthalpy(&slate, &whole, Kelvin(340.0))
+                    .unwrap()
+                    .value();
+            let step = DrumStep {
+                masses,
+                volume: CubicMeter(10.0),
+                enthalpy: h,
+                temperature: Kelvin(340.0),
+                start: &start,
+            };
+            model.hold_drum(&slate, &step, &thermo, &enthalpy).unwrap()
+        };
+        // 11 m³ of oil in 10; and oil enough to evaporate whole.
+        assert_eq!(ask(&[0.0, 9900.0, masses[2]]), DrumHold::Full);
+        assert_eq!(ask(&[0.0, 1e-9, masses[2]]), DrumHold::Dry);
     }
 }

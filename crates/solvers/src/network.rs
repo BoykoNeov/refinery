@@ -17,7 +17,7 @@ use crate::elements::{
     FLASHING_ONSET_BAND, ORIFICE_CD,
 };
 use refinery_core::components::{Composition, Phase, Slate};
-use refinery_core::energy::{boundary_temperature, upwind_end, NodeStates};
+use refinery_core::energy::{boundary_temperature, leaving_vapour, upwind_end, NodeStates};
 use refinery_core::error::SimError;
 use refinery_core::graph::{
     Blowdown, EdgeId, LeakRole, Node, NodeId, NodeKind, Pipe, PlantGraph, PumpSuction, TankState,
@@ -114,6 +114,12 @@ pub struct CompiledEdge {
     /// docs/DESIGN.md §67.20). `None` on every edge whose valve passes its
     /// stream by the liquid law.
     pub choke: Option<ChokeSlope>,
+    /// What a kilogram through this edge counts as in the balance of each of
+    /// its ends, `[source, target]` [kg/kg] (M92.3a, docs/DESIGN.md §89.5):
+    /// `1.0` at every node but a separator, whose balance is of the GAS each
+    /// stream displaces, `v·ρ_gas` with `v` the stream's volume per kilogram
+    /// at the drum's pressure (`displaced_gas`).
+    pub shares: [f64; 2],
 }
 
 /// A choking valve's slope at one iterate (M62.6c, docs/DESIGN.md §67.20):
@@ -475,6 +481,16 @@ pub struct CheckBand {
 }
 
 impl CompiledEdge {
+    /// What a kilogram through this edge counts as in `node`'s own balance,
+    /// `node` being one of its ends (`shares`).
+    pub fn share_at(&self, node: NodeId) -> f64 {
+        if node == self.src {
+            self.shares[0]
+        } else {
+            self.shares[1]
+        }
+    }
+
     /// The edge's conductance `dṁ/d(P_src − P_tgt)` [kg/(s·Pa)] at drop `dp`:
     /// the frozen branch's `ρ·dQ/ddp`, plus a check valve's opening share `ṁ·k`
     /// (docs/DESIGN.md §33). The ONE owner of that sum, read by Newton's
@@ -748,6 +764,7 @@ pub fn fixed_pressure(node: &Node, slate: &Slate) -> Option<f64> {
         | NodeKind::BedHydrogen { .. }
         | NodeKind::Compressor { .. }
         | NodeKind::Vessel(_)
+        | NodeKind::Separator(_)
         | NodeKind::HeatExchanger => None,
     }
 }
@@ -764,6 +781,12 @@ pub fn capacitance(node: &Node, slate: &Slate) -> Option<Capacitance> {
         NodeKind::Vessel(vessel) => Some(Capacitance::Vessel {
             c: vessel.capacitance(slate),
             p_prev: vessel.pressure(slate).value(),
+        }),
+        // Its gas space's; what the streams bring counts by the gas it
+        // displaces (`displaced_gas`, M92.3a, docs/DESIGN.md §89.5).
+        NodeKind::Separator(drum) => Some(Capacitance::Vessel {
+            c: drum.capacitance(),
+            p_prev: drum.contents.pressure.value(),
         }),
         // A consuming hydrogen pass (M59.2, docs/DESIGN.md §64.11) at a rate
         // above zero. At zero — its first tick, or a bed that reacted nothing —
@@ -1051,12 +1074,14 @@ pub fn compile_edge_with(
     }
     // A boundary's pressure is no unknown of the solve, so a slope in its
     // column would be read by nobody; and the two extra compiles are not free.
-    if boundary_temperature(&graph.node(upwind_node).kind).is_some() {
+    // A separator's IS an unknown.
+    let upwind_kind = &graph.node(upwind_node).kind;
+    if boundary_temperature(upwind_kind).is_some() && !matches!(upwind_kind, NodeKind::Separator(_))
+    {
         return Ok(compiled);
     }
     let upwind = pressures[&upwind_node].max(RHO_EVAL_P_FLOOR);
     let delta = DENSITY_SLOPE_DELTA;
-    let pipe = graph.pipe(eid);
     let pump_outlet = is_two_phase_pump_outlet(graph, eid, flash);
     let side_density = |pressure: f64| {
         if pump_outlet {
@@ -1067,7 +1092,7 @@ pub fn compile_edge_with(
                 graph,
                 slate,
                 previous_states,
-                pipe,
+                eid,
                 upwind_node,
                 Pascal(pressure),
                 flash,
@@ -1180,11 +1205,12 @@ fn two_phase_density(
     graph: &PlantGraph,
     slate: &Slate,
     previous_states: &NodeStates,
-    pipe: &Pipe,
+    eid: EdgeId,
     upwind_node: NodeId,
     pressure: Pascal,
     flash: LineFlash<'_>,
 ) -> Result<Option<TwoPhaseDensity>, SimError> {
+    let pipe = graph.pipe(eid);
     // Every edge of a plant whose model carries no vapour is liquid: answered
     // here, before a lookup, because this runs for every edge at every trial
     // pressure (measured: 10–18% of a liquid plant's tick without it).
@@ -1211,19 +1237,37 @@ fn two_phase_density(
             )
         }
         _ => {
-            let liquid_equivalent = previous_states
-                .vapour
-                .get(&upwind_node)
-                .map(|s| s.liquid_equivalent)
-                .or_else(|| previous_states.temperature.get(&upwind_node).copied());
-            let Some(liquid_equivalent) = liquid_equivalent else {
-                return Ok(None);
-            };
-            let composition = previous_states
-                .composition
-                .get(&upwind_node)
-                .unwrap_or(&pipe.stream.composition);
-            (composition, liquid_equivalent)
+            // A separator's, its nozzle's own (M92.3a, §89.5).
+            if let NodeKind::Separator(drum) = &graph.node(upwind_node).kind {
+                (
+                    &drum.leaving(eid).composition,
+                    drum.leaving_vapour(eid)
+                        .map_or(drum.temperature, |s| s.liquid_equivalent),
+                )
+            } else {
+                let liquid_equivalent = previous_states
+                    .vapour
+                    .get(&upwind_node)
+                    .map(|s| s.liquid_equivalent)
+                    .or_else(|| previous_states.temperature.get(&upwind_node).copied());
+                let resolved = previous_states.composition.get(&upwind_node);
+                match (resolved, liquid_equivalent) {
+                    (Some(composition), Some(temperature)) => (composition, temperature),
+                    // Not resolved yet: what the pipe carries, flashed at its
+                    // stored temperature where it is gas and oil (M92.3a, docs/
+                    // DESIGN.md §89.5). Read as one liquid, a separator's gas
+                    // with its trace of oil weighed 40 t/m³ in a first solve.
+                    (None, None) => {
+                        let carried = carried_composition(graph, previous_states, eid);
+                        if !carried.holds_gas_and_liquid(slate) {
+                            return Ok(None);
+                        }
+                        (carried, pipe.stream.temperature)
+                    }
+                    (None, Some(temperature)) => (&pipe.stream.composition, temperature),
+                    (Some(_), None) => return Ok(None),
+                }
+            }
         }
     };
     flash
@@ -1231,11 +1275,24 @@ fn two_phase_density(
         .map_err(|e| SimError::Numerical(format!("pipe {}: {e}", pipe.name)))
 }
 
+/// The condensed share [kg/kg] a stream of gas and oil may carry and still pass
+/// a valve or a hole as a gas (M92.3a, docs/DESIGN.md §89.5): the engine's
+/// choice.
+///
+/// The gas a separator sends out is exactly at its dew point, so a pressure a
+/// few hundred pascals up condenses a haze of some 1e-7 of it. Read as "not all
+/// vapour", that haze moved the valve from the gas's law to the two-phase
+/// one, the pressure it then found evaporated it, and one tick's re-solves went
+/// round for ever. A thousandth is far above what a drum's own pressure moves
+/// (measured: 1.6e-7 over 0.2 bar) and adds a thousandth to the density.
+const GAS_HAZE_SHARE: f64 = 1e-3;
+
 /// An ALL-VAPOUR inlet on a plant whose line flash carries vapour (M63.3,
 /// docs/DESIGN.md §68.3): `Some(γ)`, the vapour's heat-capacity ratio, where
 /// the stream reaches a valve or a hole from `upwind_node` all vapour — at a
 /// supply by its own flash, elsewhere by the node's last resolved state — and
-/// `None` otherwise (any liquid in it, no resolved state yet, or a plant whose
+/// `None` otherwise (any liquid in it, past a gas's haze `GAS_HAZE_SHARE`, no
+/// resolved state yet, or a plant whose
 /// line flash carries none). Through the valve or the hole it is then an ideal
 /// gas, not Leung's two-phase jet.
 ///
@@ -1247,10 +1304,11 @@ fn vapour_inlet(
     graph: &PlantGraph,
     slate: &Slate,
     previous_states: &NodeStates,
-    pipe: &Pipe,
+    eid: EdgeId,
     upwind_node: NodeId,
     flash: LineFlash<'_>,
 ) -> Result<Option<f64>, SimError> {
+    let pipe = graph.pipe(eid);
     if !flash.model.carries_vapour() {
         return Ok(None);
     }
@@ -1270,16 +1328,25 @@ fn vapour_inlet(
             )?;
             (share.is_some_and(|s| s.mass_fraction == 1.0), composition)
         }
-        _ => (
-            previous_states
-                .vapour
-                .get(&upwind_node)
-                .is_some_and(|share| share.mass_fraction == 1.0),
-            previous_states
+        NodeKind::Separator(drum) => (
+            drum.leaving_vapour(eid).is_some(),
+            &drum.leaving(eid).composition,
+        ),
+        _ => {
+            let composition = previous_states
                 .composition
                 .get(&upwind_node)
-                .unwrap_or(&pipe.stream.composition),
-        ),
+                .unwrap_or(&pipe.stream.composition);
+            let all_vapour = previous_states
+                .vapour
+                .get(&upwind_node)
+                .is_some_and(|share| {
+                    share.mass_fraction == 1.0
+                        || (share.mass_fraction >= 1.0 - GAS_HAZE_SHARE
+                            && composition.holds_gas_and_liquid(slate))
+                });
+            (all_vapour, composition)
+        }
     };
     if !all_vapour {
         return Ok(None);
@@ -1307,11 +1374,12 @@ fn flashing_inlet(
     graph: &PlantGraph,
     slate: &Slate,
     previous_states: &NodeStates,
-    pipe: &Pipe,
+    eid: EdgeId,
     upwind_node: NodeId,
     (p_up, p_down): (f64, f64),
     flash: LineFlash<'_>,
 ) -> Result<Option<(f64, f64)>, SimError> {
+    let pipe = graph.pipe(eid);
     let (composition, liquid_equivalent) = match &graph.node(upwind_node).kind {
         NodeKind::Source {
             temperature,
@@ -1332,19 +1400,28 @@ fn flashing_inlet(
             )
         }
         _ => {
-            let liquid_equivalent = previous_states
-                .vapour
-                .get(&upwind_node)
-                .map(|s| s.liquid_equivalent)
-                .or_else(|| previous_states.temperature.get(&upwind_node).copied());
-            let Some(liquid_equivalent) = liquid_equivalent else {
-                return Ok(None);
-            };
-            let composition = previous_states
-                .composition
-                .get(&upwind_node)
-                .unwrap_or(&pipe.stream.composition);
-            (composition, liquid_equivalent)
+            // A separator's, its nozzle's own (M92.3a, §89.5).
+            if let NodeKind::Separator(drum) = &graph.node(upwind_node).kind {
+                (
+                    &drum.leaving(eid).composition,
+                    drum.leaving_vapour(eid)
+                        .map_or(drum.temperature, |s| s.liquid_equivalent),
+                )
+            } else {
+                let liquid_equivalent = previous_states
+                    .vapour
+                    .get(&upwind_node)
+                    .map(|s| s.liquid_equivalent)
+                    .or_else(|| previous_states.temperature.get(&upwind_node).copied());
+                let Some(liquid_equivalent) = liquid_equivalent else {
+                    return Ok(None);
+                };
+                let composition = previous_states
+                    .composition
+                    .get(&upwind_node)
+                    .unwrap_or(&pipe.stream.composition);
+                (composition, liquid_equivalent)
+            }
         }
     };
     // The specific volume [m³/kg] the stream has at `pressure`.
@@ -1772,7 +1849,7 @@ fn suction_offer(
         graph,
         slate,
         previous_states,
-        graph.pipe(inflow),
+        inflow,
         upstream,
         Pascal(pressure),
         flash,
@@ -1868,6 +1945,7 @@ fn carried_composition<'a>(
             .get(&node)
             .unwrap_or(&tank.composition),
         NodeKind::Vessel(vessel) => &vessel.composition,
+        NodeKind::Separator(drum) => &drum.leaving(eid).composition,
         _ => previous_states
             .composition
             .get(&node)
@@ -1948,6 +2026,7 @@ fn compile_edge_at(
             heated_share: 1.0,
             pump_two_phase: None,
             choke: None,
+            shares: [1.0; 2],
         });
     }
     let upwind = pressures[&upwind_node].max(RHO_EVAL_P_FLOOR);
@@ -1966,7 +2045,7 @@ fn compile_edge_at(
                 graph,
                 slate,
                 previous_states,
-                pipe,
+                eid,
                 upwind_node,
                 Pascal(upwind),
                 flash,
@@ -2039,7 +2118,7 @@ fn compile_edge_at(
             // it as an isothermal gas, 9 % short (ledger row B67).
             let downwind = if upwind_node == src { tgt } else { src };
             if let Some(gamma) =
-                vapour_inlet(graph, slate, previous_states, pipe, upwind_node, flash)?
+                vapour_inlet(graph, slate, previous_states, eid, upwind_node, flash)?
             {
                 let dp = pressures[&src] - pressures[&tgt];
                 branch = gas_orifice(branch, dp, upwind, gamma);
@@ -2054,7 +2133,7 @@ fn compile_edge_at(
                 graph,
                 slate,
                 previous_states,
-                pipe,
+                eid,
                 upwind_node,
                 (upwind, pressures[&downwind]),
                 flash,
@@ -2086,6 +2165,7 @@ fn compile_edge_at(
             heated_share: 1.0,
             pump_two_phase: None,
             choke: None,
+            shares: [1.0; 2],
         });
     }
 
@@ -2335,7 +2415,7 @@ fn compile_edge_at(
             (branch, choke) = fold_valve(
                 graph,
                 src,
-                pipe,
+                eid,
                 slate,
                 previous_states,
                 upwind_node,
@@ -2375,7 +2455,7 @@ fn compile_edge_at(
             (branch, choke) = fold_valve(
                 graph,
                 src,
-                pipe,
+                eid,
                 slate,
                 previous_states,
                 upwind_node,
@@ -2401,7 +2481,7 @@ fn compile_edge_at(
                 graph,
                 slate,
                 previous_states,
-                pipe,
+                eid,
                 tgt,
                 Pascal(outlet_pressure),
                 flash,
@@ -2438,7 +2518,73 @@ fn compile_edge_at(
         heated_share,
         pump_two_phase,
         choke,
+        shares: [
+            displaced_gas(graph, eid, slate, previous_states, flash, src, upwind_node)?,
+            displaced_gas(graph, eid, slate, previous_states, flash, tgt, upwind_node)?,
+        ],
     })
+}
+
+/// The shares (`CompiledEdge::shares`) of every edge at a separator were each to
+/// flow the way its pipe is declared, and nothing on a plant with none (M92.3a,
+/// docs/DESIGN.md §89.5): what the game solver weighs its groups by, the same
+/// whichever way an iterate happens to flow.
+pub(crate) fn declared_shares(
+    graph: &PlantGraph,
+    slate: &Slate,
+    previous_states: &NodeStates,
+    flash: LineFlash<'_>,
+) -> Result<BTreeMap<EdgeId, [f64; 2]>, SimError> {
+    let mut shares = BTreeMap::new();
+    for nid in graph.node_ids() {
+        if !matches!(graph.node(nid).kind, NodeKind::Separator(_)) {
+            continue;
+        }
+        for (eid, _, _) in graph.incident(nid) {
+            let (src, tgt) = graph.endpoints(eid);
+            let at = |end| displaced_gas(graph, eid, slate, previous_states, flash, end, src);
+            shares.insert(eid, [at(src)?, at(tgt)?]);
+        }
+    }
+    Ok(shares)
+}
+
+/// What a kilogram crossing `end`'s boundary along `eid` counts as in `end`'s
+/// own balance (M92.3a, docs/DESIGN.md §89.5): `1.0` everywhere but at a
+/// separator.
+///
+/// A separator's pressure is set by the VOLUME its streams bring, not their
+/// mass: `Σ v_e·ṁ_e·dt = (V_gas/P)·ΔP`, a rigid drum's volume balance with its
+/// liquid incompressible and its gas ideal. Times the gas's density, the right
+/// side is the capacitance term every vessel has, `C·ΔP` with `C = V_gas·M̄/
+/// (R·T)`, and each stream counts by the gas it displaces, `v·ρ_gas`: one for
+/// the gas leaving the top, `ρ_gas/ρ_liquid` (about 1 %) for the liquid
+/// leaving the bottom, between them for a feed of both, read at the density
+/// it has at the drum's own pressure. Fixed over the tick, as the vessel's
+/// capacitance is.
+fn displaced_gas(
+    graph: &PlantGraph,
+    eid: EdgeId,
+    slate: &Slate,
+    previous_states: &NodeStates,
+    flash: LineFlash<'_>,
+    end: NodeId,
+    upwind_node: NodeId,
+) -> Result<f64, SimError> {
+    let NodeKind::Separator(drum) = &graph.node(end).kind else {
+        return Ok(1.0);
+    };
+    let gas = drum.contents.gas.density.value();
+    if upwind_node == end {
+        return Ok(gas / drum.leaving(eid).density.value());
+    }
+    let at = drum.contents.pressure;
+    let density =
+        match two_phase_density(graph, slate, previous_states, eid, upwind_node, at, flash)? {
+            Some(mixed) => mixed.mixture.value(),
+            None => liquid_density(graph, slate, previous_states, eid, upwind_node, at.value())?,
+        };
+    Ok(gas / density)
 }
 
 /// A control or check valve composed with the pipe it discharges through, and
@@ -2457,7 +2603,7 @@ fn compile_edge_at(
 fn fold_valve(
     graph: &PlantGraph,
     src: NodeId,
-    pipe: &Pipe,
+    eid: EdgeId,
     slate: &Slate,
     previous_states: &NodeStates,
     upwind_node: NodeId,
@@ -2466,8 +2612,9 @@ fn fold_valve(
     (dp, upwind, downwind_pressure): (f64, f64, f64),
     flash: LineFlash<'_>,
 ) -> Result<(QuadraticBranch, Option<ChokeSlope>), SimError> {
+    let pipe = graph.pipe(eid);
     let upwind_is_src = upwind_node == src;
-    if let Some(gamma) = vapour_inlet(graph, slate, previous_states, pipe, upwind_node, flash)? {
+    if let Some(gamma) = vapour_inlet(graph, slate, previous_states, eid, upwind_node, flash)? {
         if let Some(x_t) = x_t {
             let x_choke = specific_heat_ratio_factor(gamma) * x_t;
             if !x_choke.is_finite() || x_choke <= 0.0 {
@@ -2500,7 +2647,7 @@ fn fold_valve(
         graph,
         slate,
         previous_states,
-        pipe,
+        eid,
         upwind_node,
         (upwind, downwind_pressure),
         flash,
@@ -2520,7 +2667,7 @@ fn fold_valve(
                 graph,
                 slate,
                 previous_states,
-                pipe,
+                eid,
                 upwind_node,
                 (at, downwind_pressure),
                 flash,
@@ -2681,7 +2828,7 @@ fn valve_flashing(
     graph: &PlantGraph,
     slate: &Slate,
     previous_states: &NodeStates,
-    pipe: &Pipe,
+    eid: EdgeId,
     upwind_node: NodeId,
     (p_up, p_down): (f64, f64),
     flash: LineFlash<'_>,
@@ -2690,9 +2837,7 @@ fn valve_flashing(
     if gas_service || !flash.model.carries_vapour() {
         return Ok(None);
     }
-    let all_vapour = previous_states
-        .vapour
-        .get(&upwind_node)
+    let all_vapour = leaving_vapour(graph, &previous_states.vapour, upwind_node, eid)
         .is_some_and(|share| share.mass_fraction == 1.0);
     if !all_vapour {
         return Ok(None);
@@ -2706,7 +2851,7 @@ fn valve_flashing(
         graph,
         slate,
         previous_states,
-        pipe,
+        eid,
         upwind_node,
         (p_up, p_down - FLASHING_ONSET_BAND * p_up),
         flash,
@@ -3877,6 +4022,11 @@ fn report_holdups(
                 );
             }
             Capacitance::Vessel { .. } => {
+                // A separator's balance is of the gas its streams displace, not
+                // their mass: it has no mass residual to report (M92.3a).
+                if matches!(graph.node(nid).kind, NodeKind::Separator(_)) {
+                    continue;
+                }
                 if let Some(&p) = pressures.get(&nid) {
                     let term = accumulation(cap, p, dt.value()).0;
                     solution

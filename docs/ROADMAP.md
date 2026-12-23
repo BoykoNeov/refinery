@@ -12240,6 +12240,9 @@ pressurised two-phase drum), D14, D16.
   the published figure (B71), the slope an upper bound (B72); four of
   four mutations caught, every shipped plant byte-identical.
 - [ ] **M92.3** — the high-pressure separator (gas and liquid in one drum).
+  M92.3a, the drum in its working range, landed 2026-12-23 (DESIGN §89.5;
+  B11 closed in part, B73–B75 stated). M92.3b next: carry-over when full,
+  blow-through when dry (the user: the real behaviour), over today's halts.
 - [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
   plants, one per layout.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room

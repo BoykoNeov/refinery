@@ -536,6 +536,30 @@ pub enum NodeDef {
         #[serde(default)]
         composition: Option<BTreeMap<String, f64>>,
     },
+    /// A closed drum of gas and liquid at one pressure, a high-pressure
+    /// separator (M92.3a, docs/DESIGN.md §89.5). Only on `line_flash =
+    /// "equilibrium_with_gases"`. It declares a pressure AND a level: its
+    /// inventory is whatever oil and gas, in equilibrium at that pressure and
+    /// temperature, fill it so.
+    Separator {
+        area_m2: f64,
+        height_m: f64,
+        initial_level_m: f64,
+        /// Initial pressure [bar].
+        pressure_bar: f64,
+        temperature_c: f64,
+        /// The oil it starts with, liquid cuts only: what gas dissolves in it
+        /// and which cuts evaporate, the equilibrium says.
+        composition: Option<BTreeMap<String, f64>>,
+        /// The gas it starts with. Absent: the slate's one gas member; a slate
+        /// of several must say.
+        #[serde(default)]
+        gas_composition: Option<BTreeMap<String, f64>>,
+        /// The pipe the gas leaves by, by name. It starts at the drum.
+        gas_outlet: String,
+        /// The pipe the liquid leaves by, by name. It starts at the drum.
+        liquid_outlet: String,
+    },
     Pump {
         h0_m: f64,
         a: f64,

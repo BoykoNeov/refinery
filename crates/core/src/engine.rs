@@ -8,9 +8,10 @@ use crate::components::{Composition, Slate};
 use crate::energy::{self};
 use crate::error::SimError;
 use crate::graph::{
-    Actuator, ActuatorLimit, ControlAction, ControlLoop, ControlMode, ControlledValue, LeakRole,
-    LoopId, MeasuredVariable, MeasurementPoint, NodeId, NodeKind, PlantGraph, SetpointRange, Trip,
-    TripAction, TripDirection, TripId, TripReset, TripState, TubeState, WallState,
+    Actuator, ActuatorLimit, ControlAction, ControlLoop, ControlMode, ControlledValue, EdgeId,
+    LeakRole, LoopId, MeasuredVariable, MeasurementPoint, NodeId, NodeKind, PlantGraph,
+    SeparatorState, SetpointRange, Trip, TripAction, TripDirection, TripId, TripReset, TripState,
+    TubeState, WallState, SEPARATOR_FULL_SHARE,
 };
 use crate::snapshot::{
     CavitationSnapshot, ColumnDuty, ColumnOperation, Command, ComponentSnapshot, ControlSnapshot,
@@ -19,10 +20,11 @@ use crate::snapshot::{
     SupplyBoiling, TrayOperation, TripSnapshot, TripStop,
 };
 use crate::traits::{
-    BoilOffModel, EnthalpyModel, FlowSolver, HydraulicSolution, LineFlashModel, ReactionModel,
-    SeparationModel, ThermoModel,
+    BoilOffModel, DrumHold, DrumStep, EnthalpyModel, FlowSolver, HydraulicSolution, LineFlashModel,
+    ReactionModel, SeparationModel, ThermoModel,
 };
 use crate::units::*;
+use std::collections::BTreeMap;
 
 /// Inventory below which a tank has no meaningful temperature [kg].
 ///
@@ -64,6 +66,78 @@ const SWEPT_DENSITY_TOL: f64 = 1e-8;
 /// placeholder) and 4 on a boiling plant's later ticks (the flashing rundown); a tick that has not settled within this many is an `Err` with the
 /// last move in it, never a tick that silently reads stale states.
 const MAX_STATE_PASSES: u32 = 30;
+
+/// The pass from which a tick's re-solves are relaxed (M92.3a, docs/DESIGN.md
+/// §89.5; `RelaxedFlows`), on a plant that carries a gas in its oil and on no
+/// other: a boiling plant's slow ticks settle as they are. A plain re-solve
+/// settles only where a moved density moves the flows that mix it by less than
+/// itself; oil and hydrogen meeting at a junction ahead of a drum whose
+/// pressure gives way are past that.
+const RELAX_FROM_PASS: u32 = 10;
+
+/// Solves one tick may take in all once relaxed (M92.3a): `MAX_STATE_PASSES`
+/// twice over. Oil and hydrogen whose supply pressures are mismatched by tens
+/// of bar, meeting ahead of a drum's first tick, close by a factor of two to
+/// seven a pass and need up to some fifty.
+const MAX_RELAXED_PASSES: u32 = 2 * MAX_STATE_PASSES;
+
+/// How far a density may move between two relaxed re-solves and be settled
+/// (M92.3a). A flow solve is good to 1e-8 of a node's LARGEST flow, and at a
+/// junction of oil and hydrogen that is the oil's, some twenty to a hundred
+/// times the hydrogen that sets the mixture's volume: two solves of one plant
+/// give densities a few 1e-7 apart, and `SWEPT_DENSITY_TOL` asked for more than
+/// they hold. A flow moves with its density at most in proportion, so this
+/// leaves one part in a million of it.
+const RELAXED_DENSITY_TOL: f64 = 1e-6;
+
+/// The first relaxed pass's share of the step, before there are two passes to
+/// read one off, and the range Aitken's rule is held to.
+const FIRST_RELAXATION: f64 = 0.5;
+const RELAXATION_RANGE: (f64, f64) = (0.05, 1.5);
+
+/// The flows a tick's states are resolved from while its re-solves are relaxed
+/// (M92.3a, docs/DESIGN.md §89.5): `f̃ ← f̃ + θ·(f − f̃)`, `f` the last solve's.
+/// A blend of flows that balance at a node balances there too, so the states
+/// are mixes of real streams.
+///
+/// `θ` is Aitken's, the vector form of Irons & Tuck, "A version of the Aitken
+/// accelerator for computer iteration", Int. J. Numer. Methods Eng. 1 (1969)
+/// 275–277: `θ ← −θ·r₋·(r − r₋)/|r − r₋|²`, `r = f − f̃` and `r₋` the last one.
+struct RelaxedFlows {
+    flows: BTreeMap<EdgeId, f64>,
+    step: Option<(f64, BTreeMap<EdgeId, f64>)>,
+}
+
+impl RelaxedFlows {
+    fn move_toward(&mut self, solved: &BTreeMap<EdgeId, f64>) {
+        let gap: BTreeMap<EdgeId, f64> = solved
+            .iter()
+            .map(|(edge, flow)| (*edge, flow - self.flows.get(edge).copied().unwrap_or(*flow)))
+            .collect();
+        let theta = match &self.step {
+            None => FIRST_RELAXATION,
+            Some((theta, last)) => {
+                let (mut along, mut square) = (0.0, 0.0);
+                for (edge, now) in &gap {
+                    let before = last.get(edge).copied().unwrap_or(0.0);
+                    along += before * (now - before);
+                    square += (now - before) * (now - before);
+                }
+                let next = -theta * along / square;
+                if next.is_finite() {
+                    next.clamp(RELAXATION_RANGE.0, RELAXATION_RANGE.1)
+                } else {
+                    *theta
+                }
+            }
+        };
+        for (edge, gap) in &gap {
+            let flow = self.flows.entry(*edge).or_insert(solved[edge]);
+            *flow += theta * gap;
+        }
+        self.step = Some((theta, gap));
+    }
+}
 
 /// How far from full, or from empty, a gas pocket may land and still be full or
 /// empty (M55.1): the rounding of a sum of `fill_time/dt` equal steps, which lands
@@ -1646,11 +1720,13 @@ impl Engine {
         //    step 2b writes prescribed column draw flows back into it once the
         //    feed composition is known — the solver deliberately leaves those at
         //    zero (see `network::edge_flows`).
-        let resolve = |solution: &HydraulicSolution, earlier: Option<&energy::NodeStates>| {
+        let resolve_at = |solution: &HydraulicSolution,
+                          flows: &BTreeMap<EdgeId, f64>,
+                          earlier: Option<&energy::NodeStates>| {
             energy::resolve_node_states(
                 &self.graph,
                 &self.slate,
-                &solution.edge_mass_flow,
+                flows,
                 &solution.edge_dissipation,
                 self.reactions.as_ref(),
                 self.separation.as_ref(),
@@ -1665,6 +1741,9 @@ impl Engine {
                 &solution.draw_delivered,
                 dt,
             )
+        };
+        let resolve = |solution: &HydraulicSolution, earlier: Option<&energy::NodeStates>| {
+            resolve_at(solution, &solution.edge_mass_flow, earlier)
         };
         // 1a. Where the plant drifts, the first solve reads where the tick will
         //     end rather than where the last one did (M69.2, docs/DESIGN.md
@@ -1703,6 +1782,7 @@ impl Engine {
                 let mut passes = 1;
                 let mut hardest = solution.diagnostics.iterations;
                 let mut read: Option<energy::NodeStates> = None;
+                let mut relaxed: Option<RelaxedFlows> = None;
                 loop {
                     if !re_solve {
                         break;
@@ -1717,21 +1797,49 @@ impl Engine {
                         read.as_ref().unwrap_or(first_read),
                         &node_states,
                     )?;
-                    if change <= SWEPT_DENSITY_TOL {
+                    let settled = match relaxed {
+                        Some(_) => RELAXED_DENSITY_TOL,
+                        None => SWEPT_DENSITY_TOL,
+                    };
+                    if change <= settled {
                         break;
                     }
-                    if passes == MAX_STATE_PASSES {
+                    let most = match relaxed {
+                        Some(_) => MAX_RELAXED_PASSES,
+                        None => MAX_STATE_PASSES,
+                    };
+                    if passes == most {
                         return Err(SimError::Numerical(format!(
                             "the zero-volume nodes' densities did not settle within \
-                         {MAX_STATE_PASSES} re-solves of one tick: the last moved \
+                         {most} re-solves of one tick: the last moved \
                          {change:.3e} of itself"
                         )));
+                    }
+                    // Re-solves that have not settled by now are relaxed: the
+                    // next one reads a blend of what the last ones flowed. What
+                    // is accepted is still a solve whose own states, not the
+                    // blend's, are the ones it read.
+                    if let Some(relaxed) = relaxed.as_mut() {
+                        relaxed.move_toward(&solution.edge_mass_flow);
+                        node_states = resolve_at(&solution, &relaxed.flows, Some(&node_states))?;
                     }
                     let next = flow_solver.solve(&self.graph, &self.slate, &node_states, dt)?;
                     hardest = hardest.max(next.diagnostics.iterations);
                     let next_states = resolve(&next, Some(&node_states))?;
                     read = Some(std::mem::replace(&mut node_states, next_states));
-                    solution = next;
+                    let last = std::mem::replace(&mut solution, next);
+                    if passes >= RELAX_FROM_PASS
+                        && relaxed.is_none()
+                        && node_states
+                            .composition
+                            .values()
+                            .any(|c| c.holds_gas_and_liquid(&self.slate))
+                    {
+                        relaxed = Some(RelaxedFlows {
+                            flows: last.edge_mass_flow,
+                            step: None,
+                        });
+                    }
                     passes += 1;
                 }
                 solution.diagnostics.iterations = hardest;
@@ -2037,6 +2145,12 @@ impl Engine {
         // tick behind and `ṁ_v·dt` of mass sits in flight on every tick. Every
         // other edge in this loop debits and credits its endpoints from the same
         // flow inside one tick, and the vent is the only one that could not.
+        //
+        // A separator's new state waits here until the streams are published:
+        // its outlets are read off the state on the graph (M92.3a, docs/
+        // DESIGN.md §89.5), and every reader this tick must see the phases the
+        // solve sent out, not the ones they left behind.
+        let mut held_drums: Vec<(NodeId, SeparatorState)> = Vec::new();
         for nid in self.graph.holdup_evaluation_order()? {
             // Through `heat_load`, not off `heat_input` directly: that function
             // is the single owner of "how much heat enters this node", summing
@@ -2200,9 +2314,7 @@ impl Engine {
                     // the heat boils, and venting the arriving vapour as well
                     // would count it twice.
                     if let Some(share) =
-                        node_states
-                            .vapour
-                            .get(&energy::upwind_end(&self.graph, eid, flow))
+                        energy::edge_vapour_at(&self.graph, &node_states.vapour, eid, flow)
                     {
                         net_enthalpy += into_node * share.latent.value();
                     }
@@ -2220,6 +2332,14 @@ impl Engine {
                     }
                     inflow_mass_rate += into_node;
                 } else {
+                    // What a separator's gas carries out in the oil evaporated
+                    // into it (M92.3a, docs/DESIGN.md §89.5). A tank's outflow
+                    // is liquid.
+                    if let NodeKind::Separator(drum) = &self.graph.node(nid).kind {
+                        if let Some(share) = drum.leaving_vapour(eid) {
+                            net_enthalpy += into_node * share.latent.value();
+                        }
+                    }
                     outflow_mass_rate -= into_node;
                     for (rate, fraction) in
                         outflow_component_rate.iter_mut().zip(crossing.fractions())
@@ -2683,6 +2803,17 @@ impl Engine {
                 }
             }
 
+            if let NodeKind::Separator(drum) = &self.graph.node(nid).kind {
+                let drum = self.held_separator(
+                    nid,
+                    drum,
+                    [&inflow_component_rate, &outflow_component_rate],
+                    net_enthalpy + heat_input,
+                    dt,
+                )?;
+                held_drums.push((nid, drum));
+            }
+
             // The vent, written whole and written here — after the holdup update
             // it reports, which is why it is not step 2b′ where a column draw is
             // written (§14 fork 4). A draw needs the resolved FEED composition; a
@@ -2843,14 +2974,14 @@ impl Engine {
             // Its vapour is its upwind node's too, both fields from ONE
             // `VapourShare` (M53, docs/DESIGN.md §58): `None` on every edge of a
             // plant without the model, as it was before.
-            let share = node_states
-                .vapour
-                .get(&energy::upwind_end(&self.graph, eid, flow))
-                .copied();
+            let share = energy::edge_vapour_at(&self.graph, &node_states.vapour, eid, flow);
             let stream = &mut self.graph.pipe_mut(eid).stream;
             stream.composition = upwind;
             stream.vapour_fraction = share.map(|v| v.mass_fraction);
             stream.latent = share.map(|v| v.latent);
+        }
+        for (nid, drum) in held_drums {
+            self.graph.node_mut(nid).kind = NodeKind::Separator(Box::new(drum));
         }
         // 3b′. A column's relief line carries a vapour (M75.3.2, docs/DESIGN.md
         //      §80.6): its latent heat per kilogram, `heat/ṁ − cp·(T − T_REF)`,
@@ -2906,6 +3037,16 @@ impl Engine {
             // same way a tank's does — through `Pⁿ = m/C`, which is BOTH the
             // accumulation term's datum and the seed. A NaN there would not merely
             // propagate, it would make the residual meaningless.
+            if let NodeKind::Separator(drum) = &node.kind {
+                if !drum.mass.is_finite()
+                    || !drum.temperature.is_finite()
+                    || !drum.contents.pressure.is_finite()
+                {
+                    return Err(SimError::NonFiniteState {
+                        location: format!("separator '{}'", node.name),
+                    });
+                }
+            }
             if let NodeKind::Vessel(vessel) = &node.kind {
                 if !vessel.mass.is_finite() || !vessel.temperature.is_finite() {
                     return Err(SimError::NonFiniteState {
@@ -4507,6 +4648,11 @@ impl Engine {
                         NodeKind::Tank(tank) => tank.water_level(&self.slate).map(|h| h.value()),
                         _ => None,
                     },
+                    // The drum's own state — see `NodeSnapshot::separator_level_m`.
+                    separator_level_m: match &n.kind {
+                        NodeKind::Separator(drum) => Some(drum.level().value()),
+                        _ => None,
+                    },
                     // The last sweep's, absent before the first tick and on
                     // every node that is not a furnace — see
                     // `NodeSnapshot::flue_loss_w`.
@@ -4724,6 +4870,112 @@ impl Engine {
         &self.node_states
     }
 
+    /// A separator's end-of-tick state (M92.3a, docs/DESIGN.md §89.5): each
+    /// component's mass moved by what arrived and what left, each stream at
+    /// its own composition, and the whole re-flashed in the drum's volume.
+    ///
+    /// `rates` are what arrived and what left, per component [kg/s]; `heat`
+    /// [W] the streams' enthalpy, net, latent heat included, plus any fire's.
+    ///
+    /// # Errors
+    /// `SimError::Numerical`, naming the drum, when it runs out of liquid or
+    /// fills with it: what it then does — gas blown through the liquid valve,
+    /// liquid carried into the gas line — is not modelled yet (M92.3b).
+    fn held_separator(
+        &self,
+        id: NodeId,
+        drum: &SeparatorState,
+        [inflow, outflow]: [&[f64]; 2],
+        heat: f64,
+        dt: Seconds,
+    ) -> Result<SeparatorState, SimError> {
+        let name = self.graph.node(id).name.as_str();
+        let dry = || {
+            SimError::Numerical(format!(
+                "separator '{name}' has run out of liquid: its gas would now blow through the \
+                 liquid outlet '{}', which is not modelled yet (docs/DESIGN.md §89.5)",
+                self.graph.pipe(drum.liquid_outlet).name
+            ))
+        };
+        let full = |share: f64| {
+            SimError::Numerical(format!(
+                "separator '{name}' is full: its liquid takes {:.1} % of the drum, past the \
+                 {:.0} % that leaves its gas outlet clear, and would now carry over into '{}', \
+                 which is not modelled yet (docs/DESIGN.md §89.5)",
+                100.0 * share,
+                100.0 * SEPARATOR_FULL_SHARE,
+                self.graph.pipe(drum.gas_outlet).name
+            ))
+        };
+        // The liquid outlet draws what the drum held at the start of the tick.
+        let (from, _) = self.graph.endpoints(drum.liquid_outlet);
+        let along = self.graph.pipe(drum.liquid_outlet).stream.mass_flow.value();
+        let drawn = if from == id { along } else { -along };
+        if drawn * dt.value() >= drum.contents.liquid.mass.value() {
+            return Err(dry());
+        }
+        let mut masses = energy::starved_holdup_weights(
+            &drum.composition,
+            drum.mass.value(),
+            inflow,
+            outflow,
+            dt.value(),
+        );
+        for (c, mass) in masses.iter_mut().enumerate() {
+            // Each member's own books: past empty by rounding alone.
+            let held = drum.composition.fractions()[c] * drum.mass.value();
+            *mass = checked_holdup_mass(
+                &format!("separator '{name}''s {}", self.slate.get(c).name),
+                held,
+                *mass,
+                held + (inflow[c] + outflow[c]) * dt.value(),
+                0.0,
+            )?;
+        }
+        let mass: f64 = masses.iter().sum();
+        let held_enthalpy = drum.mass.value()
+            * self
+                .enthalpy
+                .specific_enthalpy(&self.slate, &drum.composition, drum.temperature)?
+                .value()
+            + drum.contents.gas.mass.value() * drum.contents.gas_latent.value();
+        let hold = self
+            .line_flash
+            .hold_drum(
+                &self.slate,
+                &DrumStep {
+                    masses: &masses,
+                    volume: drum.volume(),
+                    enthalpy: held_enthalpy + heat * dt.value(),
+                    temperature: drum.temperature,
+                    start: &drum.contents,
+                },
+                self.thermo.as_ref(),
+                self.enthalpy.as_ref(),
+            )
+            .map_err(|e| SimError::Numerical(format!("separator '{name}': {e}")))?;
+        let (temperature, contents) = match hold {
+            DrumHold::Holds {
+                temperature,
+                contents,
+            } => (temperature, contents),
+            DrumHold::Dry => return Err(dry()),
+            DrumHold::Full => return Err(full(1.0)),
+        };
+        let held = SeparatorState {
+            mass: Kg(mass),
+            temperature,
+            composition: Composition::from_weights(&masses)?,
+            contents,
+            ..drum.clone()
+        };
+        let share = held.level().value() / held.height.value();
+        if share >= SEPARATOR_FULL_SHARE {
+            return Err(full(share));
+        }
+        Ok(held)
+    }
+
     /// The LAST tick's hydraulic solution, as the engine finished it (draw and
     /// vent flows written in). `None` before the first tick.
     ///
@@ -4781,7 +5033,7 @@ fn cavitation_subject(kind: &NodeKind) -> bool {
         // already in that state — `crude_column`'s naphtha tank sits at 0.30× its
         // own bubble pressure — so without this the criterion would fire on them
         // and report a boiling product tank as a cavitating pump.
-        NodeKind::Tank(_) | NodeKind::Vessel(_) => false,
+        NodeKind::Tank(_) | NodeKind::Vessel(_) | NodeKind::Separator(_) => false,
         // Gas service only, enforced at load (M59.1, docs/DESIGN.md §64): a
         // compressor and a bed's hydrogen pass carry no liquid to boil.
         NodeKind::Compressor { .. } | NodeKind::BedHydrogen { .. } => false,

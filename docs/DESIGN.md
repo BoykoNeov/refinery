@@ -34918,3 +34918,112 @@ moved code (the bed's wall fire, `bed_fire`; the pass's demand,
 `uptake_demand`) was moved first and alone, and every shipped plant (79)
 stayed byte-identical on both solvers; so did the whole slice. FULL tier
 1 551 passed.
+
+### 89.5 M92.3a — the high-pressure separator, in its working range (2026-12-23)
+
+Closes the in-range part of ledger row **B11** (a pressurised holdup of gas
+AND liquid that cannot vent). A plant on `line_flash =
+"equilibrium_with_gases"` may now hold `type = "separator"`: a closed drum
+whose level and pressure are both states. **The user's answer (2026-12-23) to
+the plan's question, what the drum does full or dry: the real behaviour** —
+liquid carried over into the gas line, gas blown through the liquid valve.
+It is M92.3b. Until then either end halts the run and names the drum and the
+pipe.
+
+**One inventory, everything else derived** (`NodeKind::Separator`,
+`SeparatorState`). The drum integrates each member's mass and its enthalpy;
+its pressure, level and two phases are what that inventory comes to in the
+drum's fixed volume, `V_liquid(T, P) + V_gas(T, P) = area × height`, found by
+flashing it (`LineFlashModel::hold_drum`: a bracketed secant on `ln P` inside
+one on `T`). The gas space holds hydrogen and what oil evaporates into it; the
+liquid holds what hydrogen dissolves (Guo's law, §89.1, no volume of its own).
+
+**The energy balance is the first law for a rigid drum.** `dU = Σ ṁh·dt + Q·dt`
+with `U = H − P·V`. The engine's liquid enthalpy carries no `P/ρ`, in the drum
+or in a stream, so the liquid's share cancels and `ΔH = Σ ṁh·dt + Q·dt +
+V̄_gas·ΔP`, `V̄_gas` the tick's mean gas volume: rising liquid compresses the
+gas and warms it.
+
+**The outlets are named pipes.** `gas_outlet` and `liquid_outlet`; each carries
+its own phase at the drum's temperature, whatever the drum holds overall
+(`SeparatorState::leaving`). Every other pipe is a feed and must end at the
+drum; run backwards it draws gas, its nozzle being in the gas space. A third
+outgoing pipe is refused. The drum's new state is written to the graph only
+after the streams are published, so all of a tick's readers see the phases the
+solve sent out.
+
+**In the flow solve the drum is a capacitive node that balances volume.** A
+vessel's balance is `Σ ṁ = C·ΔP/dt`. Here a kilogram of oil pushes the pressure
+about a hundredth as far as one of gas, so each stream counts by the gas it
+displaces, `v·ρ_gas` (`CompiledEdge::shares`): 1 for the gas leaving, about
+0.01 for the liquid leaving, in between for a feed of both. `C` is the gas
+space's. Everywhere else the shares are 1 and the arithmetic is unchanged.
+
+**The file declares a pressure and a level**, and the oil's composition; how
+much hydrogen that takes, dissolved and over it, is solved at load
+(`fill_drum`). The gas is the slate's one gas member, or `gas_composition`.
+
+**What the solvers needed.** The first test plant ran after three fixes, and a
+sweep of starts (two supplies at 121–150 bar, ticks of 0.1–2 s, levels of
+0.3–5 m, both solvers, with a fixed-pressure destination in the drum's place
+as the control; 180 runs of 40 ticks) then showed 76 of them stopping. The
+control needed up to 25 of the 30 re-solves a tick may take: the weakness was
+the engine's, and the drum's soft pressure took it past the limit. Now 162 run
+through, 14 end full or dry by name, and 4 still refuse (row B75). In order:
+
+- *a gas at its dew point is a gas to a valve* (`GAS_HAZE_SHARE`, 1e-3): a few
+  hundred pascals condense 1e-7 of a separator's gas, and "not exactly all
+  vapour" moved its valve to the two-phase law, whose pressure evaporated it
+  again, for ever. Only for a stream that holds a gas member;
+- *the flash closes no nearer than β's own last digit lets it*: near β = 1 one
+  rounding of β moves the heavy cuts by 1e-10, and K went round three values;
+- *re-solves are relaxed from the tenth on* (`RelaxedFlows`, Aitken's rule on
+  the flows), on plants that carry a gas in their oil and no other; they may
+  then take 60, and a density is settled at 1e-6, since the solve's 1e-8 of the
+  OIL's flow is a few 1e-7 of the hydrogen's, which sets the volume;
+- *the game solver*: a group's balances are weighted so that the flows inside
+  it cancel (`member_weights`, on the pipes' declared directions), and on a
+  plant with a separator every node and group is solved on its bracket, for the
+  feed's density jumps eightyfold where it turns round.
+
+**A slip caught by the corpus**: the relaxation first ran on every plant, on
+the strength of a comment that none takes more than 8 re-solves.
+`crude_unit_stripped` on the game solver takes more, and moved. Hence the
+condition on the gas.
+
+**What it leaves out**, each stated:
+
+- the solved pressure and the flashed one differ a little, the solve holding
+  `C` and the shares at the tick's start and leaving out the dissolved gas's
+  part of `C`: 41 Pa of 120 bar settled, 1.1 kPa on the test plant's first
+  tick. It does not accumulate: each tick starts from the flashed one;
+- the liquid's own head (some 0.2 bar over 2 m) is not added at its outlet;
+- the two phases are in equilibrium at once and part perfectly (no mist, no
+  gas bubbles carried under); `SEPARATOR_FULL_SHARE`, 95 %, is the engine's
+  choice of full.
+
+**Checked** (`scenarios/tests/separator_reference.rs`, an inline plant: oil and
+hydrogen from two supplies into a 15 m³ drum at 120 bar and 65 °C; and
+`gas_line_flash.rs`'s unit tests):
+
+- **the hand calculation**: a drum of gas oil under a gas that dissolves in
+  nothing: its masses at load, its rise when heated sealed (the gas at
+  `c_v`), its warming by `P̄·ΔV` when oil is pumped in; in the plant,
+  `P = nRT/V_gas` every tick to 1e-9;
+- **the books**, both solvers, 90 ticks through a start, the gas valve opened
+  and a 5 MW fire: each member to 1e-9 of the drum's mass, the first law to
+  1e-7 of its enthalpy; depressuring, the dissolved hydrogen falls with the
+  pressure (Henry) to 1 %;
+- **the level loop** brings 1.5 m to 2 m and holds it; the solvers agree there
+  to 1e-6, and to 1e-5 after 20 ticks from six mismatched starts;
+- a filled drum holds itself over 300–600 K, 5–180 bar, 1–94 % liquid; a hole
+  in either outlet leaks that outlet's phase; a trip may watch the level;
+  both halts, and the loader's refusals, by name; two runs alike to the bit.
+
+**Mutations**, twelve, against `separator_reference::` and the flash's unit
+tests: no `V·dP`; the gas's latent heat left out of the held heat; the
+liquid's volume ignored; the outflow's latent heat not debited; the outlets
+swapped; the liquid, then the feed, counted by its mass in the drum's balance;
+its share left out of Newton's slope; no haze; no relaxation; no dry check;
+full at the brim. Twelve of twelve caught. Every shipped plant (79) stayed
+byte-identical on both solvers.

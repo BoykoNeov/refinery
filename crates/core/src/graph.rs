@@ -11,6 +11,7 @@
 use crate::components::{Composition, Slate};
 use crate::error::SimError;
 use crate::stream::Stream;
+use crate::traits::VapourShare;
 use crate::units::*;
 use petgraph::stable_graph::{EdgeIndex, NodeIndex, StableDiGraph};
 use serde::{Deserialize, Serialize};
@@ -114,6 +115,14 @@ pub enum NodeKind {
     /// believe the model uses something it does not — the argument that keeps a
     /// "gas Cv" out of M5.4. A fire still reaches it through `Node::heat_input`.
     Vessel(VesselState),
+    /// A closed drum holding gas AND liquid at one pressure (M92.3a,
+    /// docs/DESIGN.md §89.5): a hydrocracker's high-pressure separator. Its
+    /// liquid's level and its gas's pressure are both states; what arrives is
+    /// flashed with what it holds; the gas leaves by one named pipe, the
+    /// liquid by another. Hydraulically a capacitive node, as `Vessel` is,
+    /// whose capacitance is its gas space's and whose balance counts each
+    /// stream by the gas it displaces.
+    Separator(Box<SeparatorState>),
     /// Centrifugal pump: head curve H(Q) = h0 - a·Q² (Q in m³/s, H in m).
     Pump {
         h0: Meter,
@@ -1649,6 +1658,109 @@ pub struct PumpSuction {
     /// it. The solve this tick reads it; the engine moves it between ticks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bubble_pressure: Option<Pascal>,
+}
+
+/// One phase of what a separator holds (M92.3a, docs/DESIGN.md §89.5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrumPhase {
+    pub mass: Kg,
+    pub composition: Composition,
+    /// The phase's density at the drum's temperature and pressure [kg/m³].
+    pub density: KgPerM3,
+}
+
+/// What a separator's inventory IS at its temperature in its fixed volume
+/// (M92.3a, docs/DESIGN.md §89.5): its pressure and its two phases, in
+/// equilibrium. Derived whole from the inventory by one flash
+/// (`LineFlashModel::hold_drum`), never integrated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrumContents {
+    pub pressure: Pascal,
+    /// The gas space's contents: the gas, and the cuts evaporated into it.
+    pub gas: DrumPhase,
+    /// The liquid, with the gas dissolved in it.
+    pub liquid: DrumPhase,
+    /// Latent heat the gas space's evaporated cuts carry, per kilogram of the
+    /// GAS PHASE [J/kg] (`VapourShare::latent` of the stream leaving the top).
+    pub gas_latent: JPerKg,
+    /// `VapourShare::liquid_equivalent` of the stream leaving the top [K].
+    pub gas_liquid_equivalent: Kelvin,
+}
+
+impl DrumContents {
+    /// The volume the liquid stands in [m³].
+    pub fn liquid_volume(&self) -> CubicMeter {
+        self.liquid.mass / self.liquid.density
+    }
+
+    /// The volume left to the gas [m³].
+    pub fn gas_volume(&self) -> CubicMeter {
+        self.gas.mass / self.gas.density
+    }
+}
+
+/// The share of a separator's volume its liquid may take before the drum
+/// counts as FULL [-] (M92.3a, docs/DESIGN.md §89.5): the engine's choice, the
+/// room a top nozzle and its demister need. Until carry-over is modelled
+/// (M92.3b) a full drum halts the run by name.
+pub const SEPARATOR_FULL_SHARE: f64 = 0.95;
+
+/// A separator's inventory. See `NodeKind::Separator`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SeparatorState {
+    /// Cross-section [m²]; the level is the liquid's volume over it.
+    pub area: SquareMeter,
+    /// Inside height [m]. `area × height` is the volume the two phases share.
+    pub height: Meter,
+    /// Everything held, both phases [kg].
+    pub mass: Kg,
+    pub temperature: Kelvin,
+    /// The whole inventory's composition, both phases together.
+    pub composition: Composition,
+    /// The inventory's two phases and pressure, as last flashed.
+    pub contents: DrumContents,
+    /// The pipe the gas leaves by.
+    pub gas_outlet: EdgeId,
+    /// The pipe the liquid leaves by.
+    pub liquid_outlet: EdgeId,
+}
+
+impl SeparatorState {
+    pub fn volume(&self) -> CubicMeter {
+        CubicMeter(self.area.value() * self.height.value())
+    }
+
+    /// The liquid's level [m].
+    pub fn level(&self) -> Meter {
+        Meter(self.contents.liquid_volume().value() / self.area.value())
+    }
+
+    /// `C = dm/dP = V_gas·M̄/(R·T)` [kg/Pa], the gas space's, written as its
+    /// mass over its pressure (an ideal gas).
+    pub fn capacitance(&self) -> f64 {
+        self.contents.gas.mass.value() / self.contents.pressure.value()
+    }
+
+    /// The phase that leaves by `edge`: the liquid by its outlet, the gas by
+    /// every other pipe. A feed pipe run backwards draws gas: its nozzle opens
+    /// into the gas space.
+    pub fn leaving(&self, edge: EdgeId) -> &DrumPhase {
+        if edge == self.liquid_outlet {
+            &self.contents.liquid
+        } else {
+            &self.contents.gas
+        }
+    }
+
+    /// The vapour share of the stream that leaves by `edge`: all vapour, or
+    /// none from the liquid outlet.
+    pub fn leaving_vapour(&self, edge: EdgeId) -> Option<VapourShare> {
+        (edge != self.liquid_outlet).then_some(VapourShare {
+            mass_fraction: 1.0,
+            latent: self.contents.gas_latent,
+            liquid_equivalent: self.contents.gas_liquid_equivalent,
+        })
+    }
 }
 
 /// A capacitive gas vessel's inventory. See `NodeKind::Vessel`.
@@ -3738,6 +3850,18 @@ impl PlantGraph {
                 }
                 Ok(())
             }
+            (ControlledValue::Level { m }, NodeKind::Separator(s)) => {
+                let full = SEPARATOR_FULL_SHARE * s.height.value();
+                if !m.is_finite() || m.value() <= 0.0 || m.value() >= full {
+                    return Err(SimError::InvalidCommand(format!(
+                        "level setpoint {} m is outside separator '{}''s range (0, {full}) m: \
+                         empty of liquid at one end, full at the other",
+                        m.value(),
+                        self.node(node).name
+                    )));
+                }
+                Ok(())
+            }
             (ControlledValue::Level { .. }, _) => Err(SimError::InvalidCommand(format!(
                 "node '{}' is not a tank, so it has no level setpoint range",
                 self.node(node).name
@@ -3757,7 +3881,7 @@ impl PlantGraph {
             // setpoint of zero is a vacuum the ideal-gas relation cannot reach at
             // any finite mass, so a loop given one sits pinned at saturation
             // forever, which is exactly what a setpoint bound exists to prevent.
-            (ControlledValue::Pressure { pa }, NodeKind::Vessel(_)) => {
+            (ControlledValue::Pressure { pa }, NodeKind::Vessel(_) | NodeKind::Separator(_)) => {
                 if !pa.is_finite() || pa.value() <= 0.0 {
                     return Err(SimError::InvalidCommand(format!(
                         "pressure setpoint {} Pa on vessel '{}' is not a finite positive absolute \
@@ -3810,6 +3934,7 @@ impl PlantGraph {
                 ControlledValue::Temperature { k },
                 NodeKind::Tank(_)
                 | NodeKind::Vessel(_)
+                | NodeKind::Separator(_)
                 | NodeKind::Furnace { .. }
                 | NodeKind::Cooler { .. }
                 | NodeKind::WaterCooler { .. }
@@ -4051,6 +4176,19 @@ impl PlantGraph {
             (MeasuredVariable::Level, NodeKind::Tank(t)) => Ok(Some(ControlledValue::Level {
                 m: t.level(slate),
             })),
+            // A separator's level, pressure and temperature are states, exact
+            // from load, as a tank's and a vessel's are (M92.3a, §89.5).
+            (MeasuredVariable::Level, NodeKind::Separator(s)) => {
+                Ok(Some(ControlledValue::Level { m: s.level() }))
+            }
+            (MeasuredVariable::Pressure, NodeKind::Separator(s)) => {
+                Ok(Some(ControlledValue::Pressure {
+                    pa: s.contents.pressure,
+                }))
+            }
+            (MeasuredVariable::Temperature, NodeKind::Separator(s)) => {
+                Ok(Some(ControlledValue::Temperature { k: s.temperature }))
+            }
             (MeasuredVariable::Level, _) => Err(SimError::Scenario(format!(
                 "node '{}' is not a tank, so it has no level to control. A level names nothing on a \
                  vessel whose state IS pressure (docs/DESIGN.md §3a fork 2)",

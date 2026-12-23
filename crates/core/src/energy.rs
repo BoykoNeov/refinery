@@ -64,7 +64,7 @@ use crate::traits::{
     VapourShare,
 };
 use crate::units::{
-    JPerKgK, Kelvin, Kg, KgPerSec, Pascal, Seconds, Watt, WattPerKelvin, T_AMBIENT,
+    JPerKg, JPerKgK, Kelvin, Kg, KgPerSec, Pascal, Seconds, Watt, WattPerKelvin, T_AMBIENT,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -362,7 +362,7 @@ pub fn upwind_end(graph: &PlantGraph, edge: EdgeId, mass_flow: f64) -> NodeId {
 /// cannot be matched to this edge — all returned rather than indexed, so a
 /// sweep-ordering bug cannot panic (rule 5).
 pub fn edge_composition_at<'a>(
-    graph: &PlantGraph,
+    graph: &'a PlantGraph,
     separations: &'a BTreeMap<NodeId, Separation>,
     composition: &'a BTreeMap<NodeId, Composition>,
     edge: EdgeId,
@@ -384,8 +384,33 @@ pub fn edge_composition_at<'a>(
     Ok(Cow::Borrowed(feed))
 }
 
-/// The separation result `edge` carries out of `upwind`, or `None` when `upwind`
-/// is not a column.
+/// The vapour `edge` carries (M53, docs/DESIGN.md §58): its upwind node's
+/// share, or, out of a separator, its nozzle's (M92.3a, §89.5). `None` on a
+/// stream with none.
+pub fn edge_vapour_at(
+    graph: &PlantGraph,
+    vapour: &BTreeMap<NodeId, VapourShare>,
+    edge: EdgeId,
+    mass_flow: f64,
+) -> Option<VapourShare> {
+    leaving_vapour(graph, vapour, upwind_end(graph, edge, mass_flow), edge)
+}
+
+/// `edge_vapour_at` with the upwind node already picked.
+pub fn leaving_vapour(
+    graph: &PlantGraph,
+    vapour: &BTreeMap<NodeId, VapourShare>,
+    upwind: NodeId,
+    edge: EdgeId,
+) -> Option<VapourShare> {
+    match &graph.node(upwind).kind {
+        NodeKind::Separator(drum) => drum.leaving_vapour(edge),
+        _ => vapour.get(&upwind).copied(),
+    }
+}
+
+/// The separation result `edge` carries out of `upwind`, or a separator's
+/// phase (M92.3a), or `None` when `upwind` is neither.
 ///
 /// **The single owner of "which draw am I", for both fields at once.** A draw
 /// differs from its column in TWO ways — it carries a cut composition rather than
@@ -403,13 +428,19 @@ pub fn edge_composition_at<'a>(
 /// or if the edge cannot be matched to a draw — returned rather than indexed, so a
 /// sweep-ordering bug cannot panic (rule 5).
 fn column_draw_at<'a>(
-    graph: &PlantGraph,
+    graph: &'a PlantGraph,
     separations: &'a BTreeMap<NodeId, Separation>,
     upwind: NodeId,
     edge: EdgeId,
 ) -> Result<Option<(&'a Composition, Kelvin)>, SimError> {
-    let NodeKind::Column { draws, .. } = &graph.node(upwind).kind else {
-        return Ok(None);
+    let draws = match &graph.node(upwind).kind {
+        NodeKind::Column { draws, .. } => draws,
+        // A separator's outlets carry one phase each, at the drum's
+        // temperature (M92.3a, docs/DESIGN.md §89.5).
+        NodeKind::Separator(drum) => {
+            return Ok(Some((&drum.leaving(edge).composition, drum.temperature)))
+        }
+        _ => return Ok(None),
     };
     // A pumparound loop's first pipe carries its draw stage's liquid (M72.2,
     // docs/DESIGN.md §77.2), as a draw carries its cut.
@@ -865,6 +896,9 @@ pub fn boundary_composition(kind: &NodeKind, slate: &Slate) -> Option<Compositio
         // A capacitive vessel is inertial in both fields, exactly like a tank:
         // it holds an inventory whose composition its outflows carry.
         NodeKind::Vessel(vessel) => Some(vessel.composition.clone()),
+        // Its whole inventory's; its outlets carry a phase each
+        // (`column_draw_at`).
+        NodeKind::Separator(drum) => Some(drum.composition.clone()),
         NodeKind::Junction
         | NodeKind::Pump { .. }
         | NodeKind::Valve { .. }
@@ -908,6 +942,7 @@ pub fn boundary_temperature(kind: &NodeKind) -> Option<Kelvin> {
         // `network::compile_edge` evaluates an outflow edge's gas density at and
         // what `VesselState::capacitance` is stated at. One value, three readers.
         NodeKind::Vessel(vessel) => Some(vessel.temperature),
+        NodeKind::Separator(drum) => Some(drum.temperature),
         // Furnaces and coolers belong here, with the other zero-volume nodes:
         // `None` is what makes the sweep MIX their inflows and apply
         // `heat_load`. Returning `Some(..)` would compile and quietly make one
@@ -1297,8 +1332,8 @@ pub(crate) fn inflow_latent(
         return None;
     }
     let mut total = None;
-    for (_edge, upstream, into_node) in mixed_inflow_edges(graph, edge_mass_flow, node) {
-        if let Some(share) = vapour.get(&upstream) {
+    for (edge, upstream, into_node) in mixed_inflow_edges(graph, edge_mass_flow, node) {
+        if let Some(share) = leaving_vapour(graph, vapour, upstream, edge) {
             *total.get_or_insert(0.0) += into_node * share.latent.value();
         }
     }
@@ -1676,6 +1711,23 @@ pub fn resolve_node_states(
                     {
                         vapour.insert(id, share);
                     }
+                }
+                // A separator's own share is its gas space's, of all it holds;
+                // its outlets carry a phase each (`leaving_vapour`, M92.3a,
+                // docs/DESIGN.md §89.5).
+                if let NodeKind::Separator(drum) = kind {
+                    let mass_fraction = drum.contents.gas.mass.value() / drum.mass.value();
+                    let latent = mass_fraction * drum.contents.gas_latent.value();
+                    let held = enthalpy.specific_enthalpy(slate, &c, t)?.value() + latent;
+                    vapour.insert(
+                        id,
+                        VapourShare {
+                            mass_fraction,
+                            latent: JPerKg(latent),
+                            liquid_equivalent: enthalpy
+                                .temperature_from_enthalpy(slate, &c, held, 1.0)?,
+                        },
+                    );
                 }
                 // A tank holding free water sends its bottom layer out, not
                 // its inventory (M62.3, docs/DESIGN.md §67.3): seeded HERE, so

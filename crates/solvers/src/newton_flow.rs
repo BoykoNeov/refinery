@@ -579,8 +579,13 @@ fn assemble(
         let g = c.conductance(dp, eps);
         let si = idx.get(&c.src).copied();
         let ti = idx.get(&c.tgt).copied();
-        for end in [si, ti].into_iter().flatten() {
-            scale[end] = scale[end].max(mdot.abs());
+        // What the flow counts as in each end's balance: itself, but at a
+        // separator the gas it displaces (M92.3a, docs/DESIGN.md §89.5).
+        let [ws, wt] = c.shares;
+        for (end, share) in [(si, ws), (ti, wt)] {
+            if let Some(end) = end {
+                scale[end] = scale[end].max((mdot * share).abs());
+            }
         }
         // The relief opening's share of `∂ṁ/∂P_src`, which `g` cannot carry
         // because the branch froze the opening. Source column only.
@@ -590,9 +595,9 @@ fn assemble(
         let opening_term = mdot * c.relief_opening_log_slope + c.suction_share(dp, eps);
         if opening_term != 0.0 {
             if let Some(s) = si {
-                jac[s][s] -= opening_term;
+                jac[s][s] -= opening_term * ws;
                 if let Some(t) = ti {
-                    jac[t][s] += opening_term;
+                    jac[t][s] += opening_term * wt;
                 }
             }
         }
@@ -605,10 +610,10 @@ fn assemble(
             if share != 0.0 {
                 if let Some(u) = idx.get(&slope.upwind).copied() {
                     if let Some(s) = si {
-                        jac[s][u] -= share;
+                        jac[s][u] -= share * ws;
                     }
                     if let Some(t) = ti {
-                        jac[t][u] += share;
+                        jac[t][u] += share * wt;
                     }
                 }
             }
@@ -620,27 +625,27 @@ fn assemble(
                 if let Some(col) = column {
                     let term = mdot * k;
                     if let Some(s) = si {
-                        jac[s][col] -= term;
+                        jac[s][col] -= term * ws;
                     }
                     if let Some(t) = ti {
-                        jac[t][col] += term;
+                        jac[t][col] += term * wt;
                     }
                 }
             }
         }
         // R_src -= ṁ (outgoing), R_tgt += ṁ (incoming); J = −L.
         if let Some(s) = si {
-            r[s] -= mdot;
-            jac[s][s] -= g;
+            r[s] -= mdot * ws;
+            jac[s][s] -= g * ws;
             if let Some(t) = ti {
-                jac[s][t] += g;
+                jac[s][t] += g * ws;
             }
         }
         if let Some(t) = ti {
-            r[t] += mdot;
-            jac[t][t] -= g;
+            r[t] += mdot * wt;
+            jac[t][t] -= g * wt;
             if let Some(s) = si {
-                jac[t][s] += g;
+                jac[t][s] += g * wt;
             }
         }
     }

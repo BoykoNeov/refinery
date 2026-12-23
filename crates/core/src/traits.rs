@@ -8,12 +8,12 @@
 use crate::components::{Composition, Slate};
 use crate::error::SimError;
 use crate::graph::{
-    CascadeSpec, ColumnDraw, ControlAction, ControlledValue, EdgeId, HoldupState, NodeId,
-    PlantGraph,
+    CascadeSpec, ColumnDraw, ControlAction, ControlledValue, DrumContents, EdgeId, HoldupState,
+    NodeId, PlantGraph,
 };
 use crate::units::{
-    JPerKg, JPerKgK, JPerMol, Kelvin, Kg, KgPerM3, KgPerSec, Meter, Pascal, Seconds, Watt,
-    WattPerKelvin, WattPerPascal,
+    CubicMeter, JPerKg, JPerKgK, JPerMol, Kelvin, Kg, KgPerM3, KgPerSec, Meter, Pascal, Seconds,
+    Watt, WattPerKelvin, WattPerPascal,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1813,6 +1813,82 @@ pub trait LineFlashModel: Send {
     ) -> Result<Option<HeldSplit>, SimError> {
         Ok(None)
     }
+
+    /// A closed drum's end-of-tick state (M92.3a, docs/DESIGN.md §89.5): the
+    /// temperature, pressure and two phases at which its inventory fills its
+    /// volume and its energy balance closes. A model that carries no gas in a
+    /// liquid line holds no such drum; the loader refuses one there.
+    ///
+    /// # Errors
+    /// `SimError` when no state answers, or from a model with no such drum.
+    fn hold_drum(
+        &self,
+        _slate: &Slate,
+        _step: &DrumStep<'_>,
+        _thermo: &dyn ThermoModel,
+        _enthalpy: &dyn EnthalpyModel,
+    ) -> Result<DrumHold, SimError> {
+        Err(SimError::Scenario(format!(
+            "line flash '{}' holds no drum of gas and liquid (docs/DESIGN.md §89.5)",
+            self.name()
+        )))
+    }
+
+    /// A drum's inventory at load (M92.3a, docs/DESIGN.md §89.5): the masses
+    /// of `oil` and `gas` that, in equilibrium at `(temperature, pressure)`,
+    /// fill `volume` with `liquid_volume` of it liquid. Answers each slate
+    /// member's mass [kg] and the two phases.
+    ///
+    /// # Errors
+    /// As `hold_drum`.
+    #[allow(clippy::too_many_arguments)] // one argument per declared number
+    fn fill_drum(
+        &self,
+        _slate: &Slate,
+        _oil: &Composition,
+        _gas: &Composition,
+        _temperature: Kelvin,
+        _pressure: Pascal,
+        _volume: CubicMeter,
+        _liquid_volume: CubicMeter,
+        _thermo: &dyn ThermoModel,
+        _enthalpy: &dyn EnthalpyModel,
+    ) -> Result<(Vec<f64>, DrumContents), SimError> {
+        Err(SimError::Scenario(format!(
+            "line flash '{}' holds no drum of gas and liquid (docs/DESIGN.md §89.5)",
+            self.name()
+        )))
+    }
+}
+
+/// What `LineFlashModel::hold_drum` is asked (M92.3a, docs/DESIGN.md §89.5).
+#[derive(Debug, Clone, Copy)]
+pub struct DrumStep<'a> {
+    /// Each slate member's mass at the END of the tick [kg].
+    pub masses: &'a [f64],
+    pub volume: CubicMeter,
+    /// The inventory's enthalpy at the start of the tick plus what the tick's
+    /// streams and heat brought, net [J], on the saturated-liquid datum.
+    pub enthalpy: f64,
+    /// The start-of-tick temperature.
+    pub temperature: Kelvin,
+    /// The start-of-tick phases: their pressure and gas volume close the
+    /// energy balance, `H = enthalpy + V̄_gas·(P − P_start)`.
+    pub start: &'a DrumContents,
+}
+
+/// What a drum's inventory comes to (M92.3a, docs/DESIGN.md §89.5).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DrumHold {
+    /// Both phases, in equilibrium.
+    Holds {
+        temperature: Kelvin,
+        contents: DrumContents,
+    },
+    /// The liquid alone fills the volume, or no gas is left over it.
+    Full,
+    /// No liquid is left.
+    Dry,
 }
 
 /// How a column divides its feed among its draws — the separation seam.

@@ -511,6 +511,11 @@ pub struct NodeSnapshot {
     /// publish the bytes they did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_level_m: Option<f64>,
+    /// The liquid's level [m] in a separator, a closed drum of gas and liquid
+    /// (M92.3a, docs/DESIGN.md §89.5). Its pressure is `pressure_pa`, its two
+    /// phases the `contents` of its `kind`. **Absent** on every other node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separator_level_m: Option<f64>,
     /// A furnace's stack loss [W] over the last tick: the share of its duty
     /// that went up the flue rather than into its coil (M36, docs/DESIGN.md
     /// §40). `duty − flue_loss_w` is what the coil absorbed, so a frontend reads
