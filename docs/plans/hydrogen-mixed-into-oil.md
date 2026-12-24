@@ -277,9 +277,9 @@ and why, before changing it.
   (the user, 2026-12-24: it trips on liquid by default, as a real machine is
   protected; running on and taking damage is an option, toggled while the plant
   runs); **M92.4c** coolers on a mixed line, landed,
-  DESIGN §89.9; **M92.4d** the closed mixed loop on the game solver: both
-  plants are drafted (`tools/steptime/prototypes/m92_4/`, its README the
-  numbers) and settle on Newton, but a game-solver tick takes seconds;
+  DESIGN §89.9; **M92.4d** the closed mixed loop on the game solver, landed,
+  DESIGN §89.10: both plants, drafted in `tools/steptime/prototypes/m92_4/`,
+  now run on both solvers;
   **M92.4e** "mix, then heat"; **M92.4f** "heat, then mix". **ASK** with
   M92.4e: the purge story needs a product lighter than the slate's (its gas
   dissolves in the cold oil, the recycle staying 99.9 % hydrogen). No screen offers the compressor's three

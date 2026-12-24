@@ -358,7 +358,8 @@ fn the_mixed_bed_closes_its_books_heat_then_mix() {
 /// recurrence, the hydrogen consumed into the products, the heat of reaction
 /// anchored at the calibration's 390 °C (M92.2d), the exact step and
 /// the isenthalpic settle — tick 11 of the mix-then-heat plant, the inputs
-/// pinned so a change upstream of the bed shows here first.
+/// pinned so a change upstream of the bed shows here first (M92.4d's density
+/// table moved the flow 3e-12 of itself; the script was run again on it).
 #[test]
 fn the_bed_tick_matches_the_hand_calculation() {
     let mut engine = build(&mix_then_heat("newton", UPTAKE)).unwrap();
@@ -376,7 +377,7 @@ fn the_bed_tick_matches_the_hand_calculation() {
     close(bed_temperature(&a), 673.9398723008118, 1e-13, "start");
     close(
         into.stream.mass_flow.value(),
-        37.66247302184807,
+        37.6624730217301,
         1e-12,
         "mass",
     );
@@ -407,33 +408,33 @@ fn the_bed_tick_matches_the_hand_calculation() {
         1e-12,
         "factor",
     );
-    close(bed.residence_time_s.unwrap(), 512.0999339288213, 1e-12, "τ");
-    close(bed.reaction_heat_w.unwrap(), 3503226.518158679, 1e-10, "Q");
+    close(bed.residence_time_s.unwrap(), 512.0999339304254, 1e-12, "τ");
+    close(bed.reaction_heat_w.unwrap(), 3503226.51815704, 1e-10, "Q");
     close(
         bed.hydrogen_into_products_kg_s.unwrap(),
-        0.27459538731706457,
+        0.2745953873169361,
         1e-10,
         "consumed",
     );
     assert!(
-        (bed_temperature(&b) - 674.018995790479).abs() <= 1e-9,
+        (bed_temperature(&b) - 674.0189957904789).abs() <= 1e-9,
         "end"
     );
     assert!(
-        (bed.temperature_k - 673.9765651903958).abs() <= 1e-8,
+        (bed.temperature_k - 673.9765651903945).abs() <= 1e-8,
         "outlet"
     );
     assert!(
-        (bed.vapour_fraction.unwrap() - 0.17490113721928913).abs() <= 1e-10,
+        (bed.vapour_fraction.unwrap() - 0.1749011372195485).abs() <= 1e-10,
         "vapour share"
     );
-    close(latent(out), 39099.976460998645, 1e-9, "outlet latent");
+    close(latent(out), 39099.97646108642, 1e-9, "outlet latent");
     let hand = [
-        0.6755849260154716,
-        0.19789610529743878,
-        0.07708446116684681,
-        0.012288461935137327,
-        0.03714604558510549,
+        0.6755849260147379,
+        0.1978961052979454,
+        0.07708446116705672,
+        0.012288461935173916,
+        0.03714604558508606,
     ];
     for (c, (x, y)) in out
         .stream

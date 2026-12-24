@@ -12251,9 +12251,9 @@ pressurised two-phase drum), D14, D16.
   Anderson's, the game solver's group shifts damped). M92.4b, the
   recycle compressor, landed 2026-12-24 (DESIGN §89.8; the user: it trips on
   liquid by default, running on with damage a toggle). M92.4c, coolers on a
-  mixed line, landed the same day (§89.9). Next: M92.4d, the closed
-  loop made fast enough on the game solver (both plants are drafted and settle
-  on Newton); then M92.4e and M92.4f, the two plants, and the compressor's keys
+  mixed line, landed the same day (§89.9). M92.4d, the closed
+  loop made fast enough on the game solver, landed the same day (§89.10; B79
+  closed). Next: M92.4e and M92.4f, the two plants (both drafted), and the compressor's keys
   on a screen.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room
   and the five stories measured again).

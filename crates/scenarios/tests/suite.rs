@@ -137,6 +137,8 @@ mod gas_liquid_cooler;
 mod gas_liquid_furnace;
 #[path = "gas_liquid_line_reference.rs"]
 mod gas_liquid_line_reference;
+#[path = "gas_liquid_loop.rs"]
+mod gas_liquid_loop;
 #[path = "gas_lock_reference.rs"]
 mod gas_lock_reference;
 #[path = "gas_pocket_reference.rs"]

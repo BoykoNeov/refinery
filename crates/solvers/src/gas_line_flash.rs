@@ -38,7 +38,9 @@ use refinery_core::units::{
 };
 
 use crate::flash::FlashResult;
-use crate::line_flash::{rachford_rice, safeguarded_root, temperature_root, EquilibriumLineFlash};
+use crate::line_flash::{
+    rachford_rice, safeguarded_root, EquilibriumLineFlash, TEMPERATURE_MAX_EVALUATIONS,
+};
 use crate::molar::MoleFractions;
 
 /// 0 °C on the kelvin scale: Guo's law is written in degrees Celsius.
@@ -64,6 +66,10 @@ const K_CLOSE: f64 = 1e-12;
 /// round left: a substitution that keeps 98 % of its error a round is closed in
 /// one step, and a slope read off rounding noise goes nowhere.
 const SECANT_REACH: f64 = 50.0;
+
+/// A mixed stream's energy balances within this share of the energies in it
+/// [-]: a few of an f64's spacings, the noise of the sums it is made of.
+const ENERGY_CLOSE: f64 = 1e-14;
 
 /// Steps a drum's pressure or its temperature may take before it is an `Err`
 /// (M92.3a). A backstop: from the last tick's state a drum takes 3–5 of each.
@@ -149,7 +155,7 @@ impl DissolvingGas {
                 }
             }
         }
-        (weight > 0.0).then(|| sum / weight)
+        (weight > 0.0).then_some(sum / weight)
     }
 }
 
@@ -166,6 +172,15 @@ struct MixedSplit {
     vapour_density: f64,
     /// The liquid's density [kg/m³], a dissolved gas taking no volume.
     liquid_density: f64,
+}
+
+/// What a flash's rounds write over, allocated once a flash (M92.4d).
+struct PhaseAmounts {
+    /// `x_c` and `y_c`, not yet normalised.
+    liquid: Vec<f64>,
+    vapour: Vec<f64>,
+    /// The K's of a stream with no never-dissolving gas.
+    finite_k: Vec<f64>,
 }
 
 /// Gas and liquid in one stream: `[fidelity] line_flash =
@@ -290,14 +305,20 @@ impl EquilibriumWithGases {
         let mut last: Option<(f64, f64)> = None;
         let mut substituted = true;
         let mut start = None;
+        let mut phases = PhaseAmounts {
+            liquid: vec![0.0; n],
+            vapour: vec![0.0; n],
+            finite_k: Vec::with_capacity(n),
+        };
+        let mut shares = vec![0.0; n];
         for _ in 0..DISSOLVING_MAX_ROUNDS {
             #[cfg(test)]
             tests::ROUNDS.with(|rounds| rounds.set(rounds.get() + 1));
             for (gas, kg, _) in &dissolving_k {
                 k[*gas] = *kg;
             }
-            let (beta, liquid, vapour) =
-                Self::rachford_rice_with_gases(z, &k, start, temperature, pressure)?;
+            let beta =
+                Self::rachford_rice_with_gases(z, &k, start, temperature, pressure, &mut phases)?;
             start = Some(beta);
             // `x_c = z_c/(1 − β + β·K_c)`: at the edge of condensing, and for a
             // cut whose own K is small, that sum is far below one, and β's last
@@ -313,13 +334,15 @@ impl EquilibriumWithGases {
             // Read each dissolving gas's K back from the liquid it gives.
             let mut moved = false;
             let alone = dissolving_k.len() == 1;
+            let total: f64 = phases.liquid.iter().sum();
+            debug_assert!(total > 0.0, "a liquid cut's x is positive at any β");
+            for (share, amount) in shares.iter_mut().zip(&phases.liquid) {
+                *share = amount / total;
+            }
             for entry in dissolving_k.iter_mut() {
                 let gas = self
                     .dissolving_law(entry.0)
                     .expect("listed from self.dissolving");
-                let total: f64 = liquid.iter().sum();
-                let shares: Vec<f64> = liquid.iter().map(|amount| amount / total).collect();
-                debug_assert!(total > 0.0, "a liquid cut's x is positive at any β");
                 let next = gas
                     .coefficient(&shares, shares[entry.0], temperature)
                     .map(|h| h / pressure.value());
@@ -369,8 +392,8 @@ impl EquilibriumWithGases {
             if !moved {
                 return Ok(FlashResult {
                     vapour_fraction: beta,
-                    liquid: MoleFractions::from_amounts(&liquid)?,
-                    vapour: MoleFractions::from_amounts(&vapour)?,
+                    liquid: MoleFractions::from_amounts(&phases.liquid)?,
+                    vapour: MoleFractions::from_amounts(&phases.vapour)?,
                 });
             }
         }
@@ -383,24 +406,25 @@ impl EquilibriumWithGases {
     }
 
     /// Rachford–Rice over finite K's, with each never-dissolving gas a `z/β`
-    /// term (Rachford & Rice, *Trans. AIME* 195 (1952)). Returns `β` and the
-    /// liquid's and vapour's compositions, not yet normalised (`x = z/(1 +
+    /// term (Rachford & Rice, *Trans. AIME* 195 (1952)). Returns `β`, and in
+    /// `phases` the liquid's and vapour's compositions, not yet normalised (`x = z/(1 +
     /// β(K − 1))`, `y = K·x`, a never-dissolving gas's `y = z/β`): at `β = 1`
     /// the liquid is the incipient dew, as `flash_on_the_line`'s. `start` is
     /// where the search begins, the last round's `β`; `None` the middle.
-    #[allow(clippy::type_complexity)]
     fn rachford_rice_with_gases(
         z: &[f64],
         k: &[Option<f64>],
         start: Option<f64>,
         temperature: Kelvin,
         pressure: Pascal,
-    ) -> Result<(f64, Vec<f64>, Vec<f64>), SimError> {
+        phases: &mut PhaseAmounts,
+    ) -> Result<f64, SimError> {
         let n = z.len();
         let gas_feed: f64 = (0..n).filter(|&c| k[c].is_none()).map(|c| z[c]).sum();
         let beta = if gas_feed <= 0.0 {
-            let finite: Vec<f64> = k.iter().map(|kc| kc.unwrap_or(1.0)).collect();
-            rachford_rice(z, &finite, start, temperature, pressure)?
+            phases.finite_k.clear();
+            phases.finite_k.extend(k.iter().map(|kc| kc.unwrap_or(1.0)));
+            rachford_rice(z, &phases.finite_k, start, temperature, pressure)?
         } else {
             let term = |c: usize, beta: f64| -> f64 {
                 match k[c] {
@@ -409,48 +433,43 @@ impl EquilibriumWithGases {
                 }
             };
             let objective = |beta: f64| -> f64 { (0..n).map(|c| term(c, beta)).sum() };
-            let rounding = |beta: f64| -> f64 {
-                n as f64 * f64::EPSILON * (0..n).map(|c| term(c, beta).abs()).sum::<f64>()
-            };
-            let slope = |beta: f64| -> f64 {
-                -(0..n)
-                    .map(|c| match k[c] {
+            let at = |beta: f64| -> (f64, f64, f64) {
+                let (mut value, mut slope, mut size) = (0.0, 0.0, 0.0);
+                for (zc, kc) in z.iter().zip(k) {
+                    let (term, steepness) = match kc {
                         Some(kc) => {
                             let denominator = 1.0 + beta * (kc - 1.0);
-                            z[c] * (kc - 1.0) * (kc - 1.0) / (denominator * denominator)
+                            (
+                                zc * (kc - 1.0) / denominator,
+                                zc * (kc - 1.0) * (kc - 1.0) / (denominator * denominator),
+                            )
                         }
-                        None => z[c] / (beta * beta),
-                    })
-                    .sum::<f64>()
+                        None => (zc / beta, zc / (beta * beta)),
+                    };
+                    value += term;
+                    slope += steepness;
+                    size += term.abs();
+                }
+                (value, -slope, n as f64 * f64::EPSILON * size)
             };
             // `f(z_gas) ≥ 0`: each finite term is at least `−z/(1 − z_gas)`,
             // and they sum to at least −1 against the gas's +1.
             if objective(1.0) >= 0.0 {
                 1.0
             } else {
-                safeguarded_root(
-                    &objective,
-                    &slope,
-                    &rounding,
-                    (gas_feed, 1.0),
-                    start,
-                    temperature,
-                    pressure,
-                )?
+                safeguarded_root(at, (gas_feed, 1.0), start, temperature, pressure)?
             }
         };
-        let mut liquid = vec![0.0; n];
-        let mut vapour = vec![0.0; n];
         for c in 0..n {
-            match k[c] {
+            (phases.liquid[c], phases.vapour[c]) = match k[c] {
                 Some(kc) => {
-                    liquid[c] = z[c] / (1.0 + beta * (kc - 1.0));
-                    vapour[c] = kc * liquid[c];
+                    let liquid = z[c] / (1.0 + beta * (kc - 1.0));
+                    (liquid, kc * liquid)
                 }
-                None => vapour[c] = z[c] / beta,
-            }
+                None => (0.0, z[c] / beta),
+            };
         }
-        Ok((beta, liquid, vapour))
+        Ok(beta)
     }
 
     /// The mixed flash at `(T, P)` in the numbers the settle and the density
@@ -580,18 +599,18 @@ impl EquilibriumWithGases {
         let low = enthalpy
             .temperature_from_enthalpy(slate, composition, target - all_boiled, 1.0)?
             .value();
-        let excess = |t: f64| -> Result<f64, SimError> {
+        // Every trial's flash is kept, so the one the search stops on is the
+        // answer's (M92.4d).
+        let excess = |t: f64| -> Result<(f64, (f64, MixedSplit)), SimError> {
             let split = self.split(slate, &feed, Kelvin(t), pressure, thermo)?;
             let sensible = enthalpy
                 .specific_enthalpy(slate, composition, Kelvin(t))?
                 .value();
-            Ok(sensible + split.latent - target)
+            Ok((sensible + split.latent - target, (sensible, split)))
         };
-        let temperature = temperature_root(low, liquid_equivalent.value(), excess)?;
-        let split = self.split(slate, &feed, Kelvin(temperature), pressure, thermo)?;
-        let sensible = enthalpy
-            .specific_enthalpy(slate, composition, Kelvin(temperature))?
-            .value();
+        let rounding = ENERGY_CLOSE * (target.abs() + all_boiled);
+        let (temperature, (sensible, split)) =
+            energy_root(low, liquid_equivalent.value(), rounding, excess)?;
         let latent = (target - sensible).max(0.0);
         let vapour = (split.mass_fraction > 0.0).then_some(VapourShare {
             mass_fraction: split.mass_fraction,
@@ -606,6 +625,67 @@ impl EquilibriumWithGases {
             split,
         ))
     }
+}
+
+/// The root of `excess` on `[low, high]`, increasing, with what `excess` read
+/// there: `temperature_root`'s search and its answers at the ends, stopped as
+/// soon as the energy balances within `rounding` [J/kg] (M92.4d, docs/DESIGN.md
+/// §89.10). That one closes its bracket to an f64, and half its flashes come
+/// after the balance is down to its own noise; boiling plants are anchored on
+/// it, so it stays theirs.
+fn energy_root<T>(
+    low: f64,
+    high: f64,
+    rounding: f64,
+    excess: impl Fn(f64) -> Result<(f64, T), SimError>,
+) -> Result<(f64, T), SimError> {
+    let (mut low, mut high) = (low, high);
+    let (mut high_excess, at_high) = excess(high)?;
+    if high_excess <= rounding {
+        return Ok((high, at_high));
+    }
+    let (mut low_excess, at_low) = excess(low)?;
+    if low_excess >= -rounding {
+        return Ok((low, at_low));
+    }
+    // Which end moved last: `-1` the low, `1` the high, `0` before the first.
+    let mut moved_last = 0i32;
+    let (mut width_two_ago, mut width_one_ago) = (high - low, high - low);
+    for _ in 0..TEMPERATURE_MAX_EVALUATIONS {
+        let width = high - low;
+        let secant = (low * high_excess - high * low_excess) / (high_excess - low_excess);
+        let inside = secant > low && secant < high;
+        let middle = if inside && width <= 0.5 * width_two_ago {
+            secant
+        } else {
+            0.5 * (low + high)
+        };
+        let (middle_excess, at_middle) = excess(middle)?;
+        if middle_excess.abs() <= rounding || width <= 2.0 * f64::EPSILON * high {
+            return Ok((middle, at_middle));
+        }
+        if middle_excess < 0.0 {
+            low = middle;
+            low_excess = middle_excess;
+            if moved_last == -1 {
+                high_excess *= 0.5;
+            }
+            moved_last = -1;
+        } else {
+            high = middle;
+            high_excess = middle_excess;
+            if moved_last == 1 {
+                low_excess *= 0.5;
+            }
+            moved_last = 1;
+        }
+        width_two_ago = width_one_ago;
+        width_one_ago = width;
+    }
+    Err(SimError::Numerical(format!(
+        "gas-and-liquid flash: the temperature search did not close [{low}, {high}] K within \
+         {TEMPERATURE_MAX_EVALUATIONS} evaluations"
+    )))
 }
 
 /// A drum's inventory flashed at one temperature and pressure.
@@ -1195,7 +1275,7 @@ impl LineFlashModel for EquilibriumWithGases {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The gas-and-liquid flash against `tools/steptime/prototypes/m92_1/
     //! hand_flash.py`, an independent hand calculation (plain bisection and
     //! substitution), and the three answers' boundaries.
@@ -1267,7 +1347,7 @@ mod tests {
     }
 
     /// Diesel and gas oil (the joined plant's cuts) and hydrogen.
-    fn slate() -> Slate {
+    pub(crate) fn slate() -> Slate {
         Slate::new(vec![
             cut("diesel", 300.0, 0.22, 850.0, 2500.0),
             cut("gas_oil", 380.0, 0.30, 900.0, 2400.0),
@@ -1289,7 +1369,7 @@ mod tests {
 
     /// Guo 2022's fits (mmc1.xlsx): diesel stands in as n-octadecane, gas oil
     /// as n-eicosane, each held at 150.05 °C, its hottest point in Fig. 2.
-    fn model() -> EquilibriumWithGases {
+    pub(crate) fn model() -> EquilibriumWithGases {
         let law = |a: f64, b: f64, c: f64| HenryLaw {
             a: Pascal(a * 1e6),
             b: Pascal(b * 1e6),
@@ -1309,7 +1389,7 @@ mod tests {
 
     /// 3.0 kg/s diesel, 11.5 kg/s gas oil, 2.06 kg/s hydrogen, as mass
     /// fractions.
-    fn feed() -> Composition {
+    pub(crate) fn feed() -> Composition {
         Composition::from_weights(&[3.0, 11.5, 2.06]).unwrap()
     }
 
@@ -1770,5 +1850,46 @@ mod tests {
         let ideal = masses[2] / 0.002016 * R_GAS * temperature.value() / 10.0;
         assert!((contents.pressure.value() / ideal - 1.0).abs() < 1e-9);
         assert!(contents.gas_latent.value() > 0.0);
+    }
+
+    /// The settle's search stops where the older one does (M92.4d, docs/
+    /// DESIGN.md §89.10): the temperature `temperature_root` closes on, over a
+    /// hydrocracker's range, in at most two thirds of its flashes.
+    #[test]
+    fn the_settle_stops_at_the_older_searchs_root() {
+        let (slate, model, feed) = (slate(), model(), feed());
+        let (thermo, enthalpy) = (TroutonThermo::new(), ConstantEnthalpy);
+        let moles = MoleFractions::from_mass(&feed, &slate).unwrap();
+        let h = |t: f64| {
+            enthalpy
+                .specific_enthalpy(&slate, &feed, Kelvin(t))
+                .unwrap()
+                .value()
+        };
+        let (mut ours, mut theirs) = (0u32, 0u32);
+        for le in [320.0, 450.0, 600.0, 700.0] {
+            for bar in [5.0, 40.0, 150.0] {
+                let pressure = Pascal(bar * 1e5);
+                let excess = |t: f64| -> Result<f64, SimError> {
+                    let split = model.split(&slate, &moles, Kelvin(t), pressure, &thermo)?;
+                    Ok(h(t) + split.latent - h(le))
+                };
+                let count = std::cell::Cell::new(0u32);
+                let old = crate::line_flash::temperature_root(250.0, le, |t| {
+                    count.set(count.get() + 1);
+                    excess(t)
+                })
+                .unwrap();
+                theirs += count.replace(0);
+                let (new, ()) = energy_root(250.0, le, ENERGY_CLOSE * 2e6, |t| {
+                    count.set(count.get() + 1);
+                    Ok((excess(t)?, ()))
+                })
+                .unwrap();
+                ours += count.get();
+                assert!((new - old).abs() < 1e-9, "{le} K, {bar} bar: {new} / {old}");
+            }
+        }
+        assert!(3 * ours <= 2 * theirs, "{ours} flashes against {theirs}");
     }
 }

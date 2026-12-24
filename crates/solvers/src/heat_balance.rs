@@ -5360,7 +5360,7 @@ fn sharp_split_molar_masses(
                 mass += take;
                 moles += take / slate.get(*c).molar_mass.value();
             }
-            (moles > 0.0).then(|| mass / moles)
+            (moles > 0.0).then_some(mass / moles)
         })
         .collect()
 }

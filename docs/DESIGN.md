@@ -35369,3 +35369,68 @@ meet, 5 parts in 10⁵.
 FULL tier 1 590 passed (its run found two test faults, mended and rerun with
 every mixed-stream test: an old refusal wording, and books taken on the flow that
 leaves the cooler); every shipped plant (79) byte-identical on both solvers.
+
+### 89.10 M92.4d — the closed loop on the game solver (2026-12-24)
+
+The two drafted M92.4 plants ran on Newton, but a game-solver tick took seconds
+(DEFERRED B79). **No physics was added.** What cost the time, in the order it
+was found, each measured before the next was touched:
+
+- **A stream's density is read off a table of its pressure** (`DensityTables`,
+  `network.rs`). A sweep tries several pressures at every node and each trial
+  flashed the stream anew; the memo of §61 is keyed on the pressure's last bit
+  and answers only a repeat. Now the flash answers at grid pressures 1/128 apart
+  in `ln P` (1.2 bar at 150), and a cubic through four of them answers between,
+  drawn through three numbers that move smoothly: `P·v_gas`, `v_liquid` and the
+  vapour's share. **The grid is fixed, not placed by the questions**, so the
+  answer is a function of the stream and the pressure alone, whatever was asked
+  before (rule 3). Where a phase appears or vanishes in the cell, two finer grids
+  (1/2048, 1/32768) are tried, then the flash itself: a separator's gas stands AT
+  its dew point, so its whole outlet line lives in such a cell. Within 5e-10 of
+  the flash, 2 to 200 bar. Streams of gas and oil only; a boiling stream with no
+  gas keeps §61's memo and its bits. Both solvers read it.
+- **A line search's trial compiles the flow alone** (`compile_edge_flow`): the
+  density slope, two more densities and two more branches an edge, was compiled
+  and thrown away. The same bits.
+- **On a plant with a separator, where every node is solved on its bracket, the
+  bracket is closed by a secant** (`secant_bracketed_step`: Illinois, a bisection
+  where it stalls), not by halving: one to three trials a node.
+- **The settle stops when the energy balances to rounding** (`energy_root`), and
+  answers with the flash it stopped on. It had closed its temperature to an f64
+  and then flashed once more.
+- **The flash itself**: Rachford–Rice reads its sum, slope and rounding in one
+  pass, and the rounds reuse their buffers. The same bits, boiling plants' too.
+- **A group's shift, halved while the sweeps stall (§89.7), is tried whole again
+  once it is down to 1/64.** Halved without end it vanished (1e-114), and with
+  pipes so wide that hardly any pressure is lost round the loop the sweeps alone
+  came 0.2 % nearer each: no answer in 5 000. Now 1 216 on the first tick.
+
+| release, 4-core container | game solver | Newton |
+|---|---|---|
+| start of the slice, first ticks | 1.8 s a tick over 20 | 44 ms a tick over 100 |
+| `hydrocracker_mixed`, 6 000 ticks | 2 min 56 s, 29 ms a tick | 5 ms a tick |
+| `hydrocracker_mixed_hot_gas`, 6 000 ticks | 4 min 4 s, 41 ms a tick | 4 ms a tick |
+
+After 20 minutes the two solvers stand 2e-8 apart in pressure, 5e-5 kg/s in
+flow and 4e-6 °C in the bed. The dearest thing left is the effluent cooler's zone
+rating (§67.13), some 350 settles a re-solve, which both solvers pay.
+
+**Checked**: the table against the flash, over three streams (a reactor's feed, a
+separator's gas, its oil), five temperatures and 156 pressures; the same bits
+whatever was asked before; no step at 580 grid pressures; the settle's root the
+older search's to 1e-9 K in two thirds of its flashes or fewer;
+`gas_liquid_loop.rs`, both drafts and both with wide pipes, the solvers within
+1e-6 in pressure. §89.4's bed, whose hand calculation starts from the engine's
+own flow, had its script run again on a flow 3e-12 off the old one: its
+residence time then agrees to 5e-15.
+
+**Mutations**: the cubic's weight; the gas's volume not over the
+pressure; the finer grids gone; the table keyed without the temperature; its
+pressures placed by the question; the shift never whole again; no bisection when
+the secant stalls; the settled full step not taken; the settle stopped early, and
+answered with a bracket's end. Ten of ten caught, three only once the tests were
+sharpened. An eleventh, the cell's ends not compared, is equivalent: the four
+nodes' own comparison refuses the same cells, some flashes later.
+
+FULL tier 1 601 passed; every shipped plant (79) byte-identical on both solvers (none
+carries gas and oil in one stream yet).

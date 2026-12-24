@@ -218,6 +218,14 @@ impl LineFlash<'_> {
         let Some(memo) = self.memo else {
             return answer(self.model);
         };
+        if self.model.carries_vapour() && composition.holds_gas_and_liquid(slate) {
+            // Read off the stream's table (M92.4d, `DensityTable`), but in the
+            // cell where a phase appears or vanishes: flashed, as below.
+            let read = self.tabulated(memo, slate, composition, liquid_equivalent, pressure);
+            if read.is_some() {
+                return Ok(read);
+            }
+        }
         let key = DensityMemo::key(composition, liquid_equivalent, pressure);
         if let Some(found) = memo.borrow_mut().recall(slate, &key) {
             return Ok(found);
@@ -225,6 +233,216 @@ impl LineFlash<'_> {
         let density = answer(self.model)?;
         memo.borrow_mut().remember(key, density);
         Ok(density)
+    }
+
+    /// A stream of gas and liquid's density at `pressure` off its table (M92.4d,
+    /// docs/DESIGN.md §89.10); `None` where the table does not answer.
+    ///
+    /// Off the coarsest grid whose cell round `pressure` holds one set of phases
+    /// from end to end. Every coarse pressure is on the finer grids too, and
+    /// every polynomial passes through its nodes, so the density has no step
+    /// from cell to cell, from grid to grid, nor into a flashed one.
+    fn tabulated(
+        &self,
+        memo: &RefCell<DensityMemo>,
+        slate: &Slate,
+        composition: &Composition,
+        liquid_equivalent: Kelvin,
+        pressure: Pascal,
+    ) -> Option<TwoPhaseDensity> {
+        let log_pressure = pressure.value().ln();
+        if !log_pressure.is_finite() {
+            return None;
+        }
+        let stream = memo.borrow_mut().open_table(
+            slate,
+            DensityMemo::stream_key(composition, liquid_equivalent),
+        );
+        TABLE_STEPS.iter().enumerate().find_map(|(grid, step)| {
+            let node = |at: i64| -> Option<TableNode> {
+                let place = (grid, at);
+                if let Some(found) = memo.borrow().tables.node(stream, place) {
+                    return found;
+                }
+                // A grid pressure the flash cannot answer is no node; the
+                // question itself is then put to the flash, whose refusal is
+                // the caller's.
+                let pressure = Pascal((at as f64 * step).exp());
+                let answered = self
+                    .model
+                    .density(
+                        slate,
+                        composition,
+                        liquid_equivalent,
+                        pressure,
+                        self.thermo,
+                        self.enthalpy,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|density| TableNode::new(density, pressure));
+                memo.borrow_mut().tables.remember(stream, place, answered);
+                answered
+            };
+            TableNode::read(node, log_pressure / step, pressure)
+        })
+    }
+}
+
+/// The spacings of a density table's pressures, in `ln P` (M92.4d): 0.8 % of the
+/// pressure, 1.2 bar at 150; and two finer ones, 73 mbar and 4.6 mbar there, for
+/// the cell in which a phase appears or vanishes. A separator's gas stands at
+/// its dew point, so its whole outlet line lives in such a cell. Powers of two:
+/// a coarse grid's pressures are the finer ones' to the bit.
+const TABLE_STEPS: [f64; 3] = [1.0 / 128.0, 1.0 / 2048.0, 1.0 / 32768.0];
+
+/// Which phases a stream holds at a table's pressure: a cubic is drawn only
+/// through nodes that agree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TablePhases {
+    Liquid,
+    Both,
+    Vapour,
+}
+
+/// A stream of gas and liquid at one grid pressure, in three numbers that move
+/// smoothly with `ln P` (the density itself does so less: the gas's volume goes
+/// as `1/P`).
+#[derive(Clone, Copy, Debug)]
+struct TableNode {
+    phases: TablePhases,
+    /// `[P·v_gas, v_liquid, q]`: the vapour's volume per kilogram of the whole
+    /// stream times the pressure [J/kg], the liquid's volume per kilogram of
+    /// the whole [m³/kg], the vapour's share of the mass [-].
+    values: [f64; 3],
+}
+
+impl TableNode {
+    fn new(density: TwoPhaseDensity, pressure: Pascal) -> Self {
+        let volume = 1.0 / density.mixture.value();
+        let phases = if density.vapour.value() <= 0.0 {
+            TablePhases::Liquid
+        } else if density.liquid_volume_share <= 0.0 {
+            TablePhases::Vapour
+        } else {
+            TablePhases::Both
+        };
+        Self {
+            phases,
+            values: [
+                (1.0 - density.liquid_volume_share) * volume * pressure.value(),
+                density.liquid_volume_share * volume,
+                density.vapour.value() * volume,
+            ],
+        }
+    }
+
+    /// The density at `pressure`, which stands `position` steps up a grid of
+    /// `node`s: through the first four round it that hold the same phases,
+    /// centred on its cell, else reaching to one side. `None` where its own
+    /// cell's ends do not agree, or no four do.
+    fn read(
+        node: impl Fn(i64) -> Option<Self>,
+        position: f64,
+        pressure: Pascal,
+    ) -> Option<TwoPhaseDensity> {
+        let cell = position.floor() as i64;
+        let (left, right) = (node(cell)?, node(cell + 1)?);
+        if left.phases != right.phases {
+            return None;
+        }
+        [cell - 1, cell, cell - 2].into_iter().find_map(|first| {
+            let mut nodes = [left; 4];
+            for (at, slot) in (first..).zip(nodes.iter_mut()) {
+                *slot = node(at).filter(|found| found.phases == left.phases)?;
+            }
+            Self::between(&nodes, position - first as f64, pressure)
+        })
+    }
+
+    /// The density at `pressure`, `offset` steps past the first of four
+    /// neighbouring nodes: Lagrange's cubic through each number. `None` where it
+    /// leaves the numbers' own range, which the flash then answers.
+    fn between(nodes: &[Self; 4], offset: f64, pressure: Pascal) -> Option<TwoPhaseDensity> {
+        let (a, b, c, d) = (offset, offset - 1.0, offset - 2.0, offset - 3.0);
+        let weights = [
+            -b * c * d / 6.0,
+            a * c * d / 2.0,
+            -a * b * d / 2.0,
+            a * b * c / 6.0,
+        ];
+        let read = |i: usize| -> f64 {
+            nodes
+                .iter()
+                .zip(weights)
+                .map(|(node, weight)| node.values[i] * weight)
+                .sum()
+        };
+        let (gas, liquid, share) = match nodes[0].phases {
+            TablePhases::Liquid => (0.0, read(1), 0.0),
+            TablePhases::Both => (read(0) / pressure.value(), read(1), read(2)),
+            TablePhases::Vapour => (read(0) / pressure.value(), 0.0, 1.0),
+        };
+        let volume = gas + liquid;
+        let sound = gas >= 0.0 && liquid >= 0.0 && (0.0..=1.0).contains(&share);
+        (sound && volume > 0.0 && volume.is_finite()).then_some(TwoPhaseDensity {
+            mixture: KgPerM3(1.0 / volume),
+            liquid_volume_share: liquid / volume,
+            vapour: KgPerM3(share / volume),
+        })
+    }
+}
+
+/// A pressure of a density table: which of `TABLE_STEPS`, and how many of its
+/// steps up.
+type GridPlace = (usize, i64);
+
+/// One stream's table: each grid pressure asked, and `None` where the flash had
+/// no answer there.
+type StreamTable = BTreeMap<GridPlace, Option<TableNode>>;
+
+/// The tables of one solve's streams (M92.4d), found by
+/// `DensityMemo::stream_key`.
+#[derive(Default)]
+struct DensityTables {
+    /// Where in `tables` each stream's stands.
+    streams: BTreeMap<Vec<u64>, usize>,
+    tables: Vec<StreamTable>,
+    /// Nodes held, over all of them.
+    nodes: usize,
+}
+
+/// Nodes a stream's table may carry into the next solve: a stream that never
+/// changes while its pressure wanders starts afresh past it.
+const TABLE_CARRIED: usize = 256;
+
+impl DensityTables {
+    /// `stream`'s table, opened empty or with what `previous` held for it.
+    fn open(&mut self, stream: Vec<u64>, previous: &mut Self) -> usize {
+        if let Some(at) = self.streams.get(&stream) {
+            return *at;
+        }
+        let carried = previous
+            .streams
+            .get(&stream)
+            .map(|at| std::mem::take(&mut previous.tables[*at]))
+            .filter(|table| table.len() <= TABLE_CARRIED)
+            .unwrap_or_default();
+        self.nodes += carried.len();
+        self.tables.push(carried);
+        let at = self.tables.len() - 1;
+        self.streams.insert(stream, at);
+        at
+    }
+
+    fn node(&self, table: usize, place: GridPlace) -> Option<Option<TableNode>> {
+        self.tables[table].get(&place).copied()
+    }
+
+    fn remember(&mut self, table: usize, place: GridPlace, node: Option<TableNode>) {
+        if self.nodes < DENSITY_MEMO_CAPACITY && self.tables[table].insert(place, node).is_none() {
+            self.nodes += 1;
+        }
     }
 }
 
@@ -262,6 +480,11 @@ pub struct DensityMemo {
     slate: Option<Slate>,
     current: BTreeMap<Vec<u64>, Option<TwoPhaseDensity>>,
     previous: BTreeMap<Vec<u64>, Option<TwoPhaseDensity>>,
+    /// The mixed streams' tables, kept for two solves as the answers are. A
+    /// node is the model's own answer at a pressure fixed by the grid, so what
+    /// a table reads does not depend on what was asked of it before.
+    tables: DensityTables,
+    previous_tables: DensityTables,
 }
 
 /// Entries one solve's map may hold (M56). Far above what a solve asks — at
@@ -273,27 +496,50 @@ impl DensityMemo {
     /// The key: every bit of the composition, the liquid-equivalent temperature
     /// and the pressure.
     fn key(composition: &Composition, liquid_equivalent: Kelvin, pressure: Pascal) -> Vec<u64> {
+        let mut key = Self::stream_key(composition, liquid_equivalent);
+        key.push(pressure.value().to_bits());
+        key
+    }
+
+    /// The key without the pressure: one stream, whose table spans them.
+    fn stream_key(composition: &Composition, liquid_equivalent: Kelvin) -> Vec<u64> {
         let mut key: Vec<u64> = composition
             .fractions()
             .iter()
             .map(|fraction| fraction.to_bits())
             .collect();
         key.push(liquid_equivalent.value().to_bits());
-        key.push(pressure.value().to_bits());
         key
     }
 
     /// Starts a solve: the current map becomes the previous one.
     fn begin_solve(&mut self) {
         self.previous = std::mem::take(&mut self.current);
+        self.previous_tables = std::mem::take(&mut self.tables);
+    }
+
+    /// Empties everything where `slate` is not the one the entries were
+    /// answered on; whether it was.
+    fn on_slate(&mut self, slate: &Slate) -> bool {
+        if self.slate.as_ref() == Some(slate) {
+            return true;
+        }
+        *self = Self {
+            slate: Some(slate.clone()),
+            ..Self::default()
+        };
+        false
+    }
+
+    /// Where in `tables` the table of `stream` stands.
+    fn open_table(&mut self, slate: &Slate, stream: Vec<u64>) -> usize {
+        self.on_slate(slate);
+        self.tables.open(stream, &mut self.previous_tables)
     }
 
     /// The answer already given for `key` on `slate`, if any.
     fn recall(&mut self, slate: &Slate, key: &[u64]) -> Option<Option<TwoPhaseDensity>> {
-        if self.slate.as_ref() != Some(slate) {
-            self.current.clear();
-            self.previous.clear();
-            self.slate = Some(slate.clone());
+        if !self.on_slate(slate) {
             return None;
         }
         if let Some(found) = self.current.get(key) {
@@ -1047,6 +1293,30 @@ pub fn compile_edge(
         previous_states,
         pressures,
         LineFlash::LIQUID,
+    )
+}
+
+/// `compile_edge_with` without its density slope: what a line search's trial
+/// reads, the flow alone (M92.4d, docs/DESIGN.md §89.10). The same density and
+/// the same branch to the bit, for a third of the work on a line that boils.
+pub(crate) fn compile_edge_flow(
+    graph: &PlantGraph,
+    eid: EdgeId,
+    slate: &Slate,
+    previous_states: &NodeStates,
+    pressures: &BTreeMap<NodeId, f64>,
+    flash: LineFlash<'_>,
+) -> Result<CompiledEdge, SimError> {
+    let upwind_node = density_upwind(graph, eid, pressures, flash);
+    compile_edge_at(
+        graph,
+        eid,
+        slate,
+        previous_states,
+        pressures,
+        flash,
+        upwind_node,
+        None,
     )
 }
 
@@ -2108,7 +2378,11 @@ fn compile_edge_at(
     let upwind = pressures[&upwind_node].max(RHO_EVAL_P_FLOOR);
     // A running pump's outlet on a flashing plant is characterised by what its
     // SUCTION offers, at the pump's pressure (M54, docs/DESIGN.md §59).
-    let (rho, two_phase) = if is_two_phase_pump_outlet(graph, eid, flash) {
+    let (rho, two_phase) = if let Some(given) = two_phase_override {
+        // A side of the density slope: its density is given, and nothing below
+        // reads the iterate's (M92.4d).
+        (given.mixture.value(), Some(given))
+    } else if is_two_phase_pump_outlet(graph, eid, flash) {
         suction_offer(graph, slate, previous_states, src, upwind, flash)?
     } else {
         (
@@ -2129,10 +2403,7 @@ fn compile_edge_at(
         )
     };
     let heated_share = two_phase.map_or(1.0, |d| d.liquid_volume_share);
-    let rho = match (two_phase_override, two_phase) {
-        (Some(d), _) | (None, Some(d)) => d.mixture.value(),
-        (None, None) => rho,
-    };
+    let rho = two_phase.map_or(rho, |d| d.mixture.value());
 
     // A LEAK ORIFICE compiles to its own characteristic and nothing else, and
     // returns here rather than falling through: it has no pipe geometry to
@@ -2342,7 +2613,7 @@ fn compile_edge_at(
                     // inlet is its own node at its own pressure — the stream this
                     // branch carries whenever `density_upwind` read the pump.
                     let inlet = if is_two_phase_pump_outlet(graph, eid, flash) {
-                        two_phase_override.or(two_phase)
+                        two_phase
                     } else {
                         None
                     };
@@ -2439,7 +2710,7 @@ fn compile_edge_at(
                 .map_or(&pipe.stream.composition, |(inflow, upstream, _)| {
                     composition_from(graph, previous_states, inflow, upstream)
                 });
-            let (liquid_share, vapour) = match two_phase_override.or(two_phase) {
+            let (liquid_share, vapour) = match two_phase {
                 Some(d) => (d.liquid_volume_share, d.vapour.value()),
                 None if comp.holds_gas_and_liquid(slate) || comp.phase(slate)? == Phase::Liquid => {
                     (1.0, 0.0)
@@ -4507,6 +4778,164 @@ pub fn finalize(
         // The driver's, from the line march (`march_draw_lines`).
         loop_delivered: BTreeMap::new(),
     })
+}
+
+#[cfg(test)]
+mod density_table_tests {
+    //! The mixed streams' density table (M92.4d, docs/DESIGN.md §89.10): the
+    //! flash's density to a part in 10⁹, whatever was asked before.
+
+    use super::*;
+    use crate::gas_line_flash::tests::{feed, model, slate};
+    use crate::{ConstantEnthalpy, TroutonThermo};
+
+    fn owned() -> OwnedLineFlash {
+        OwnedLineFlash::new(
+            Box::new(model()),
+            Box::new(TroutonThermo::new()),
+            Box::new(ConstantEnthalpy),
+        )
+    }
+
+    /// The reactor's feed; a separator's gas with its trace of oil, at 50 °C
+    /// inside the range past its dew point; a separator's oil with the hydrogen dissolved in it.
+    fn streams() -> [Composition; 3] {
+        [
+            feed(),
+            Composition::from_weights(&[2e-4, 1e-5, 1.0]).unwrap(),
+            Composition::from_weights(&[0.2, 0.8, 7.8e-4]).unwrap(),
+        ]
+    }
+
+    fn ask(owned: &OwnedLineFlash, c: &Composition, t: f64, p: f64) -> TwoPhaseDensity {
+        owned
+            .view()
+            .density(&slate(), c, Kelvin(t), Pascal(p))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn flashed(owned: &OwnedLineFlash, c: &Composition, t: f64, p: f64) -> TwoPhaseDensity {
+        LineFlash {
+            memo: None,
+            ..owned.view()
+        }
+        .density(&slate(), c, Kelvin(t), Pascal(p))
+        .unwrap()
+        .unwrap()
+    }
+
+    /// Pressures that fall anywhere in a cell: 1.03 apart, 2 to 200 bar.
+    fn pressures() -> Vec<f64> {
+        (0..156).map(|i| 2.0e5 * 1.03f64.powi(i)).collect()
+    }
+
+    #[test]
+    fn a_table_reads_the_flashs_density() {
+        let owned = owned();
+        let mut worst = [0.0f64; 3];
+        for composition in &streams() {
+            for t in [320.0, 420.0, 430.0, 560.0, 690.0] {
+                for p in pressures() {
+                    let read = ask(&owned, composition, t, p);
+                    let exact = flashed(&owned, composition, t, p);
+                    let volume = |d: &TwoPhaseDensity| 1.0 / d.mixture.value();
+                    let share = |d: &TwoPhaseDensity| d.vapour.value() / d.mixture.value();
+                    worst[0] = worst[0].max((volume(&read) / volume(&exact) - 1.0).abs());
+                    worst[1] =
+                        worst[1].max((read.liquid_volume_share - exact.liquid_volume_share).abs());
+                    worst[2] = worst[2].max((share(&read) - share(&exact)).abs());
+                }
+            }
+        }
+        println!(
+            "worst: volume {:e}, liquid share {:e}, q {:e}",
+            worst[0], worst[1], worst[2]
+        );
+        assert!(worst.iter().all(|w| *w < 1e-9), "{worst:?}");
+    }
+
+    /// What a table reads is a function of the question alone: the same bits
+    /// from a fresh table, from one asked in the other order, and after solves
+    /// that forgot part of it.
+    #[test]
+    fn a_table_forgets_what_was_asked_before() {
+        let (up, down) = (owned(), owned());
+        for composition in &streams() {
+            for t in [320.0, 560.0] {
+                let mut asked = pressures();
+                asked.extend(asked.clone().iter().map(|p| p + 100.0));
+                let first: Vec<_> = asked.iter().map(|p| ask(&up, composition, t, *p)).collect();
+                for (p, first) in asked.iter().zip(&first).rev() {
+                    assert_eq!(ask(&down, composition, t, *p), *first, "{t} K, {p} Pa");
+                }
+                up.begin_solve();
+                down.begin_solve();
+                down.begin_solve();
+                for (p, first) in asked.iter().zip(&first).step_by(7) {
+                    assert_eq!(ask(&up, composition, t, *p), *first);
+                    assert_eq!(ask(&down, composition, t, *p), *first);
+                }
+            }
+        }
+    }
+
+    /// Two pressures a hair either side of every coarse grid pressure, and
+    /// across a separator's gas's dew point: no step in the density.
+    #[test]
+    fn a_table_has_no_step() {
+        let owned = owned();
+        for composition in &streams() {
+            for t in [320.0, 560.0] {
+                for at in 1570..2150 {
+                    let p = (f64::from(at) * TABLE_STEPS[0]).exp();
+                    let (below, above) = (p * (1.0 - 1e-9), p * (1.0 + 1e-9));
+                    let ratio = ask(&owned, composition, t, above).mixture.value()
+                        / ask(&owned, composition, t, below).mixture.value();
+                    assert!((ratio - 1.0).abs() < 2e-8, "{t} K, {p} Pa: {ratio}");
+                }
+            }
+        }
+    }
+
+    /// The point of it: a pressure walked over a bar costs some tens of flashes,
+    /// not one a question — and as few across the dew point of a separator's
+    /// gas, where its own outlet line stands.
+    #[test]
+    fn a_walk_in_pressure_costs_few_flashes() {
+        let [_, gas, _] = streams();
+        let probe = owned();
+        let (mut dry, mut wet) = (2.0e5, 200.0e5);
+        let t = 323.0;
+        let first = [dry, wet].map(|p| flashed(&probe, &gas, t, p).liquid_volume_share);
+        assert!(first[0] == 0.0 && first[1] > 0.0, "no dew point: {first:?}");
+        for _ in 0..60 {
+            let middle = 0.5 * (dry + wet);
+            if flashed(&probe, &gas, t, middle).liquid_volume_share > 0.0 {
+                wet = middle;
+            } else {
+                dry = middle;
+            }
+        }
+        let owned = owned();
+        for i in -1000..1000 {
+            ask(&owned, &gas, t, wet + 50.0 * f64::from(i));
+        }
+        let across = {
+            let memo = owned.memo.borrow();
+            memo.tables.nodes + memo.current.len()
+        };
+        println!("dew point {wet} Pa at {t} K: {across} flashes for 2 000 questions");
+        assert!(across < 120, "{across} flashes for 2 000 questions");
+        for composition in &streams() {
+            for i in 0..2000 {
+                ask(&owned, composition, 323.0, 150.0e5 + 50.0 * f64::from(i));
+            }
+        }
+        let memo = owned.memo.borrow();
+        let flashes = memo.tables.nodes + memo.current.len() - across;
+        assert!(flashes < 100, "{flashes} flashes for 6 000 questions");
+    }
 }
 
 #[cfg(test)]

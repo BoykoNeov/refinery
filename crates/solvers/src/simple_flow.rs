@@ -44,8 +44,8 @@
 //! `build_groups` and `correct_groups`.
 
 use crate::network::{
-    accumulation, compile_edge_with, compile_edges_with, declared_shares, edge_flows,
-    meets_node_bar, pump_inlets, solve_pump_inlet, solve_remembering_reliefs,
+    accumulation, compile_edge_flow, compile_edge_with, compile_edges_with, declared_shares,
+    edge_flows, meets_node_bar, pump_inlets, solve_pump_inlet, solve_remembering_reliefs,
     solve_with_active_anchoring_with, validate_degrees, AnchorPass, Capacitance, CompiledEdge,
     LineFlash, OwnedLineFlash, Prepared, PumpInlet, DENSITY_SLOPE_DELTA,
 };
@@ -515,9 +515,14 @@ impl SimpleFlowSolver {
                         .iter()
                         .any(|(eid, incoming)| !*incoming && compiled[eid].pump_suction.is_some());
                 let mut step = if on_its_bracket {
-                    match bracketed_step(full, imbalance, &mut residual_at, |r| {
-                        meets_node_bar(r, scale, self.tol_abs_kg_s, self.tol_rel)
-                    }) {
+                    let settled =
+                        |r: f64| meets_node_bar(r, scale, self.tol_abs_kg_s, self.tol_rel);
+                    let bracketed = if separates {
+                        secant_bracketed_step(full, imbalance, &mut residual_at, settled)
+                    } else {
+                        bracketed_step(full, imbalance, &mut residual_at, settled)
+                    };
+                    match bracketed {
                         Ok(0.0) => armijo_step(full, imbalance, &mut residual_at),
                         other => other,
                     }
@@ -933,7 +938,7 @@ impl SimpleFlowSolver {
             let separates = weights.is_some();
             let enough = |r: f64| r.abs() <= 0.1 * r0.abs();
             let step = if separates && !enough(shifted(full)?) {
-                match bracketed_step(full, r0, &mut shifted, enough)? {
+                match secant_bracketed_step(full, r0, &mut shifted, enough)? {
                     0.0 => armijo_step(full, r0, &mut shifted)?,
                     step => step,
                 }
@@ -958,6 +963,13 @@ const SWEEPS_STALLED: u32 = 10;
 
 /// The share of the last best residual a sweep must get under to be a new one.
 const A_BETTER_RESIDUAL: f64 = 0.9;
+
+/// The smallest share of a group's shift tried before the whole of it is again
+/// (M92.4d, docs/DESIGN.md §89.10). Halved without end, the shifts vanished and
+/// left the sweeps alone with a loop of wide pipes, 0.2 % nearer each: no answer
+/// in 5 000. By the time the shares have been tried the sweeps have moved the
+/// plant off what made the whole shift swing.
+const SMALLEST_SHARE: f64 = 1.0 / 64.0;
 
 /// How much of each group's shift is taken, on a plant with a separator (M92.4a,
 /// docs/DESIGN.md §89.7): all of it, halved each time the sweeps stop getting
@@ -992,7 +1004,11 @@ impl GroupShifts {
             self.best = residual;
             self.since = 0;
         } else if self.since >= SWEEPS_STALLED {
-            self.share *= 0.5;
+            self.share = if self.share > SMALLEST_SHARE {
+                0.5 * self.share
+            } else {
+                1.0
+            };
             self.since = 0;
         }
     }
@@ -1120,6 +1136,78 @@ fn bracketed_step<E>(
     Ok(near)
 }
 
+/// `bracketed_step` for a plant with a separator (M92.4d, docs/DESIGN.md
+/// §89.10), where EVERY node is solved on its bracket and each trial recompiles
+/// its edges: the same root to the same bar, in one to three trials a node on a
+/// hydrocracker's closed loop.
+///
+/// The full step itself is taken where it settles the node, as Newton's last
+/// steps do. Then regula falsi with the Illinois halving of the end that stays
+/// (Dowell & Jarratt, *BIT* 11 (1971) 168), and a bisection wherever three
+/// trials have not cut the bracket to an eighth of what it was: across the jump
+/// in a turning feed's density a secant creeps, and the halvings then find the
+/// jump as before.
+fn secant_bracketed_step<E>(
+    full: f64,
+    residual: f64,
+    mut residual_at: impl FnMut(f64) -> Result<f64, E>,
+    settled: impl Fn(f64) -> bool,
+) -> Result<f64, E> {
+    let at_full = residual_at(full)?;
+    if at_full == 0.0 || settled(at_full) {
+        return Ok(full);
+    }
+    if at_full.signum() == residual.signum() {
+        return Ok(0.0);
+    }
+    let (mut near, mut far) = (0.0, full);
+    let (mut at_near, mut at_far) = (residual, at_full);
+    // The bracket's width at the last check, and the trials since.
+    let (mut width, mut since) = (full.abs(), 0);
+    let mut bisect = false;
+    // The end the last trial replaced.
+    let mut moved_near = None;
+    for _ in 0..2 * MAX_BISECTIONS {
+        let secant = near - at_near * (far - near) / (at_far - at_near);
+        let inside = secant > near.min(far) && secant < near.max(far);
+        let trial = if inside && !bisect {
+            secant
+        } else {
+            0.5 * (near + far)
+        };
+        let at = residual_at(trial)?;
+        if settled(at) {
+            return Ok(trial);
+        }
+        let is_near = at.signum() == residual.signum();
+        if is_near {
+            (near, at_near) = (trial, at);
+        } else {
+            (far, at_far) = (trial, at);
+        }
+        if moved_near == Some(is_near) {
+            // The same end twice running: weigh the other one half.
+            if is_near {
+                at_far *= 0.5;
+            } else {
+                at_near *= 0.5;
+            }
+        }
+        moved_near = Some(is_near);
+        since += 1;
+        if bisect || since == 3 {
+            let now = (far - near).abs();
+            bisect = now > 0.125 * width;
+            // While bisecting, the width to beat stays the one it fell short of.
+            if !bisect {
+                width = now;
+            }
+            since = 0;
+        }
+    }
+    Ok(near)
+}
+
 /// What a group trial recompiles its boundary edges against: the trial
 /// pressures, and what `network::compile_edge` needs besides.
 struct TrialCompile<'a> {
@@ -1236,7 +1324,8 @@ fn group_imbalance(
             let fresh;
             let c = match &recompile {
                 Some(r) => {
-                    fresh = compile_edge_with(
+                    // The callers read a trial's imbalance, not its slope.
+                    fresh = compile_edge_flow(
                         r.graph,
                         eid,
                         r.slate,
@@ -1433,7 +1522,7 @@ fn node_imbalance_at(
                 t.insert(nid, p_trial);
                 t
             });
-            fresh = compile_edge_with(graph, eid, slate, previous_states, at_trial, flash)?;
+            fresh = compile_edge_flow(graph, eid, slate, previous_states, at_trial, flash)?;
             &fresh
         } else {
             &compiled[&eid]
@@ -1546,6 +1635,86 @@ mod tests {
     use refinery_core::graph::{LeakRole, Node, NodeKind, Pipe};
     use refinery_core::stream::Stream;
     use refinery_core::units::{Kelvin, Meter, Pascal, Watt, WattPerKelvin, P_ATM, T_AMBIENT};
+
+    /// The separator's bracketed search (M92.4d, docs/DESIGN.md §89.10): the
+    /// square-root law's root from a step far past it, in a handful of trials;
+    /// a jump through zero found as the halvings find it; no bracket, no step.
+    #[test]
+    fn the_secant_bracket_finds_a_root_and_a_jump() {
+        fn search(
+            full: f64,
+            f: impl Fn(f64) -> f64,
+            bar: f64,
+            step: impl Fn(
+                f64,
+                f64,
+                &mut dyn FnMut(f64) -> Result<f64, std::convert::Infallible>,
+                &dyn Fn(f64) -> bool,
+            ) -> Result<f64, std::convert::Infallible>,
+        ) -> (f64, u32) {
+            let mut trials = 0;
+            let mut at = |s: f64| {
+                trials += 1;
+                Ok(f(s))
+            };
+            let found = step(full, f(0.0), &mut at, &|r: f64| r.abs() <= bar)
+                .unwrap_or_else(|never| match never {});
+            (found, trials)
+        }
+        let secant =
+            |a: f64,
+             b: f64,
+             c: &mut dyn FnMut(f64) -> Result<f64, std::convert::Infallible>,
+             d: &dyn Fn(f64) -> bool| secant_bracketed_step(a, b, c, d);
+        let halving = |a: f64,
+                       b: f64,
+                       c: &mut dyn FnMut(f64) -> Result<f64, std::convert::Infallible>,
+                       d: &dyn Fn(f64) -> bool| bracketed_step(a, b, c, d);
+        let root = |s: f64| (1.0e5 - s) / ((1.0e5 - s).abs() + 1.0).sqrt();
+        for full in [1.3e5, 2.1e5, 5.1e6, -1.0] {
+            let (found, trials) = search(full, root, 1e-4, secant);
+            if full < 0.0 {
+                assert_eq!(found, 0.0, "the same sign at the full step: no bracket");
+                continue;
+            }
+            assert!(root(found).abs() <= 1e-4, "{full}: {found}");
+            let (_, halvings) = search(full, root, 1e-4, halving);
+            assert!(
+                3 * trials <= 2 * halvings,
+                "{full}: {trials} trials against {halvings}"
+            );
+        }
+        // Eightyfold across the jump at 700, and never within the bar.
+        let jump = |s: f64| if s < 700.0 { 80.0 } else { -1.0 - 1e-3 * s };
+        let (found, trials) = search(1000.0, jump, 1e-6, secant);
+        assert!((found - 700.0).abs() < 1e-9, "{found}");
+        assert!(trials <= 2 * MAX_BISECTIONS + 1, "{trials}");
+        // Nine decades across it: without the bisections the secant is still
+        // almost 1 off at its last trial.
+        let cliff = |s: f64| if s < 700.0 { 1e9 } else { -1.0 };
+        let (found, trials) = search(1000.0, cliff, 1e-6, secant);
+        assert!((found - 700.0).abs() < 1e-9, "{found}, {trials} trials");
+        // The full step is taken where it settles the node, root or not.
+        let nearly = |s: f64| 5.0 + 1e-7 - s;
+        assert_eq!(search(5.0, nearly, 1e-6, secant), (5.0, 1));
+    }
+
+    /// The group shifts' share is halved while the sweeps stall, and the whole
+    /// shift tried again once it is small (M92.4d, docs/DESIGN.md §89.10).
+    #[test]
+    fn a_share_halved_away_is_whole_again() {
+        let mut shifts = GroupShifts::default();
+        let mut smallest = 1.0f64;
+        let mut whole_again = 0;
+        for _ in 0..40 * SWEEPS_STALLED {
+            let before = shifts.share;
+            shifts.graded(1.0);
+            smallest = smallest.min(shifts.share);
+            whole_again += u32::from(shifts.share > before);
+        }
+        assert_eq!(smallest, SMALLEST_SHARE);
+        assert!(whole_again >= 4, "{whole_again}");
+    }
 
     /// **A rejected step writes nothing** (DESIGN §25 gate 6), asserted on the one
     /// ladder both steps use. It defends an edit INSIDE `armijo_step`; an edit at

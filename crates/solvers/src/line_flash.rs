@@ -169,7 +169,7 @@ impl FlashMemo {
 /// rise over the bubble point, at most a few thousand kelvin — reaches `2ε·T`
 /// within about 60 halvings from anywhere. Measured over both boiling plants'
 /// stories on the game solver: 7–43 evaluations, most 8–20.
-const TEMPERATURE_MAX_EVALUATIONS: u32 = 200;
+pub(crate) const TEMPERATURE_MAX_EVALUATIONS: u32 = 200;
 
 /// Evaluations the line flash's Rachford–Rice search may spend (M56): a
 /// backstop past which it is an `Err`, never a silent answer. Its safeguard
@@ -570,25 +570,20 @@ pub(crate) fn rachford_rice(
             .map(|(zc, kc)| zc * (kc - 1.0) / (1.0 + beta * (kc - 1.0)))
             .sum()
     };
-    // What rounding alone can leave in that sum: `n·ε·Σ|term|`, the textbook
-    // bound on a recursive sum (Higham, *Accuracy and Stability of Numerical
-    // Algorithms*, 2nd ed., §4.2). A value inside it is a root to an f64.
-    let rounding = |beta: f64| -> f64 {
-        z.len() as f64
-            * f64::EPSILON
-            * z.iter()
-                .zip(k)
-                .map(|(zc, kc)| (zc * (kc - 1.0) / (1.0 + beta * (kc - 1.0))).abs())
-                .sum::<f64>()
-    };
-    let slope = |beta: f64| -> f64 {
-        -z.iter()
-            .zip(k)
-            .map(|(zc, kc)| {
-                let denominator = 1.0 + beta * (kc - 1.0);
-                zc * (kc - 1.0) * (kc - 1.0) / (denominator * denominator)
-            })
-            .sum::<f64>()
+    // `f`, its slope, and what rounding alone can leave in that sum:
+    // `n·ε·Σ|term|`, the textbook bound on a recursive sum (Higham, *Accuracy
+    // and Stability of Numerical Algorithms*, 2nd ed., §4.2). A value inside it
+    // is a root to an f64.
+    let at = |beta: f64| -> (f64, f64, f64) {
+        let (mut value, mut slope, mut size) = (0.0, 0.0, 0.0);
+        for (zc, kc) in z.iter().zip(k) {
+            let denominator = 1.0 + beta * (kc - 1.0);
+            let term = zc * (kc - 1.0) / denominator;
+            value += term;
+            slope += zc * (kc - 1.0) * (kc - 1.0) / (denominator * denominator);
+            size += term.abs();
+        }
+        (value, -slope, z.len() as f64 * f64::EPSILON * size)
     };
     if objective(0.0) <= 0.0 {
         // Below the bubble point, or every K = 1: all liquid (`flash_isothermal`).
@@ -596,15 +591,7 @@ pub(crate) fn rachford_rice(
     } else if objective(1.0) >= 0.0 {
         Ok(1.0)
     } else {
-        safeguarded_root(
-            &objective,
-            &slope,
-            &rounding,
-            (0.0, 1.0),
-            start,
-            temperature,
-            pressure,
-        )
+        safeguarded_root(at, (0.0, 1.0), start, temperature, pressure)
     }
 }
 
@@ -621,10 +608,12 @@ pub(crate) fn rachford_rice(
 /// bracket's middle, its steps at the bracket's width — on `[0, 1]` exactly the
 /// search M56 wrote, float for float. `start`, where it lies inside the bracket,
 /// takes the middle's place (M92.4c: a search repeated for a K that barely moved).
+///
+/// `at` reads all three at once, `(objective, slope, rounding)` (M92.4d): one
+/// pass over the cuts a step, where three were most of a mixed plant's flash.
+#[inline]
 pub(crate) fn safeguarded_root(
-    objective: &dyn Fn(f64) -> f64,
-    slope: &dyn Fn(f64) -> f64,
-    rounding: &dyn Fn(f64) -> f64,
+    at: impl Fn(f64) -> (f64, f64, f64),
     bracket: (f64, f64),
     start: Option<f64>,
     temperature: Kelvin,
@@ -638,10 +627,10 @@ pub(crate) fn safeguarded_root(
         .filter(|beta| *beta > low && *beta < high)
         .unwrap_or(0.5 * (low + high));
     for _ in 0..VAPOUR_FRACTION_MAX_EVALUATIONS {
-        let value = objective(beta);
+        let (value, derivative, rounding) = at(beta);
         // At the root to rounding: a Newton step from here is noise, and
         // the safeguard would halve the bracket shut for nothing.
-        if value.abs() <= rounding(beta) {
+        if value.abs() <= rounding {
             return Ok(beta);
         }
         if value > 0.0 {
@@ -649,7 +638,6 @@ pub(crate) fn safeguarded_root(
         } else {
             high = beta;
         }
-        let derivative = slope(beta);
         let newton = beta - value / derivative;
         // Bisect where Newton leaves the bracket or is not at least halving
         // its steps — what keeps a slow or wandering Newton bounded.
@@ -816,9 +804,7 @@ fn free_water_flash(
         1.0
     } else {
         safeguarded_root(
-            &objective,
-            &slope,
-            &rounding,
+            |beta| (objective(beta), slope(beta), rounding(beta)),
             (water_feed, 1.0),
             None,
             temperature,
