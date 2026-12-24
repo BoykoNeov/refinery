@@ -284,8 +284,10 @@ and why, before changing it.
   M92.4e: the purge story needs a product lighter than the slate's (its gas
   dissolves in the cold oil, the recycle staying 99.9 % hydrogen). *The user: one
   light gas. Methane added 2026-12-24, DESIGN §89.11: the engine carries it, but the
-  oil carries it away and an open purge makes the gas slightly dirtier. **ASK** what
-  becomes of the story before the plant ships.* No screen offers the compressor's three
+  oil carries it away and an open purge makes the gas slightly dirtier. The user:
+  deeper cracking first. **M92.4e landed** 2026-12-24, DESIGN §89.12:
+  `scenarios/hydrocracker_mixed.toml`, three beds with cold-gas quenches, 61 % cracked,
+  where a purge does clean the gas.* No screen offers the compressor's three
   commands yet: the map's hands, with the first plant. The makeup lost AND the level
   loop lost together still end in a drum with no gas, refused (B76): keep that
   double failure out of the first stories.)* The

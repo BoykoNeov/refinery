@@ -2880,7 +2880,8 @@ pub struct QuenchCheck {
     pub main_pipe: EdgeId,
     /// Where the quench line starts, walked upstream from its valve: a `Tank`,
     /// a `Source` or — for a hydrogen quench (M59.3, docs/DESIGN.md §64.12) —
-    /// a gas `Vessel`, whose temperature is a state present from load.
+    /// a gas `Vessel`, or a mixed loop's `Separator` (M92.4e, §89.12), whose
+    /// temperature is a state present from load.
     pub origin: NodeId,
 }
 
@@ -4219,10 +4220,12 @@ impl PlantGraph {
                 NodeKind::Source { temperature, .. } => *temperature,
                 // A hydrogen quench's separator (M59.3, docs/DESIGN.md §64.12).
                 NodeKind::Vessel(vessel) => vessel.temperature,
+                // A mixed loop's own drum (M92.4e, docs/DESIGN.md §89.12).
+                NodeKind::Separator(drum) => drum.temperature,
                 _ => {
                     return Err(SimError::Numerical(format!(
-                        "internal: a quench check starts at '{}', which is not a tank, a source \
-                         or a vessel; the loader refuses that (docs/DESIGN.md §62.11)",
+                        "internal: a quench check starts at '{}', which is not a tank, a source, \
+                         a vessel or a separator; the loader refuses that (docs/DESIGN.md §62.11)",
                         self.node(check.origin).name
                     )))
                 }

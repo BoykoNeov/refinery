@@ -528,6 +528,71 @@ fn a_bed_without_uptake_consumes_nothing() {
     assert!((into - out).abs() <= 1e-12 * into, "{into} in, {out} out");
 }
 
+/// **A bed whose stream brings too little hydrogen cracks as far as it lasts**
+/// (M92.4e, docs/DESIGN.md §89.12): the hydrogen's pipe narrowed, the books
+/// still closing, and hardly a trace of hydrogen left.
+#[test]
+fn a_starved_bed_cracks_until_its_hydrogen_is_gone() {
+    let src = mix_then_heat("newton", UPTAKE).replace(
+        &pipe("hydrogen_line", "hydrogen", "mix", 0.08),
+        &pipe("hydrogen_line", "hydrogen", "mix", 0.02),
+    );
+    closes_its_books(&src);
+    let mut engine = build(&src).unwrap();
+    for _ in 0..5 {
+        engine.tick().unwrap();
+    }
+    let s = engine.snapshot();
+    let arriving =
+        inflow(&s).stream.mass_flow.value() * inflow(&s).stream.composition.fractions()[H2];
+    let consumed = node(&s, "bed").hydrogen_into_products_kg_s.unwrap();
+    let left = 1.0 - consumed / arriving;
+    println!("{arriving} kg/s arriving, {left:e} of it left");
+    assert!(
+        (1e-10..=3e-9).contains(&left),
+        "{left} of the hydrogen left"
+    );
+    assert!(node(&s, "bed").reaction_heat_w.unwrap() > 0.0);
+}
+
+/// **A bed fed gas alone heats or cools by it, and nothing reacts** (M92.4e,
+/// docs/DESIGN.md §89.12): hydrogen at 300 °C with a trace of gas oil, all of it
+/// vapour, through a bed at 340 °C, whose end is the exact step of `C·dT/dt = ṁ·cp·(T_in − T)`.
+#[test]
+fn a_bed_fed_gas_alone_only_exchanges_heat() {
+    let src = straight(3.0)
+        .replace(
+            &pipe("oil_line", "oil", "mix", 0.10),
+            &pipe("oil_line", "oil", "mix", 0.008),
+        )
+        .replace("temperature_c = 340.0", "temperature_c = 300.0")
+        .replace("bed_temperature_c = 300.0", "bed_temperature_c = 340.0");
+    let mut engine = build(&src).unwrap();
+    let mut start = 340.0 + 273.15;
+    for tick in 0..20 {
+        engine.tick().unwrap();
+        let s = engine.snapshot();
+        let (into, bed) = (inflow(&s), node(&s, "bed"));
+        assert_eq!(bed.reaction_heat_w, Some(0.0));
+        assert_eq!(bed.hydrogen_into_products_kg_s, Some(0.0));
+        assert_eq!(bed.residence_time_s, Some(0.0));
+        let cp = sensible(into.stream.composition.fractions(), 1.0 + 273.15);
+        let x = into.stream.mass_flow.value() * cp * 0.5 / 3.0e6;
+        let arrives = into.stream.temperature.value();
+        let end = arrives + (start - arrives) * (-x).exp();
+        let got = bed_temperature(&s);
+        assert!(
+            (got - end).abs() < 1e-8,
+            "tick {tick}: {got} K, {end} by hand"
+        );
+        start = got;
+    }
+    assert!(
+        start < 340.0 + 273.15 - 1.0,
+        "the gas cools the bed: {start} K"
+    );
+}
+
 /// `src` with methane in its hydrogen (M92.4e, docs/DESIGN.md §89.11), listed
 /// before it in the slate, dissolving by its own law (`tools/steptime/
 /// prototypes/m92_4/methane_fit.py`), the bed naming its hydrogen.

@@ -4207,13 +4207,15 @@ fn bed_with_hydrogen(
 ///   residence time is the LIQUID's, `τ = V·ρ_l/(ṁ·(1 − q))` (the user: both
 ///   phases crack at the liquid's residence time), and the factor
 ///   `f = (p_H2/p_ref)^n` is read at the hydrogen's partial pressure in the
-///   vapour. A flowing stream with no liquid left is refused.
+///   vapour. With no liquid left nothing reacts, and the gas alone heats or
+///   cools the bed (M92.4e, §89.12).
 /// - **The chemistry** runs on the whole stream over `f·τ`; the hydrogen is
 ///   on no path (the loader's guard), so it passes through it unchanged.
 /// - **Consumption.** `D = ṁ·Σ Δyᵢ·uptakeᵢ` leaves the gas member and joins
 ///   the products, spread over the lumps by `y_out,i·uptakeᵢ` — each lump's
-///   hydrogen above the feed's datum — so the stream keeps its mass. More
-///   than the stream brings is refused.
+///   hydrogen above the feed's datum — so the stream keeps its mass. The
+///   reaction goes only as far as the stream's hydrogen lasts
+///   (`hydrogen_limited`, §89.12).
 /// - **The heat.** `bed_reactor`'s exact step, its inflow with the latent
 ///   heat its vapour carries in, and its outflow at the bed temperature
 ///   `H_out(T_b) = ṁ·(h(T_b) + latent(T_b))` of the products after
@@ -4300,19 +4302,14 @@ fn mixed_bed_reactor(
     let residence_time = match totals {
         Some(totals) => {
             let liquid_mass = totals.mass_rate * (1.0 - split.vapour_mass_fraction);
-            let density = match split.liquid_density {
-                Some(density) if liquid_mass > 0.0 => density.value(),
-                _ => {
-                    return Err(SimError::Numerical(format!(
-                        "catalyst bed '{name}' is fed {:.4e} kg/s with no liquid left at its \
-                         {start:.2} K and {:.4e} Pa: its residence time is the LIQUID's volume \
-                         over the catalyst's (docs/DESIGN.md §89.4, ledger B69)",
-                        totals.mass_rate,
-                        pressure.value()
-                    )))
+            Some(match split.liquid_density {
+                Some(density) if liquid_mass > 0.0 => {
+                    Seconds(bed.catalyst_volume.value() * density.value() / liquid_mass)
                 }
-            };
-            Some(Seconds(bed.catalyst_volume.value() * density / liquid_mass))
+                // No liquid on the catalyst: nothing stays to react, and the
+                // gas heats or cools the bed (M92.4e, §89.12).
+                _ => Seconds(0.0),
+            })
         }
         None => None,
     };
@@ -4323,7 +4320,17 @@ fn mixed_bed_reactor(
     } else {
         Seconds(0.0)
     };
-    let reaction = reactions.react(feed, bed.temperature, space_time, slate)?;
+    let reaction = match (&hydrogen.uptake, &totals) {
+        (Some(uptake), Some(totals)) => hydrogen_limited(
+            name,
+            slate,
+            uptake,
+            (feed, totals.mass_rate, hydrogen.gas),
+            space_time,
+            |time| reactions.react(feed, bed.temperature, time, slate),
+        )?,
+        _ => reactions.react(feed, bed.temperature, space_time, slate)?,
+    };
     if !reaction.dh_rxn.value().is_finite() {
         return Err(SimError::Numerical(format!(
             "catalyst bed '{name}': the reaction model '{}' returned a heat of reaction of \
@@ -4364,14 +4371,6 @@ fn mixed_bed_reactor(
     let (products, consumed, datum_heat) = match &hydrogen.uptake {
         Some(uptake) => {
             let demand = uptake_demand(name, slate, uptake, (feed, &reaction.products, mass))?;
-            let arriving = mass * feed.fractions()[hydrogen.gas];
-            if demand > arriving {
-                return Err(SimError::Numerical(format!(
-                    "catalyst bed '{name}': its reaction would consume {demand:.4e} kg/s of \
-                     hydrogen, more than the {arriving:.4e} kg/s its stream brings \
-                     (docs/DESIGN.md §89.4, ledger B69)"
-                )));
-            }
             if demand > 0.0 {
                 let reference = reactions.heat_reference_temperature().ok_or_else(|| {
                     SimError::Scenario(format!(
@@ -4453,6 +4452,51 @@ fn mixed_bed_reactor(
         liquid_equivalent,
     ))
 }
+
+/// The reaction over `space_time`, or as much of it as the stream's hydrogen
+/// lasts for (M92.4e, docs/DESIGN.md §89.12): the oil cracks on its way down the
+/// bed until the hydrogen is gone, and passes the rest of the catalyst as it is.
+/// The demand only grows with the space time (every path leads to a lump with a
+/// higher uptake, the loader's rule), so the share is bisected.
+fn hydrogen_limited(
+    name: &str,
+    slate: &Slate,
+    uptake: &[f64],
+    (feed, mass, gas): (&Composition, f64, usize),
+    space_time: Seconds,
+    react: impl Fn(Seconds) -> Result<Reaction, SimError>,
+) -> Result<Reaction, SimError> {
+    let whole = react(space_time)?;
+    // A billionth is left, so that rounding never takes the gas below none.
+    let arriving = mass * feed.fractions()[gas] * (1.0 - HYDROGEN_LEFT);
+    let demand = |r: &Reaction| uptake_demand(name, slate, uptake, (feed, &r.products, mass));
+    if demand(&whole)? <= arriving {
+        return Ok(whole);
+    }
+    let (mut enough, mut short) = (0.0, 1.0);
+    let mut limited = react(Seconds(0.0))?;
+    for _ in 0..LIMIT_BISECTIONS {
+        let share = 0.5 * (enough + short);
+        let trial = react(Seconds(share * space_time.value()))?;
+        let asked = demand(&trial)?;
+        if asked > arriving {
+            short = share;
+            continue;
+        }
+        enough = share;
+        limited = trial;
+        if asked >= arriving * (1.0 - HYDROGEN_LEFT) {
+            break;
+        }
+    }
+    Ok(limited)
+}
+
+/// The share of a bed's arriving hydrogen a hydrogen-starved bed leaves unused.
+const HYDROGEN_LEFT: f64 = 1e-9;
+
+/// Halvings of the space time at most, a double's own.
+const LIMIT_BISECTIONS: u32 = 60;
 
 /// The products after a mixed bed's consumption (M92.2c, docs/DESIGN.md
 /// §89.4): `share = D/ṁ` of the stream's mass leaves the gas member `gas` and

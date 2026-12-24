@@ -526,10 +526,8 @@ fn every_bed_in_the_repo_owns_a_wall_hole() {
     // `hydrocracker_hydrogen_wall.toml`'s, the reactor screen's, a second.
     // Thirteen since M91.5 (§88.5): `crude_unit_hydrocracker.toml`'s, on its
     // crude unit's gas oil line; its pass the third to declare a heating value.
-    assert_eq!(
-        beds, 13,
-        "eleven shipped hydrocracker plants, thirteen beds"
-    );
+    // Sixteen since M92.4e (§89.12): `hydrocracker_mixed.toml`'s three.
+    assert_eq!(beds, 16, "twelve shipped hydrocracker plants, sixteen beds");
     assert_eq!(hydrogen_holes, 3, "three passes declare a heating value");
     let engine = build_src(DEMO, "newton");
     assert!(engine.graph.find_node("burnout_atmosphere").is_some());

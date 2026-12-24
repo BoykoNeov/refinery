@@ -59,12 +59,12 @@ fn the_solvers_agree(src: &str, ticks: u32, most_sweeps: u32) {
 
 #[test]
 fn slow_mix_then_heat() {
-    the_solvers_agree(MIX_THEN_HEAT, 30, 150);
+    the_solvers_agree(MIX_THEN_HEAT, 30, 30);
 }
 
 #[test]
 fn slow_heat_then_mix() {
-    the_solvers_agree(HEAT_THEN_MIX, 30, 200);
+    the_solvers_agree(HEAT_THEN_MIX, 30, 30);
 }
 
 /// 5 000 sweeps and no answer before M92.4d: the groups' shifts were halved

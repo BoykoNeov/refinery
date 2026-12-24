@@ -35497,3 +35497,90 @@ back; one secant for both gases; none for several; the bed's name ignored, or no
 checked for a gas, or not asked for; the key on a bed that reads no hydrogen). The
 eighth survives: that a rounding cycle closes the search only after a plain round, a
 guard from §89.9 that no state of the grid reaches.
+
+### 89.12 M92.4e — the first standalone plant, cracking deep enough for a purge (2026-12-24)
+
+The user, told of §89.11: *deeper cracking first*. `scenarios/hydrocracker_mixed.toml`:
+50 kg/s of gas oil, "mix, then heat", through three beds of 25, 30 and 35 m³ with cold
+recycle gas led in before the second and the third. 61 % of the feed cracks where the
+one bed of the drafts cracked 14 %, and the beds take 0.80 kg/s of hydrogen, not 0.18.
+The makeup is 90 mol% hydrogen, the rest methane; a patent gives fresh makeup as "about
+85 to 95 %", the balance light hydrocarbons (US 9 115 318).
+
+**The purge now does its work**, thirty minutes in, Newton:
+
+| purge | hydrogen in the recycle, mol% | makeup, kg/s | feed left uncracked |
+|---|---|---|---|
+| open, 0.74 kg/s | 84.55 | 2.231 | 38.9 % |
+| shut | 81.27 | 1.636 | 39.9 % |
+
+Shut, it saves 27 % of the makeup and costs a point of conversion. The bed's side of the
+bargain stays small, its rates going as the root of the hydrogen's pressure. The probes
+before the plant (four beds of 20 m³, 58 %): 4 mol% methane in the makeup, 92.7 % shut
+and 93.7 open; 10 mol%, 81.4 and 83.8. So at this depth the purge cleans the gas at
+either purity, where at 14 % it dirtied it (§89.11).
+
+**What changed in the engine.**
+
+- **A quench may be drawn from a mixed loop's drum.** `quench_layout` walks the line
+  back to a `separator` as it did to a gas `vessel`, and a still quench reads the drum's
+  temperature.
+- **A bed with no liquid left, and one short of hydrogen, are modelled** (they were
+  refused, ledger B69; the plant's own trip reaches the first, losing its oil while the
+  gas goes round, and a vented loop still fed its oil the second). With no liquid nothing
+  stays on the catalyst to react: the residence time is zero and the gas alone heats or
+  cools the bed. Short of hydrogen, the oil cracks as far down the bed as the hydrogen
+  lasts: the share of the space time whose demand is what arrives, bisected
+  (`hydrogen_limited`; the demand only grows with the space time, every path leading to a
+  lump with a higher uptake). One step remains, ledger B80: just before the last liquid
+  evaporates its residence time is very long, just after it is nought.
+- **The game solver's sweeps are accelerated on a plant with a separator**
+  (`SweepMixing`: Anderson 1965, in the form of Walker & Ni 2011). Three beds joined by
+  short wide pipes, with a quench leg into each joint, took it 1 700 to 2 600 sweeps a
+  tick, 6 s, and with both quench legs shut 5 000 and no answer. The next sweep now
+  starts from the combination of the last eight whose change is smallest, by least
+  squares, with no matrix of the plant. A start that ends ten times worse than the best
+  sweep is dropped for that sweep, and one that would move a pressure by over a tenth is
+  not taken. What is graded and shipped is always a swept iterate, so the fixed point and
+  its bar are what they were. **About 26 sweeps a tick** over 6 000 ticks, 163 at worst; the drafts of §89.10 went from
+  about 30 to 10. A plant without a separator does not enter it.
+
+**The plant's stories** (`hydrocracker_mixed_plant.rs`):
+
+- **both quenches lost**: the second bed climbs to 410 °C, the third to 420 °C nine
+  minutes on, and trips. The trip vents the loop, shuts the makeup and the charge and
+  cuts the furnace; the third bed peaks under 421 °C and turns. Venting while the oil
+  still came in was tried first: the product, at 10 bar, held the oil back once the drum
+  was below it, and the drum filled until no gas was left (B76). So the trip stops the
+  oil, and the product line has a check valve;
+- **the makeup lost**: the drum falls from 150 to 100 bar in under two minutes, where a
+  second trip shuts the charge and the purge and cuts the furnace. The gas left goes
+  round at about 82 bar and cools the beds, the first by 60 K in five minutes;
+- **the compressor stopped** (tried, not pinned): no hydrogen reaches the beds, nothing
+  cracks, and the beds drift to the feed's temperature.
+
+`feed_flow` is tuned slower than the drafts': at their gain the flow loop swung from 20 to
+95 kg/s tick by tick once the drum had fallen to 70 bar, the drop over its valve then four
+times the day's.
+
+**Compared with the side-by-side quench plant** (`hydrocracker_hydrogen_quench`, §64.12):
+the same cascade holds the bed at 400 °C with a quench of like size (0.6 and 0.9 kg/s
+here, 0.91 there). There a lost quench reaches the trip in five minutes,
+here in nine; the plants differ in beds, feed and slate, so no closer
+agreement is claimed.
+
+**Cost** over 6 000 ticks (release, 4-core container, four plants at once): Newton 75 s,
+13 ms a tick; the game solver 8 min 19 s, 83 ms a tick. Each sweep, not their number, is
+what is left (B81).
+
+**Checked**: a starved bed's books, and a billionth of its hydrogen left; a bed fed gas
+alone against the exact step by hand, 1e-8 K; the acceleration on a linear sweep that
+closes 0.1 % at a time, done in 7; the stories, the quench and makeup ones on both
+solvers, which trip on the same tick. FULL tier 1 613 passed; every plant shipped before
+(79) byte-identical on both solvers. **Mutations**: ten of ten caught (an infinite time in
+a dry bed; the hydrogen's limit ignored, never reached, or bisected the wrong way; the
+drum read warm, or refused as a quench's origin; no acceleration, its directions not made
+orthogonal, no way back, no reach), one only once its test's sweeps were counted tighter.
+
+**Not done**: the map has no keys yet for the compressor's three commands, and the map's
+own run over every plant (`--auto`) needs Godot, which the machine this was built on lacks.

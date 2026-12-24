@@ -32,3 +32,6 @@ the cold oil takes nearly all of it: the drum's gas stays 99.9 % hydrogen. The
 **Nor does it with methane** (M92.4e, DESIGN §89.11): `hydrocracker_mixed_methane.toml`,
 4 mol% methane in the makeup, its solubility from `methane_fit.py`. The oil carries the
 methane away, and an open purge makes the gas slightly dirtier.
+
+**With deeper cracking it does** (M92.4e, DESIGN §89.12): the shipped
+`scenarios/hydrocracker_mixed.toml` cracks 61 % in three beds.

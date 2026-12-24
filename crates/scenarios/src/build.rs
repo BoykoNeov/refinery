@@ -2094,7 +2094,8 @@ fn bed_duty_refusal(loop_name: &str, bed: &str, unit: &str) -> SimError {
 /// - upstream of the valve the line passes only pumps, compressors, check
 ///   valves, valves, coolers and tees (a junction with ONE inlet: the stream
 ///   divides there and nothing joins it, as at a compressor's discharge), and
-///   starts at a `tank`, a `source` or a gas `vessel`: its ORIGIN. A furnace or
+///   starts at a `tank`, a `source`, a gas `vessel` or a mixed loop's
+///   `separator` (M92.4e, §89.12): its ORIGIN. A furnace or
 ///   a heat exchanger could heat the quench; anything else is refused too.
 ///
 /// A quench's phase is not checked here: a liquid line into a hydrogen pass's
@@ -2198,7 +2199,7 @@ fn quench_layout(graph: &PlantGraph, bed: NodeId, valve: NodeId) -> Result<Quenc
         let &[inlet] = inlets.as_slice() else {
             return Err(format!(
                 "'{}' on the quench line has {} inlet pipes, and the line must run back to its \
-                 tank, supply or gas vessel with no other stream joining it",
+                 tank, supply, gas vessel or separator with no other stream joining it",
                 name(at),
                 inlets.len()
             ));
@@ -2206,14 +2207,17 @@ fn quench_layout(graph: &PlantGraph, bed: NodeId, valve: NodeId) -> Result<Quenc
         let prev = graph.endpoints(inlet).0;
         if visited.contains(&prev) {
             return Err(format!(
-                "the quench line runs in a ring through '{}' and starts at no tank, supply or \
-                 gas vessel",
+                "the quench line runs in a ring through '{}' and starts at no tank, supply, \
+                 gas vessel or separator",
                 name(prev)
             ));
         }
         visited.push(prev);
         match &graph.node(prev).kind {
-            NodeKind::Tank(_) | NodeKind::Source { .. } | NodeKind::Vessel(_) => break prev,
+            NodeKind::Tank(_)
+            | NodeKind::Source { .. }
+            | NodeKind::Vessel(_)
+            | NodeKind::Separator(_) => break prev,
             NodeKind::Pump { .. }
             | NodeKind::Compressor { .. }
             | NodeKind::CheckValve { .. }
@@ -2237,8 +2241,8 @@ fn quench_layout(graph: &PlantGraph, bed: NodeId, valve: NodeId) -> Result<Quenc
             _ => {
                 return Err(format!(
                     "the quench line passes '{}', and may pass pumps, compressors, check valves, \
-                     valves, coolers and tees only, back to the tank, supply or gas vessel it \
-                     draws from",
+                     valves, coolers and tees only, back to the tank, supply, gas vessel or \
+                     separator it draws from",
                     name(prev)
                 ))
             }

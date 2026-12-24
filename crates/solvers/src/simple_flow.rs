@@ -308,8 +308,14 @@ impl SimpleFlowSolver {
         };
         let separates = !declared.is_empty();
         let mut shifts = GroupShifts::default();
+        let mut mixing = SweepMixing::default();
         while iterations < self.max_iter {
             iterations += 1;
+            let entered: Vec<f64> = if separates {
+                unknowns.iter().map(|nid| pressures[nid]).collect()
+            } else {
+                Vec::new()
+            };
 
             // In-place update sweep, against coefficients valid at the CURRENT
             // pressures — from `prepare` on the first pass, refreshed after each
@@ -666,6 +672,7 @@ impl SimpleFlowSolver {
             let (residual, converged) =
                 crate::network::grade_nodes(graded, self.tol_abs_kg_s, self.tol_rel);
             history.push(residual);
+            let share = shifts.share;
             if separates {
                 shifts.graded(residual);
             }
@@ -683,6 +690,36 @@ impl SimpleFlowSolver {
                     result: Err(diverged(iterations, residual, history)),
                     pressures,
                 };
+            }
+            // On a plant with a separator the next sweep starts where the last
+            // few point (`SweepMixing`, docs/DESIGN.md §89.12). What is graded
+            // and shipped above is always a swept iterate, never this one.
+            if separates {
+                if shifts.share != share {
+                    // Another share of the shifts is another sweep.
+                    mixing = SweepMixing::default();
+                }
+                let swept: Vec<f64> = unknowns.iter().map(|nid| pressures[nid]).collect();
+                if let Some(next) = mixing.next(&entered, swept, residual) {
+                    for (nid, p) in unknowns.iter().zip(next) {
+                        pressures.insert(*nid, p);
+                    }
+                    compiled = match compile_edges_with(
+                        graph,
+                        slate,
+                        previous_states,
+                        &pressures,
+                        self.line_flash.view(),
+                    ) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            return AnchorPass {
+                                result: Err(e),
+                                pressures,
+                            }
+                        }
+                    };
+                }
             }
         }
 
@@ -954,6 +991,100 @@ impl SimpleFlowSolver {
             }
         }
         Ok(())
+    }
+}
+
+/// How many past sweeps an extrapolation reads.
+const MIXING_DEPTH: usize = 8;
+
+/// A sweep that starts from an extrapolation and ends this many times worse than
+/// the best so far is thrown away with its history.
+const MIXING_WORSE: f64 = 10.0;
+
+/// A past sweep whose change points along the others' to this share says nothing
+/// new and would divide by rounding: left out of the fit.
+const MIXING_SPREAD: f64 = 1e-8;
+
+/// The furthest one extrapolation may take a node's pressure off the swept one,
+/// as a share of it.
+const MIXING_REACH: f64 = 0.1;
+
+/// Anderson's acceleration of the sweeps on a plant with a separator (D. G.
+/// Anderson, J. ACM 12 (1965) 547; the form of Walker & Ni, SIAM J. Numer. Anal.
+/// 49 (2011) 1715, docs/DESIGN.md §89.12).
+///
+/// A sweep with its group shifts takes the pressures `x` to `g(x)` and is done
+/// where the two agree. Round a loop of short wide pipes with cold gas led in
+/// between its beds each sweep closes a percent or so of what is left. The last
+/// few sweeps say how `f = g(x) − x` answers `x`: the next starts from the
+/// combination of them whose `f` is smallest (least squares), which needs no
+/// matrix of the plant and moves no fixed point.
+#[derive(Default)]
+struct SweepMixing {
+    /// The last sweep's `f` and `g`.
+    last: Option<(Vec<f64>, Vec<f64>)>,
+    /// The changes of `f` and of `g` from sweep to sweep, oldest first.
+    changes: Vec<(Vec<f64>, Vec<f64>)>,
+    best: Option<(f64, Vec<f64>)>,
+}
+
+impl SweepMixing {
+    /// Where the next sweep should start [Pa], from the pressures one sweep
+    /// `entered` with and `swept` to, and its `residual` [kg/s]. `None`: from
+    /// `swept`, as without it.
+    fn next(&mut self, entered: &[f64], swept: Vec<f64>, residual: f64) -> Option<Vec<f64>> {
+        let difference =
+            |a: &[f64], b: &[f64]| -> Vec<f64> { a.iter().zip(b).map(|(a, b)| a - b).collect() };
+        match &self.best {
+            Some((best, at)) if residual > MIXING_WORSE * best => {
+                // Back to the best swept iterate, the history forgotten. Its
+                // residual is forgotten too, so this cannot repeat for ever.
+                let back = at.clone();
+                *self = Self::default();
+                return Some(back);
+            }
+            Some((best, _)) if residual >= *best => {}
+            _ => self.best = Some((residual, swept.clone())),
+        }
+        let f = difference(&swept, entered);
+        if let Some((last_f, last_g)) = &self.last {
+            if self.changes.len() == MIXING_DEPTH {
+                self.changes.remove(0);
+            }
+            self.changes
+                .push((difference(&f, last_f), difference(&swept, last_g)));
+        }
+        // Least squares by modified Gram–Schmidt, the newest change first: each
+        // direction of `f` taken out of what is left, the same out of `g`.
+        let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(a, b)| a * b).sum() };
+        let mut basis: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+        let (mut left, mut next) = (f.clone(), swept.clone());
+        for (df, dg) in self.changes.iter().rev() {
+            let (mut df, mut dg) = (df.clone(), dg.clone());
+            let whole = dot(&df, &df);
+            for (qf, qg) in &basis {
+                let along = dot(qf, &df);
+                df.iter_mut().zip(qf).for_each(|(x, q)| *x -= along * q);
+                dg.iter_mut().zip(qg).for_each(|(x, q)| *x -= along * q);
+            }
+            let size = dot(&df, &df);
+            if size <= MIXING_SPREAD * MIXING_SPREAD * whole || !size.is_normal() {
+                continue;
+            }
+            let scale = 1.0 / size.sqrt();
+            df.iter_mut().for_each(|x| *x *= scale);
+            dg.iter_mut().for_each(|x| *x *= scale);
+            let along = dot(&df, &left);
+            left.iter_mut().zip(&df).for_each(|(x, q)| *x -= along * q);
+            next.iter_mut().zip(&dg).for_each(|(x, q)| *x -= along * q);
+            basis.push((df, dg));
+        }
+        let within = next
+            .iter()
+            .zip(&swept)
+            .all(|(n, s)| (n - s).abs() <= MIXING_REACH * s.abs());
+        self.last = Some((f, swept));
+        (within && !basis.is_empty()).then_some(next)
     }
 }
 
@@ -1714,6 +1845,60 @@ mod tests {
         }
         assert_eq!(smallest, SMALLEST_SHARE);
         assert!(whole_again >= 4, "{whole_again}");
+    }
+
+    /// A linear sweep whose slowest mode closes 0.1 % a sweep: thousands of
+    /// sweeps alone, a handful more than its unknowns accelerated.
+    #[test]
+    fn mixing_closes_a_slow_linear_sweep_in_about_its_unknowns() {
+        let shares = [0.999, 0.99, 0.9, -0.5];
+        let root = [150.0e5, 149.0e5, 148.0e5, 2.0e5];
+        let sweep = |x: &[f64]| -> Vec<f64> {
+            (0..4)
+                .map(|i| {
+                    // Coupled, so that no unknown is its own mode.
+                    let next = (i + 1) % 4;
+                    let coupled = if next > i {
+                        0.01 * (x[next] - root[next])
+                    } else {
+                        0.0
+                    };
+                    root[i] + shares[i] * (x[i] - root[i]) + coupled
+                })
+                .collect()
+        };
+        let off = |x: &[f64]| {
+            x.iter()
+                .zip(root)
+                .map(|(x, r)| (x - r).abs())
+                .fold(0.0, f64::max)
+        };
+        let mut mixing = SweepMixing::default();
+        let mut x: Vec<f64> = root.iter().map(|r| 1.01 * r).collect();
+        let mut sweeps = 0;
+        while off(&x) > 1.0 {
+            sweeps += 1;
+            assert!(sweeps <= 7, "{} Pa off after 7 sweeps", off(&x));
+            let swept = sweep(&x);
+            let residual = off(&swept);
+            x = mixing.next(&x, swept.clone(), residual).unwrap_or(swept);
+        }
+    }
+
+    /// A start that comes back ten times worse is dropped for the best sweep
+    /// so far, and the history with it; one that would throw a node's pressure
+    /// further than a tenth is not taken.
+    #[test]
+    fn mixing_goes_back_from_a_bad_start_and_never_reaches_far() {
+        let mut mixing = SweepMixing::default();
+        assert_eq!(mixing.next(&[1.0e5], vec![1.1e5], 1.0), None);
+        assert!(!mixing.changes.is_empty() || mixing.last.is_some());
+        assert_eq!(mixing.next(&[3.0e5], vec![4.0e5], 11.0), Some(vec![1.1e5]));
+        assert!(mixing.changes.is_empty() && mixing.last.is_none() && mixing.best.is_none());
+
+        // Two sweeps that move 1 000 and 999 Pa point 10 bar further on.
+        assert_eq!(mixing.next(&[1.0e5], vec![1.01e5], 1.0), None);
+        assert_eq!(mixing.next(&[1.01e5], vec![1.01999e5], 1.0), None);
     }
 
     /// **A rejected step writes nothing** (DESIGN §25 gate 6), asserted on the one
