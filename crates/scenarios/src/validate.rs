@@ -189,6 +189,7 @@ pub(crate) fn validate_node_def(name: &str, def: &NodeDef) -> Result<(), SimErro
         hydrogen_order,
         hydrogen_reference_bar,
         hydrogen_uptake_kg_per_kg,
+        hydrogen_gas,
     } = def
     {
         // The bed's own hydrogen on a line of gas and liquid (M92.2c,
@@ -202,6 +203,13 @@ pub(crate) fn validate_node_def(name: &str, def: &NodeDef) -> Result<(), SimErro
                         "bed reactor '{name}' declares hydrogen_uptake_kg_per_kg without \
                          hydrogen_order and hydrogen_reference_bar: a bed that consumes its \
                          stream's hydrogen reads it (docs/DESIGN.md §89.4)."
+                    )));
+                }
+                if let Some(gas) = hydrogen_gas {
+                    return Err(SimError::Scenario(format!(
+                        "bed reactor '{name}' names hydrogen_gas = \"{gas}\" without \
+                         hydrogen_order and hydrogen_reference_bar: nothing in it would read \
+                         that gas (docs/DESIGN.md §89.11)."
                     )));
                 }
             }
@@ -980,7 +988,8 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 ///   condensing curve): not a
 ///   hydrogen pass, whose hydrogen a mixed bed reads from its own stream. A
 ///   bed declares `hydrogen_order` and `hydrogen_reference_bar`, and the
-///   slate exactly one gas member, the hydrogen it reads. Holes are admitted since
+///   reads one gas member as its hydrogen, `hydrogen_gas` where the slate has
+///   several (M92.4e, §89.11; `build::bed_hydrogen_member`). Holes are admitted since
 ///   M92.2b (§89.3): a mixed stream leaks as Leung's two-flash jet, as a
 ///   boiling one does. A furnace's coil must be in cells
 ///   wherever liquid reaches it (`require_cells_where_liquid`, once the
@@ -1041,22 +1050,6 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                  (§89.4)"
             ));
         }
-    }
-    // The bed reads ONE gas member as its hydrogen (§89.4).
-    let gases = scenario
-        .components
-        .iter()
-        .filter(|c| c.phase.as_deref() == Some("gas"))
-        .count();
-    let beds = scenario
-        .nodes
-        .values()
-        .any(|def| matches!(def, NodeDef::BedReactor { .. }));
-    if beds && gases != 1 {
-        return refuse(format!(
-            "with a catalyst bed and {gases} gas components: a bed reads its stream's one gas \
-             member as its hydrogen, so its slate declares exactly one (§89.4)"
-        ));
     }
     Ok(())
 }

@@ -4681,13 +4681,12 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
             hydrogen_order,
             hydrogen_reference_bar,
             hydrogen_uptake_kg_per_kg,
+            hydrogen_gas,
         } => NodeKind::BedReactor {
-            // The hydrogen mixed into the oil (M92.2c, docs/DESIGN.md §89.4):
-            // the slate's one gas member, which `validate` requires of a plant
-            // with such a bed.
+            // The hydrogen mixed into the oil (M92.2c, docs/DESIGN.md §89.4).
             hydrogen: match (hydrogen_order, hydrogen_reference_bar) {
                 (Some(order), Some(reference)) => Some(MixedHydrogen {
-                    gas: the_gas_member(name, slate)?,
+                    gas: bed_hydrogen_member(name, hydrogen_gas.as_deref(), slate)?,
                     kinetics: HydrogenKinetics {
                         order: *order,
                         reference_pressure: bar_to_pa(*reference),
@@ -4869,16 +4868,31 @@ fn hydrogen_consumption(
     Ok(HydrogenConsumption { uptake, rate: 0.0 })
 }
 
-/// The slate's one gas member, a mixed bed's hydrogen (M92.2c,
-/// docs/DESIGN.md §89.4). `validate` refuses a plant with such a bed whose
-/// slate declares other than one; refused here too, so the index is never
-/// a guess.
-fn the_gas_member(name: &str, slate: &Slate) -> Result<usize, SimError> {
-    let mut gases = (0..slate.len()).filter(|&c| slate.get(c).phase == Phase::Gas);
-    match (gases.next(), gases.next()) {
-        (Some(gas), None) => Ok(gas),
+/// The gas member a mixed bed reads as its hydrogen (M92.2c, M92.4e;
+/// docs/DESIGN.md §89.4, §89.11): the one the bed names, or, naming none, the
+/// slate's one gas member. A slate of several must be told apart by the plant:
+/// the hydrogen is never a guess.
+fn bed_hydrogen_member(
+    name: &str,
+    declared: Option<&str>,
+    slate: &Slate,
+) -> Result<usize, SimError> {
+    let is_gas = |c: &usize| slate.get(*c).phase == Phase::Gas;
+    if let Some(gas) = declared {
+        return slate.index_of(gas).filter(is_gas).ok_or_else(|| {
+            SimError::Scenario(format!(
+                "bed reactor '{name}' names hydrogen_gas = \"{gas}\", which is not a gas \
+                 component of the slate (docs/DESIGN.md §89.11)"
+            ))
+        });
+    }
+    let gases: Vec<usize> = (0..slate.len()).filter(is_gas).collect();
+    match gases[..] {
+        [only] => Ok(only),
         _ => Err(SimError::Scenario(format!(
-            "bed reactor '{name}' reads its stream's gas as its hydrogen, so its slate declares              exactly one gas member (docs/DESIGN.md §89.4)"
+            "bed reactor '{name}' declares no hydrogen_gas on a slate of {} gas components: \
+             say which of them is the hydrogen its reaction consumes (docs/DESIGN.md §89.11)",
+            gases.len()
         ))),
     }
 }
@@ -4903,15 +4917,16 @@ fn order_uptake(
 ) -> Result<(), SimError> {
     let paths = reactions.paths();
     for (name, def) in &scenario.nodes {
-        // A mixed bed's hydrogen is its stream's gas member (M92.2c,
+        // A mixed bed's hydrogen is a gas member of its stream (M92.2c,
         // docs/DESIGN.md §89.4): no path may form or crack it, or the
         // consumption step would count that hydrogen twice.
         if let NodeDef::BedReactor {
             hydrogen_order: Some(_),
+            hydrogen_gas,
             ..
         } = def
         {
-            let gas = the_gas_member(name, slate)?;
+            let gas = bed_hydrogen_member(name, hydrogen_gas.as_deref(), slate)?;
             if paths.iter().any(|&(from, to)| from == gas || to == gas) {
                 return Err(SimError::Scenario(format!(
                     "bed reactor '{name}' reads '{}' as its hydrogen, but reactions = \"{}\"                      converts it along a path: the bed's hydrogen is consumed by its uptake                      table alone (docs/DESIGN.md §89.4)",

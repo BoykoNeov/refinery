@@ -301,9 +301,11 @@ impl EquilibriumWithGases {
         // hydrocracker's streams (Wegstein, *Comm. ACM* 1 (1958) 9). `last` is
         // the round before: its K and what it left. The step is taken only
         // while the remainder shrinks, and no longer than `SECANT_REACH` of it;
-        // otherwise the round substitutes, as with several gases.
-        let mut last: Option<(f64, f64)> = None;
-        let mut substituted = true;
+        // otherwise the round substitutes. Several gases each take their own
+        // secant, as Wegstein's method does with several unknowns (M92.4e): they
+        // move one another only through how much vapour there is.
+        let mut last: Vec<Option<(f64, f64)>> = vec![None; dissolving_k.len()];
+        let mut substituted = vec![true; dissolving_k.len()];
         let mut start = None;
         let mut phases = PhaseAmounts {
             liquid: vec![0.0; n],
@@ -333,13 +335,12 @@ impl EquilibriumWithGases {
             let close = K_CLOSE + 4.0 * f64::EPSILON / thinnest;
             // Read each dissolving gas's K back from the liquid it gives.
             let mut moved = false;
-            let alone = dissolving_k.len() == 1;
             let total: f64 = phases.liquid.iter().sum();
             debug_assert!(total > 0.0, "a liquid cut's x is positive at any β");
             for (share, amount) in shares.iter_mut().zip(&phases.liquid) {
                 *share = amount / total;
             }
-            for entry in dissolving_k.iter_mut() {
+            for (g, entry) in dissolving_k.iter_mut().enumerate() {
                 let gas = self
                     .dissolving_law(entry.0)
                     .expect("listed from self.dissolving");
@@ -362,7 +363,7 @@ impl EquilibriumWithGases {
                 let closed = match (entry.1, next) {
                     (Some(old), Some(new)) => {
                         (new - old).abs() <= close * old.abs()
-                            || (substituted && entry.2 == Some(new))
+                            || (substituted[g] && entry.2 == Some(new))
                     }
                     (None, None) => true,
                     _ => false,
@@ -371,20 +372,20 @@ impl EquilibriumWithGases {
                     moved = true;
                 }
                 let mut taken = next;
-                substituted = true;
-                if let (true, Some(old), Some(new)) = (alone && !closed, entry.1, next) {
+                substituted[g] = true;
+                if let (false, Some(old), Some(new)) = (closed, entry.1, next) {
                     let left = new - old;
-                    if let Some((before, left_before)) = last {
+                    if let Some((before, left_before)) = last[g] {
                         let step = -left * (old - before) / (left - left_before);
                         if left.abs() < left_before.abs()
                             && step.abs() <= SECANT_REACH * left.abs()
                             && old + step > 0.0
                         {
                             taken = Some(old + step);
-                            substituted = false;
+                            substituted[g] = false;
                         }
                     }
-                    last = Some((old, left));
+                    last[g] = Some((old, left));
                 }
                 entry.2 = entry.1;
                 entry.1 = taken;
@@ -466,6 +467,9 @@ impl EquilibriumWithGases {
                     let liquid = z[c] / (1.0 + beta * (kc - 1.0));
                     (liquid, kc * liquid)
                 }
+                // A gas the feed holds none of has no share in either phase,
+                // where all is liquid (`β = 0`) too.
+                None if z[c] <= 0.0 => (0.0, 0.0),
                 None => (0.0, z[c] / beta),
             };
         }
@@ -1329,6 +1333,117 @@ pub(crate) mod tests {
         assert!(two_phase > 100, "{two_phase} of {flashes} in two phases");
         let each = f64::from(ROUNDS.with(|rounds| rounds.get())) / f64::from(flashes);
         assert!(each < 6.0, "{each} rounds a flash");
+    }
+
+    /// Methane beside the hydrogen (M92.4e, docs/DESIGN.md §89.11): each gas
+    /// closes its own law in few rounds, whatever the other does, and a gas the
+    /// slate knows but the stream does not hold changes nothing.
+    #[test]
+    fn two_dissolved_gases_close_their_laws_in_few_rounds() {
+        let (one, one_slate) = (model(), slate());
+        let (model, slate) = with_methane();
+        let (mut flashes, mut two_phase, mut most) = (0, 0, 0);
+        let mut all = 0;
+        for celsius in [20.0, 50.0, 150.0, 250.0, 340.0, 400.0, 450.0] {
+            for bar in [2.0, 20.0, 80.0, 150.0, 200.0] {
+                for share in [1e-6, 0.001, 0.01, 0.05, 0.1, 0.5, 0.95] {
+                    let (t, p) = (Kelvin(celsius + 273.15), Pascal(bar * 1e5));
+                    let oil = 1.0 - share;
+                    let at = |methane: f64| {
+                        let held = [0.4 * oil, 0.6 * oil, share * (1.0 - methane)];
+                        let mass = Composition::from_weights(&[
+                            held[0],
+                            held[1],
+                            held[2],
+                            share * methane,
+                        ]);
+                        let feed = MoleFractions::from_mass(&mass.unwrap(), &slate).unwrap();
+                        ROUNDS.with(|rounds| rounds.set(0));
+                        let flashed = model.flash(&feed, &slate, &TroutonThermo::new(), t, p);
+                        (feed, flashed.unwrap(), ROUNDS.with(|rounds| rounds.get()))
+                    };
+                    for methane in [0.01, 0.25, 0.7, 0.99, 1.0] {
+                        let (feed, flashed, rounds) = at(methane);
+                        flashes += 1;
+                        all += rounds;
+                        most = most.max(rounds);
+                        let beta = flashed.vapour_fraction;
+                        if beta <= 0.0 || beta >= 1.0 {
+                            continue;
+                        }
+                        two_phase += 1;
+                        let (x, y) = (flashed.liquid.fractions(), flashed.vapour.fractions());
+                        for gas in &model.dissolving {
+                            if x[gas.gas] <= 0.0 {
+                                continue;
+                            }
+                            let h = gas.coefficient(x, x[gas.gas], t).unwrap();
+                            let held = h * x[gas.gas] / (y[gas.gas] * p.value()) - 1.0;
+                            assert!(held.abs() < 1e-9, "{celsius} C {bar} bar {share}: {held}");
+                        }
+                        for c in 0..4 {
+                            let z = beta * y[c] + (1.0 - beta) * x[c];
+                            assert!((z - feed.fractions()[c]).abs() < 1e-12);
+                        }
+                    }
+                    let (_, none, _) = at(0.0);
+                    let mass = Composition::from_weights(&[0.4 * oil, 0.6 * oil, share]).unwrap();
+                    let feed = MoleFractions::from_mass(&mass, &one_slate).unwrap();
+                    let alone = one
+                        .flash(&feed, &one_slate, &TroutonThermo::new(), t, p)
+                        .unwrap();
+                    let alike = |a: f64, b: f64| assert!((a - b).abs() < 1e-11, "{a} / {b}");
+                    alike(none.vapour_fraction, alone.vapour_fraction);
+                    for c in 0..3 {
+                        alike(none.liquid.fractions()[c], alone.liquid.fractions()[c]);
+                        alike(none.vapour.fractions()[c], alone.vapour.fractions()[c]);
+                    }
+                }
+            }
+        }
+        assert!(two_phase > 400, "{two_phase} of {flashes} in two phases");
+        let each = f64::from(all) / f64::from(flashes);
+        println!("{each} rounds a flash, {most} at most, {two_phase} of {flashes}");
+        assert!(each < 7.0, "{each} rounds a flash");
+        assert!(most < 25, "{most} rounds in the worst flash");
+    }
+
+    /// `slate` and `model` with methane: its constants fitted to the IUPAC
+    /// Solubility Data Series 27/28 (`tools/steptime/prototypes/m92_4/
+    /// methane_fit.py`), diesel standing in as n-hexadecane, gas oil as
+    /// n-eicosane.
+    fn with_methane() -> (EquilibriumWithGases, Slate) {
+        let mut members: Vec<PseudoComponent> = slate().iter().cloned().collect();
+        members.push(PseudoComponent {
+            name: "methane".into(),
+            tb: Kelvin(-161.5 + 273.15),
+            molar_mass: KgPerMol(0.016043),
+            cp: JPerKgK(2_230.0),
+            ..members[2].clone()
+        });
+        let law = |a: f64, c: f64| {
+            Some(HenryLaw {
+                a: Pascal(a * 1e6),
+                b: Pascal(27.585361e6),
+                c: PascalPerKelvin(c * 1e6),
+                held_above: Kelvin(150.05 + 273.15),
+            })
+        };
+        let mut dissolving = model().dissolving;
+        dissolving[0].laws.push(None);
+        dissolving.push(DissolvingGas {
+            gas: 3,
+            laws: vec![
+                law(15.675396, 0.05565053),
+                law(15.293633, 0.04179294),
+                None,
+                None,
+            ],
+        });
+        (
+            EquilibriumWithGases::new(dissolving).unwrap(),
+            Slate::new(members).unwrap(),
+        )
     }
 
     fn cut(name: &str, tb_c: f64, molar_mass: f64, density: f64, cp: f64) -> PseudoComponent {

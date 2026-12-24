@@ -28,3 +28,7 @@ trial flashing the stream anew. **Since M92.4d** (DESIGN §89.10) 6 000 ticks ta
 **The purge does nothing here.** The slate's lightest lump boils at −10 °C, and
 the cold oil takes nearly all of it: the drum's gas stays 99.9 % hydrogen. The
 "purge shut" story needs a lighter product (methane, ethane) to build up.
+
+**Nor does it with methane** (M92.4e, DESIGN §89.11): `hydrocracker_mixed_methane.toml`,
+4 mol% methane in the makeup, its solubility from `methane_fit.py`. The oil carries the
+methane away, and an open purge makes the gas slightly dirtier.

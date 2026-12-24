@@ -35434,3 +35434,66 @@ nodes' own comparison refuses the same cells, some flashes later.
 
 FULL tier 1 601 passed; every shipped plant (79) byte-identical on both solvers (none
 carries gas and oil in one stream yet).
+
+### 89.11 M92.4e, first part — a second gas in the hydrogen, and what a purge does (2026-12-24)
+
+The user agreed to one light gas for the "mix, then heat" plant, so that shutting
+its purge would let something build up. Methane, arriving with the makeup, as real
+makeup hydrogen carries it (96 to 99.99 mol% hydrogen by the patents a search
+found). The engine now carries it; **the story it was added for does not happen**.
+
+**What changed in the engine.**
+
+- **A bed names its hydrogen**: `hydrogen_gas = "hydrogen"`. Without it the slate's
+  one gas, as before; a slate of several must say. The bed's rates follow that
+  gas's own partial pressure and its uptake is taken from it; any other gas passes
+  through and thins it. Refused by name: several gases and no name, a name that is
+  no gas of the slate, the key on a bed that reads no hydrogen.
+- **Two dissolving gases close as fast as one.** Only a gas alone had the secant of
+  §89.9; two were substituted, and the plant ran many times slower. Each gas now
+  takes its own secant (Wegstein's method, one unknown at a time): 5.7 rounds a
+  flash over 1 225 states, 20 at worst. A stream with one gas keeps its bits.
+- **A gas the slate knows and a stream does not hold** divided nought by nought
+  where all of the stream was liquid. No plant could reach it with one gas.
+
+**Methane's solubility** is fitted by `tools/steptime/prototypes/m92_4/methane_fit.py`
+in the form of §89.1's law, to measurements printed in the IUPAC Solubility Data
+Series 27/28 (Clever and Young, 1987; served by NIST): n-hexadecane for the
+distillate, n-eicosane for the gas oil, held above 150 °C as hydrogen's is. 4.2 %
+rms over 25 hexadecane points, 8.8 % at worst; eicosane's 5 points without dissolved
+gas within 1.7 %, its rise with dissolved gas taken from hexadecane. **At the bed the
+law is a third too stiff** (30 MPa against 22 measured at 350 °C): methane's
+coefficient falls again above about 200 °C, which a straight line cannot follow. The
+cold drum, where the oil carries methane away, is inside the data.
+
+**What the purge does** (`hydrocracker_mixed_methane.toml` beside the script and its
+variants, Newton, settled; the last four rows are probes, 40 minutes in and still
+drifting):
+
+| | purge | hydrogen in the recycle, mol% | makeup, kg/s |
+|---|---|---|---|
+| makeup 4 mol% methane | shut | 97.0 | 0.297 |
+| | open, 0.28 kg/s | 96.5 | 0.581 |
+| makeup 10 mol% methane | shut | 92.1 | 0.406 |
+| | open, 0.32 kg/s | 91.2 | 0.738 |
+| 4 mol%, five times the hydrogen uptake | shut | 89.2 | 1.15 |
+| | open | 91.4 | 1.41 |
+| 4 mol%, a gas four times less soluble | shut | 92.3 | 0.280 |
+| | open | 94.1 | 0.547 |
+
+**Opening the purge makes the gas dirtier.** 50 kg/s of cold oil at 150 bar dissolves
+methane and leaves with it, about as fast as the makeup brings it in, because this bed
+cracks only 14 % of its feed and takes 0.18 kg/s of hydrogen. What the purge lets out
+is replaced by makeup that brings its own methane. A purge earns its keep only where
+the hydrogen used is large against what the oil can carry away. The bed hardly minds
+either way: its rates go as the root of the hydrogen's pressure.
+
+**Checked**: both laws closed to 1e-9 over that grid, the feed's moles to 1e-12, a
+gas absent from the stream changing nothing; in the bed of §89.4 with methane in its
+hydrogen, the methane that enters leaves, the reaction takes hydrogen alone and the
+solvers agree to 1e-6; the refusals. FULL tier 1 603 passed; every shipped plant (79)
+byte-identical on both solvers. **Mutations**: seven of eight caught (nought by nought
+back; one secant for both gases; none for several; the bed's name ignored, or not
+checked for a gas, or not asked for; the key on a bed that reads no hydrogen). The
+eighth survives: that a rounding cycle closes the search only after a plain round, a
+guard from §89.9 that no state of the grid reaches.

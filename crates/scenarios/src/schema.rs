@@ -792,6 +792,13 @@ pub enum NodeDef {
         /// `hydrogen_order`.
         #[serde(default)]
         hydrogen_uptake_kg_per_kg: Option<BTreeMap<String, f64>>,
+        /// Which gas component is the hydrogen (M92.4e, docs/DESIGN.md §89.11):
+        /// its partial pressure drives the rates and the uptake is taken from
+        /// it; any other gas in the stream only dilutes it. OPTIONAL — absent,
+        /// the slate's one gas component; a slate of several must say. Only
+        /// with `hydrogen_order`.
+        #[serde(default)]
+        hydrogen_gas: Option<String>,
     },
     /// The hydrogen pass beside a catalyst bed (M59.1, docs/DESIGN.md §64.2):
     /// a hydrogen stream through the bed `bed` names, one inlet and one outlet,

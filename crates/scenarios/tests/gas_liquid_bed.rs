@@ -528,6 +528,74 @@ fn a_bed_without_uptake_consumes_nothing() {
     assert!((into - out).abs() <= 1e-12 * into, "{into} in, {out} out");
 }
 
+/// `src` with methane in its hydrogen (M92.4e, docs/DESIGN.md §89.11), listed
+/// before it in the slate, dissolving by its own law (`tools/steptime/
+/// prototypes/m92_4/methane_fit.py`), the bed naming its hydrogen.
+fn with_methane(src: &str) -> String {
+    let mixed = src
+        .replace(
+            "[[components]]\nname = \"hydrogen\"",
+            "[[components]]\nname = \"methane\"\nphase = \"gas\"\ntb_c = -161.5\n\
+             molar_mass_kg_per_mol = 0.016043\ncp_j_per_kg_k = 2230.0\n\n\
+             [[components]]\nname = \"hydrogen\"",
+        )
+        .replace(
+            "[[components]]\nname = \"distillate\"",
+            "[[components.gas_solubility]]\ngas = \"methane\"\nstand_in = \"n-eicosane\"\n\
+             a_mpa = 15.293633\nb_mpa = 27.585361\nc_mpa_per_k = 0.04179294\n\
+             held_above_c = 150.05\n\n[[components]]\nname = \"distillate\"",
+        )
+        .replace("{ hydrogen = 1.0 }", "{ hydrogen = 0.7, methane = 0.3 }")
+        .replace(
+            "hydrogen_order",
+            "hydrogen_gas = \"hydrogen\"\nhydrogen_order",
+        );
+    assert_eq!(mixed.matches("methane").count(), 3);
+    mixed
+}
+
+/// **Methane in the hydrogen only thins it** (M92.4e): the bed reads the gas
+/// it names, at that gas's own partial pressure; the reaction takes hydrogen
+/// alone, and every gram of methane that enters leaves.
+#[test]
+fn methane_in_the_hydrogen_passes_through_the_bed() {
+    let run = |src: &str| {
+        let mut engine = build(src).unwrap();
+        for _ in 0..20 {
+            engine.tick().unwrap();
+        }
+        engine.snapshot()
+    };
+    let pure = run(&mix_then_heat("newton", UPTAKE));
+    let mixed = run(&with_methane(&mix_then_heat("newton", UPTAKE)));
+    let game = run(&with_methane(&mix_then_heat("simple", UPTAKE)));
+    const METHANE: usize = 4;
+    const HYDROGEN: usize = 5;
+    let member = |name: &str, c: usize| {
+        let e = edge(&mixed, name);
+        e.stream.mass_flow.value() * e.stream.composition.fractions()[c]
+    };
+    let whole = edge(&mixed, "bed_out").stream.mass_flow.value();
+    let (into, out) = (member("to_bed", METHANE), member("bed_out", METHANE));
+    assert!(
+        into > 0.1 && (into - out).abs() < 1e-7 * whole,
+        "{into}, {out}"
+    );
+    let consumed = node(&mixed, "bed").hydrogen_into_products_kg_s.unwrap();
+    let lost = member("to_bed", HYDROGEN) - member("bed_out", HYDROGEN);
+    assert!(consumed > 0.01 && (consumed - lost).abs() < 1e-7 * whole);
+    // Three tenths by mass is 5 % of the gas by moles: the hydrogen's pressure
+    // falls by about that, less what the oil takes of the methane.
+    let partial = |s: &Snapshot| {
+        let bed = node(s, "bed");
+        bed.hydrogen_partial_pressure_pa.unwrap() / bed.pressure_pa
+    };
+    let thinned = partial(&mixed) / partial(&pure);
+    assert!((0.92..0.97).contains(&thinned), "{thinned}");
+    let apart = partial(&game) / partial(&mixed) - 1.0;
+    assert!(apart.abs() < 1e-6, "the solvers {apart} apart");
+}
+
 /// **The wall fails on the mixed line and its hole leaks** (M58's wall,
 /// M92.2b's jet): loaded 0.3 K under its limit, the bed's reaction heats it
 /// past it within a few ticks, the hole on its outlet opens on hydrogen and
@@ -665,14 +733,20 @@ fn what_a_mixed_bed_may_not_be_is_refused() {
         base.replace("hydrogen_order = 0.5", "hydrogen_order = 0.0"),
         "hydrogen_order = 0",
     );
-    // Two gases: which is the hydrogen?
+    // Two gases: which is the hydrogen? Named, it must be a gas of the slate;
+    // and a bed that reads no hydrogen names none.
+    let two_gases = with_methane(&base).replace("hydrogen_gas = \"hydrogen\"\n", "");
+    refused(two_gases, "declares no hydrogen_gas on a slate of 2 gas");
+    for not_a_gas in ["vgo", "helium"] {
+        let named = format!("hydrogen_gas = \"{not_a_gas}\"\nhydrogen_order");
+        refused(
+            base.replace("hydrogen_order", &named),
+            "is not a gas component of the slate",
+        );
+    }
     refused(
-        base.replace(
-            "[nodes.oil]",
-            "[[components]]\nname = \"methane\"\nphase = \"gas\"\ntb_c = -161.5\n\
-             molar_mass_kg_per_mol = 0.016\ncp_j_per_kg_k = 2200.0\n\n[nodes.oil]",
-        ),
-        "exactly one",
+        bed_keys("hydrogen_gas = \"hydrogen\""),
+        "names hydrogen_gas = \"hydrogen\" without",
     );
     // Uptake on the hydrogen itself, and figures that fall along a path.
     refused(

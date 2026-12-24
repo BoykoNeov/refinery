@@ -12253,7 +12253,9 @@ pressurised two-phase drum), D14, D16.
   liquid by default, running on with damage a toggle). M92.4c, coolers on a
   mixed line, landed the same day (§89.9). M92.4d, the closed
   loop made fast enough on the game solver, landed the same day (§89.10; B79
-  closed). Next: M92.4e and M92.4f, the two plants (both drafted), and the compressor's keys
-  on a screen.
+  closed). M92.4e's first part, methane in the hydrogen, landed the same day
+  (§89.11): the purge story it was for does not happen, the oil carrying the methane
+  away; the user to choose. Next: the plants M92.4e and M92.4f (drafted), and the
+  compressor's keys on a screen.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room
   and the five stories measured again).
