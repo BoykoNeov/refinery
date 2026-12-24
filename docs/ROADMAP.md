@@ -12246,6 +12246,10 @@ pressurised two-phase drum), D14, D16.
   blows through the bottom; empty, a drum of gas. A drum with no gas at all
   is still refused (B76); the game solver weak at a 2 s tick (B77).
 - [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
-  plants, one per layout.
+  plants, one per layout. M92.4a, a check valve on a mixed line, landed
+  2026-12-24 (DESIGN §89.7; B75 closed where a plant has one; the re-solves
+  Anderson's, the game solver's group shifts damped). Next: M92.4b, the
+  recycle compressor and what it does when liquid reaches it (**ask first**);
+  M92.4c and M92.4d, the two plants.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room
   and the five stories measured again).

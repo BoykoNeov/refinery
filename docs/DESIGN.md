@@ -35123,3 +35123,100 @@ its latent heat, or at the trial's pressure. Two survived at first, the mix with
 its latent heat and the mix passed as gas, and got a check each; twelve of twelve
 are now caught.
 Every shipped plant (79) stayed byte-identical on both solvers. FULL tier 1 571 passed.
+
+### 89.7 M92.4a — a check valve on a mixed line (2026-12-24)
+
+The first piece of M92.4: the disc a real plant has on its recycle hydrogen's
+return, so that a drum fuller and tighter than its hydrogen supply does not push
+oil back into it (ledger row **B75**). `line_flash = "equilibrium_with_gases"`
+now admits `type = "check_valve"`.
+
+**No new law.** The disc is §33's: an opening read off the forward drive of its
+branch, zero at or below none. What it then passes is what a control valve would
+at that opening: a gas alone by the ISA gas law (`x_t` required, as on any plant),
+a stream of gas and liquid by the liquid law at the mixture's density (B63). Its
+drive is its branch's, the pipe after it included (E26).
+
+**Admitting it was not enough.** Two weaknesses of the solvers stood behind it,
+both on plants that carry a gas in their oil and on no other.
+
+*The re-solves of a tick* (`RelaxedFlows`). More hydrogen at the junction makes a
+lighter mixture, a lighter mixture needs a higher pressure ahead of the feed line,
+and a higher pressure lets less hydrogen in. Near the pressure its supply stands
+at, that answer is several times the question: plain re-solves flip between no
+hydrogen and 1.33 kg/s for ever. §89.5's cure, one step length for every flow read
+off the last two passes (Aitken's), has one number for two or three coupled
+answers; its step fell to its floor every third pass and the tick ran out at 60
+with 1e-6 still to go. The passes are now **Anderson's** (J. ACM 12, 1965,
+547–560): the least squares of the last four moves, a slope for each. Every term
+is a difference of flows that balance, so the blend balances. Two guards:
+
+- a step that would turn round a flow its solve did not turn is shortened, whole,
+  to nine tenths of the way to zero; under a tenth of it left, the plain blend is
+  taken instead. Read across the disc's closing, a slope overshoots into a backflow
+  no solve found, whose stream is oily gas instead of hydrogen, and the passes went
+  round that for ever;
+- a flow under 1e-6 of the largest is a line at rest. A shut liquid line carries
+  rounding of either sign, and it held every step to nothing.
+
+They start at the fourth pass, not the tenth: a tick that has not settled by then
+is flipping, and the six passes between were spent on it.
+
+*The game solver's group shifts* (`correct_groups`). A full drum's first tick with
+the disc did not close in 5 000 sweeps. The groups are shifted by what balances
+their sum; while the feed runs backwards for a sweep, that sum keeps a flow no
+common shift moves (`member_weights`), some 13 kg/s here, and the shift that would
+balance it is 31 bar. The next sweep undoes it. On a plant with a separator:
+
+- each time ten sweeps bring no better residual, the share of a shift that is taken
+  is halved (`GroupShifts`). This is what closes it;
+- a group is parted where a disc inside it stands shut (`parted`): the groups are
+  built from the pass's seed, where it may stand open, and its two sides answer
+  nothing in common. This is speed alone: 12 ticks in 10 s against 51.
+
+Neither changes an answer: what is accepted is still each node's own balance.
+
+**Measured** on §89.5's test plant with a disc of Kv 100, full lift at 0.1 bar, on
+the hydrogen: 36 harsh starts a solver (oil/hydrogen at 126/121, 150/121 and 126/126
+bar, ticks of 0.1, 0.5 and 2 s, levels of 2 and 5.6 m, the bottom shut or on its
+loop), 60 ticks each or 10 s of wall time.
+
+| | ran, or still running at the time cap | drum with no gas (B76) | stopped otherwise |
+|---|---:|---:|---:|
+| Newton, with the disc | 26 + 3 | 7 | 0 |
+| the game solver, with the disc | 14 + 17 | 5 | 0 |
+| Newton, without the disc | 22 + 2 | 2 | 10 |
+
+With the disc no start took any oil back. A Newton tick took up to 41 re-solves of
+the 60 allowed, a game solver's up to 54, near the disc's closing.
+
+**What it leaves out**: a disc shuts at once and tight, as §33's does (no slam, no
+leak-back). A drum with no gas left is still refused (B76), and the disc brings it
+on sooner in one way: with its hydrogen shut out, an overfed drum's pocket only
+dissolves. The game solver takes seconds a tick on a drum over its top nozzle
+(B77).
+
+**Checked** (`separator_reference.rs`; `RelaxedFlows`, `parted` and `GroupShifts` in
+unit tests):
+
+- **the hand calculation**, every tick of the overfed runs below with the disc more than
+  2 kPa off its seat: the smoothstep opening, the valve's IEC 60534 flow with its
+  expansion factor and the pipe's friction in series, to 3e-4. The engine's 1 Pa
+  smoothing of a drop is most of what is left there;
+- four overfed drums on Newton (oil at 126 and 150 bar, hydrogen at 121, ticks of
+  0.1–2 s): never a kilogram of oil back, the disc on its seat where the oil starts
+  at 150 bar and lifting as the junction falls; two of them on the game solver, the
+  two alike to 1e-5, the full drum's first tick among them;
+- the disc on the mixed feed line: the density its flow comes to is the mixture's
+  by hand to 5 %, and a full drum whose two supplies fall to 70 bar holds its
+  pressure behind it, where a control valve let it run back (§89.6);
+- two answers coupled at −2.5 and 0.8 settle in five passes to 1e-9; no backflow
+  is overshot into; a line at rest holds nothing back.
+
+**Mutations**, eleven: one move remembered; no limit on an overshoot; rounding on a
+shut line counted; no plain blend; the slope's move with its sign turned; nothing
+taken of what the slopes leave; a group never parted; single nodes kept; the shifts
+never halved; the halving not taken; the check valve refused. The shut line's
+rounding survived at first, its test never reaching the guard, and got numbers that
+do; eleven of eleven are now caught. Every shipped plant (79) stayed byte-identical
+on both solvers. FULL tier 1579 passed.

@@ -847,6 +847,221 @@ actions = [{ valve = "gas_valve", position = 0.0 }]
     assert!(beyond.contains("5.69"), "{beyond}");
 }
 
+/// The plant with a check valve (Kv 100, full lift at 0.1 bar) between the
+/// hydrogen supply and the junction, 2 m of pipe after it.
+fn with_hydrogen_check_valve(src: &str) -> String {
+    let (line, feed, mix) = (
+        "from = \"hydrogen\"\nto = \"mix\"",
+        "[[pipes]]\nname = \"feed_line\"",
+        "[nodes.mix]",
+    );
+    for once in [line, feed, mix] {
+        assert_eq!(src.matches(once).count(), 1, "{once}");
+    }
+    src.replace(line, "from = \"hydrogen\"\nto = \"disc\"")
+        .replace(
+            feed,
+            &format!(
+                "[[pipes]]\nname = \"disc_line\"\nfrom = \"disc\"\nto = \"mix\"\n\
+                 length_m = 2.0\ndiameter_m = 0.08\n\n{feed}"
+            ),
+        )
+        .replace(
+            mix,
+            &format!(
+                "[nodes.disc]\ntype = \"check_valve\"\nkv = 100.0\nfull_open_bar = 0.1\n\
+                 x_t = 0.7\n\n{mix}"
+            ),
+        )
+}
+
+/// The two supplies' pressures [bar] set in the file.
+fn supplied(src: &str, oil: &str, hydrogen: &str) -> String {
+    let mut out = src.to_string();
+    for (name, bar) in [("oil", oil), ("hydrogen", hydrogen)] {
+        let at = |bar: &str| format!("[nodes.{name}]\ntype = \"source\"\npressure_bar = {bar}");
+        assert_eq!(out.matches(&at("126.0")).count(), 1);
+        out = out.replace(&at("126.0"), &at(bar));
+    }
+    out
+}
+
+/// What a check valve and its outlet pipe pass [kg/s] at a forward drive [Pa],
+/// by hand: the smoothstep opening, the valve's `ΔP = (Q/Kv·x)²·SG` and the
+/// pipe's Darcy–Weisbach friction (f = 0.02) in series, at one density. `gas`:
+/// the valve's inlet pressure [Pa] and choking ratio `F_k·x_T`. SG is against
+/// the engine's reference water, 998 kg/m³.
+fn through_the_disc(
+    drive: f64,
+    density: f64,
+    gas: Option<(f64, f64)>,
+    kv: f64,
+    length: f64,
+    diameter: f64,
+) -> f64 {
+    let t = (drive / 0.1e5).clamp(0.0, 1.0);
+    let opening = t * t * (3.0 - 2.0 * t);
+    let valve = 1.0e5 * density / 998.0 * (3600.0 / (kv * opening)).powi(2);
+    let area = std::f64::consts::FRAC_PI_4 * diameter * diameter;
+    let pipe = 0.02 * length / diameter * density / 2.0 / (area * area);
+    // In gas service the valve's flow is `Y` of that, `Y = 1 − x/(3·F_k·x_T)`
+    // with `x` its own drop over its inlet's pressure (IEC 60534-2-1).
+    let share = drive * valve / (valve + pipe);
+    let y = 1.0 - gas.map_or(0.0, |(inlet, x_choke)| share / inlet / (3.0 * x_choke));
+    density * (drive / (valve / (y * y) + pipe)).sqrt()
+}
+
+/// A check valve on the hydrogen's line of an overfilled drum (M92.4a, docs/
+/// DESIGN.md §89.7): the hydrogen supply below the pressure the drum climbs to,
+/// where without the disc oil runs back into it and the tick does not settle
+/// (DEFERRED B75). Oil (bar), hydrogen (bar), tick (s), level (m), the bottom
+/// valve shut or not, ticks.
+type Overfed = (&'static str, &'static str, &'static str, f64, bool, u32);
+
+/// Runs one, its books and its state checked every tick; the least and the most
+/// hydrogen it took [kg/s], and the drum's last pressure [Pa] and level [m].
+fn overfed(solver: &str, (oil, hydrogen, dt, level, shut, ticks): Overfed) -> [f64; 4] {
+    let src = supplied(
+        &with_hydrogen_check_valve(&plant(solver, level)),
+        oil,
+        hydrogen,
+    );
+    let src = src.replace("dt = 0.5", &format!("dt = {dt}"));
+    let mut engine = if shut {
+        by_hand(&src, 0.0)
+    } else {
+        build(&src).unwrap()
+    };
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for tick in 0..ticks {
+        engine
+            .tick()
+            .unwrap_or_else(|e| panic!("{solver}, {oil}/{hydrogen} bar, {dt} s, tick {tick}: {e}"));
+        let s = engine.snapshot();
+        check_state(&s);
+        let through = flow(&s, "disc_line");
+        close(
+            flow(&s, "hydrogen_line") + 1.0,
+            through + 1.0,
+            1e-6,
+            "the hydrogen into the disc and out of it",
+        );
+        // By hand, wherever the disc is well off its seat (nearer, the solvers'
+        // 1 Pa smoothing of a drop shows): ideal hydrogen at the disc's own
+        // pressure and temperature.
+        let (disc, mix) = (node(&s, "disc").pressure_pa, node(&s, "mix").pressure_pa);
+        if disc - mix > 2.0e3 {
+            let density = disc * MOLAR_MASS[HYDROGEN] / (R_GAS * node(&s, "disc").temperature_k);
+            let gamma = CP[HYDROGEN] / (CP[HYDROGEN] - R_GAS / MOLAR_MASS[HYDROGEN]);
+            let x_choke = gamma / 1.4 * 0.7;
+            close(
+                through,
+                through_the_disc(disc - mix, density, Some((disc, x_choke)), 100.0, 2.0, 0.08),
+                3e-4,
+                &format!("the hydrogen through the disc at {} Pa", disc - mix),
+            );
+        }
+        least = least.min(through);
+        most = most.max(through);
+    }
+    let s = engine.snapshot();
+    let d = drum(&s);
+    [least, most, d.contents.pressure.value(), d.level().value()]
+}
+
+/// Held shut from the start by oil at 150 bar, opening as the junction falls;
+/// a drum filling past its top; a full one on a long tick.
+const OVERFED: [Overfed; 4] = [
+    ("150.0", "121.0", "0.1", 2.0, true, 40),
+    ("126.0", "121.0", "0.5", 5.6, true, 60),
+    ("150.0", "121.0", "0.5", 5.6, false, 40),
+    ("126.0", "121.0", "2.0", 5.6, false, 10),
+];
+
+#[test]
+fn slow_a_check_valve_keeps_the_oil_out_of_the_hydrogen() {
+    let ends: Vec<[f64; 4]> = OVERFED
+        .iter()
+        .map(|case| overfed("newton", *case))
+        .collect();
+    for (case, [least, most, ..]) in OVERFED.iter().zip(&ends) {
+        assert!(*least > -1e-6, "{case:?}: {least} kg/s back");
+        assert!(*most > 0.5, "{case:?}: at most {most} kg/s");
+    }
+    // The first case's disc seats.
+    assert!(ends[0][0] < 1e-6, "{ends:?}");
+}
+
+/// The game solver on the same disc, and the two alike.
+#[test]
+fn slow_the_solvers_agree_on_the_check_valve() {
+    for case in [
+        ("150.0", "121.0", "0.1", 2.0, true, 15),
+        ("126.0", "121.0", "0.5", 5.6, true, 12),
+    ] {
+        let [newton, simple] = ["newton", "simple"].map(|solver| overfed(solver, case));
+        for (n, s) in newton.iter().zip(&simple) {
+            assert!(
+                (n - s).abs() <= 1e-5 * n.abs().max(1.0),
+                "{case:?}: {n} against {s}"
+            );
+        }
+    }
+}
+
+/// A check valve on the mixed line itself: forward it passes the mixture by the
+/// liquid law at its density (B63), and a full drum whose supplies are lost
+/// does not run back through it.
+#[test]
+fn a_check_valve_on_the_mixed_line_holds_a_full_drum() {
+    let src = plant("newton", 5.69)
+        .replace(
+            "from = \"mix\"\nto = \"drum\"\nlength_m = 20.0\ndiameter_m = 0.15",
+            "from = \"disc\"\nto = \"drum\"\nlength_m = 2.0\ndiameter_m = 0.30",
+        )
+        .replace(
+            "[[pipes]]\nname = \"feed_line\"",
+            "[[pipes]]\nname = \"inlet_line\"\nfrom = \"mix\"\nto = \"disc\"\nlength_m = 20.0\n\
+             diameter_m = 0.15\n\n[[pipes]]\nname = \"feed_line\"",
+        )
+        .replace(
+            "[nodes.mix]",
+            "[nodes.disc]\ntype = \"check_valve\"\nkv = 400.0\nfull_open_bar = 0.1\n\n[nodes.mix]",
+        );
+    let mut engine = build(&src).unwrap();
+    let mut s = engine.snapshot();
+    for _ in 0..20 {
+        s = checked_tick(&mut engine);
+    }
+    let feed = &edge(&s, "feed_line").stream;
+    assert!(feed.composition.fractions()[HYDROGEN] > 0.01, "a mixture");
+    let drive = node(&s, "disc").pressure_pa - node(&s, "drum").pressure_pa;
+    let passed = |density: f64| through_the_disc(drive, density, None, 400.0, 2.0, 0.30);
+    // `ṁ ∝ √ρ`: the density its flow comes to is the mixture's, by hand from
+    // the ideal gas and the oil in it (dissolved hydrogen and evaporated oil
+    // are a few per cent of the gas).
+    let density = (feed.mass_flow.value() / passed(1.0)).powi(2);
+    let w = feed.composition.fractions();
+    let gas = w[HYDROGEN] * R_GAS * 338.15 / (MOLAR_MASS[HYDROGEN] * node(&s, "disc").pressure_pa);
+    let oil = w[0] / 740.0 + w[1] / 850.0 + w[2] / 900.0;
+    close(density, 1.0 / (gas + oil), 0.05, "the mixture's density");
+
+    for name in ["oil", "hydrogen"] {
+        engine
+            .apply(Command::SetReservoirPressure {
+                node: node(&s, name).id,
+                pressure: Pascal(70.0e5),
+            })
+            .unwrap();
+    }
+    for _ in 0..5 {
+        s = checked_tick(&mut engine);
+        let back = flow(&s, "feed_line");
+        assert!(back.abs() < 1e-6, "{back} kg/s through a shut disc");
+    }
+    assert!(node(&s, "drum").pressure_pa > 100.0e5);
+}
+
 /// What the loader refuses, each by name.
 #[test]
 fn the_loader_refuses() {

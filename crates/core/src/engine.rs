@@ -72,13 +72,14 @@ const MAX_STATE_PASSES: u32 = 30;
 /// other: a boiling plant's slow ticks settle as they are. A plain re-solve
 /// settles only where a moved density moves the flows that mix it by less than
 /// itself; oil and hydrogen meeting at a junction ahead of a drum whose
-/// pressure gives way are past that.
-const RELAX_FROM_PASS: u32 = 10;
+/// pressure gives way are past that, and flip between two answers from the
+/// first re-solves on: waiting longer (ten, until M92.4a) only adds to them.
+const RELAX_FROM_PASS: u32 = 4;
 
 /// Solves one tick may take in all once relaxed (M92.3a): `MAX_STATE_PASSES`
 /// twice over. Oil and hydrogen whose supply pressures are mismatched by tens
-/// of bar, meeting ahead of a drum's first tick, close by a factor of two to
-/// seven a pass and need up to some fifty.
+/// of bar ahead of an overfilled drum, the hydrogen's check valve about to seat,
+/// need up to some forty (M92.4a, §89.7).
 const MAX_RELAXED_PASSES: u32 = 2 * MAX_STATE_PASSES;
 
 /// How far a density may move between two relaxed re-solves and be settled
@@ -102,51 +103,133 @@ const SEPARATOR_MIN_GAS_SHARE: f64 = 1e-4;
 const MAX_NOZZLE_PASSES: u32 = 30;
 
 /// The first relaxed pass's share of the step, before there are two passes to
-/// read one off, and the range Aitken's rule is held to.
+/// read a slope off, and the share of a slope's answer a later one takes.
 const FIRST_RELAXATION: f64 = 0.5;
-const RELAXATION_RANGE: (f64, f64) = (0.05, 1.5);
+
+/// Earlier passes a relaxed one reads its slopes from. Two streams meeting ahead
+/// of a drum that gives way are two or three coupled answers (each stream's
+/// split, the drum's pressure), so one slope is too few.
+const RELAXATION_DEPTH: usize = 4;
+
+/// The share of a pass's move that must be left once the others are taken out of
+/// it for it to count as a slope of its own.
+const INDEPENDENT_SHARE: f64 = 1e-6;
+
+/// How far toward zero one relaxed pass may take a flow that its solve did not
+/// turn round, as a share of that flow.
+const MOST_OF_A_FLOW: f64 = 0.9;
+
+/// The least of a step worth taking once shortened so.
+const SHORTEST_STEP: f64 = 0.1;
+
+/// A flow that is a line at rest, as a share of the plant's largest: a hundred
+/// times what the solvers resolve.
+const FLOW_AT_REST: f64 = 1e-6;
 
 /// The flows a tick's states are resolved from while its re-solves are relaxed
-/// (M92.3a, docs/DESIGN.md §89.5): `f̃ ← f̃ + θ·(f − f̃)`, `f` the last solve's.
-/// A blend of flows that balance at a node balances there too, so the states
-/// are mixes of real streams.
+/// (M92.3a, docs/DESIGN.md §89.5; M92.4a, §89.7). With `f̃` the flows a solve
+/// read, `f` the ones it found and `r = f − f̃`, the next are Anderson's:
+/// `f̃ + β·r − Σ γ_j·(Δf̃_j + β·Δr_j)`, `γ` the least squares of
+/// `|r − Σ γ_j·Δr_j|` over the last passes' moves. D. G. Anderson, "Iterative
+/// procedures for nonlinear integral equations", J. ACM 12 (1965) 547–560.
 ///
-/// `θ` is Aitken's, the vector form of Irons & Tuck, "A version of the Aitken
-/// accelerator for computer iteration", Int. J. Numer. Methods Eng. 1 (1969)
-/// 275–277: `θ ← −θ·r₋·(r − r₋)/|r − r₋|²`, `r = f − f̃` and `r₋` the last one.
+/// Every term is a difference of flows that balance at each node, or one of
+/// them, so the blend balances there too and the states are mixes of real
+/// streams.
 struct RelaxedFlows {
     flows: BTreeMap<EdgeId, f64>,
-    step: Option<(f64, BTreeMap<EdgeId, f64>)>,
+    /// The last pass's `f̃` and `r`, in `flows`' order.
+    last: Option<(Vec<f64>, Vec<f64>)>,
+    /// `(Δf̃, Δr)` of the passes before, the newest last.
+    moves: Vec<(Vec<f64>, Vec<f64>)>,
+}
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn difference(a: &[f64], b: &[f64]) -> Vec<f64> {
+    a.iter().zip(b).map(|(a, b)| a - b).collect()
 }
 
 impl RelaxedFlows {
+    fn from(flows: BTreeMap<EdgeId, f64>) -> Self {
+        Self {
+            flows,
+            last: None,
+            moves: Vec::new(),
+        }
+    }
+
     fn move_toward(&mut self, solved: &BTreeMap<EdgeId, f64>) {
-        let gap: BTreeMap<EdgeId, f64> = solved
-            .iter()
-            .map(|(edge, flow)| (*edge, flow - self.flows.get(edge).copied().unwrap_or(*flow)))
-            .collect();
-        let theta = match &self.step {
-            None => FIRST_RELAXATION,
-            Some((theta, last)) => {
-                let (mut along, mut square) = (0.0, 0.0);
-                for (edge, now) in &gap {
-                    let before = last.get(edge).copied().unwrap_or(0.0);
-                    along += before * (now - before);
-                    square += (now - before) * (now - before);
-                }
-                let next = -theta * along / square;
-                if next.is_finite() {
-                    next.clamp(RELAXATION_RANGE.0, RELAXATION_RANGE.1)
-                } else {
-                    *theta
+        // Every solve flows the same edges; one that did not is started over.
+        if !self.flows.keys().eq(solved.keys()) {
+            *self = Self::from(solved.clone());
+            return;
+        }
+        let found: Vec<f64> = solved.values().copied().collect();
+        let read: Vec<f64> = self.flows.values().copied().collect();
+        let gap = difference(&found, &read);
+        if let Some((read_before, gap_before)) = &self.last {
+            self.moves
+                .push((difference(&read, read_before), difference(&gap, gap_before)));
+            if self.moves.len() > RELAXATION_DEPTH {
+                self.moves.remove(0);
+            }
+        }
+        // The least squares by modified Gram–Schmidt on `Δr`, newest first, its
+        // `Δf̃` carried through the same combinations: the part of `r` each move
+        // explains is taken out of it, and the flows moved by what that move
+        // moved them. A move the newer ones already span has no slope to add.
+        let mut basis: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
+        let mut left = gap.clone();
+        let mut step = vec![0.0; read.len()];
+        for (moved, change) in self.moves.iter().rev() {
+            let (mut moved, mut change) = (moved.clone(), change.clone());
+            let whole = dot(&change, &change);
+            for (m, c) in &basis {
+                let share = dot(&change, c) / dot(c, c);
+                for i in 0..change.len() {
+                    change[i] -= share * c[i];
+                    moved[i] -= share * m[i];
                 }
             }
-        };
-        for (edge, gap) in &gap {
-            let flow = self.flows.entry(*edge).or_insert(solved[edge]);
-            *flow += theta * gap;
+            let own = dot(&change, &change);
+            if own.is_nan() || own <= INDEPENDENT_SHARE * INDEPENDENT_SHARE * whole {
+                continue;
+            }
+            let gamma = dot(&left, &change) / own;
+            for i in 0..change.len() {
+                left[i] -= gamma * change[i];
+                step[i] -= gamma * moved[i];
+            }
+            basis.push((moved, change));
         }
-        self.step = Some((theta, gap));
+        for (step, left) in step.iter_mut().zip(&left) {
+            *step += FIRST_RELAXATION * left;
+        }
+        // A slope read across a disc about to shut overshoots into a backflow no
+        // solve found, whose stream is another one altogether. The whole step is
+        // shortened, not that one flow, so the blend still balances; a step left
+        // too short to move gives way to the plain blend, which turns nothing
+        // the solve did not. A line at rest carries rounding of either sign.
+        let largest = read.iter().fold(0.0_f64, |most, flow| most.max(flow.abs()));
+        let rest = FLOW_AT_REST * largest;
+        let mut share = 1.0_f64;
+        for ((read, found), step) in read.iter().zip(&found).zip(&step) {
+            let turned = (read + step) * found.signum() < -rest;
+            if turned && found * read >= 0.0 {
+                share = share.min(MOST_OF_A_FLOW * (read / step).abs());
+            }
+        }
+        if share < SHORTEST_STEP {
+            share = 1.0;
+            step = gap.iter().map(|gap| FIRST_RELAXATION * gap).collect();
+        }
+        for (flow, step) in self.flows.values_mut().zip(&step) {
+            *flow += share * step;
+        }
+        self.last = Some((read, gap));
     }
 }
 
@@ -1859,10 +1942,7 @@ impl Engine {
                             .values()
                             .any(|c| c.holds_gas_and_liquid(&self.slate))
                     {
-                        relaxed = Some(RelaxedFlows {
-                            flows: last.edge_mass_flow,
-                            step: None,
-                        });
+                        relaxed = Some(RelaxedFlows::from(last.edge_mass_flow));
                     }
                     passes += 1;
                 }
@@ -5582,5 +5662,67 @@ mod tests {
         assert!((parabola.fractions()[1] - 1.0).abs() < 1e-15);
         let moving = composition_moved_on(&c(&[0.3, 0.7]), &c(&[0.2, 0.8]), None).unwrap();
         assert!((moving.fractions()[0] - 0.4).abs() < 1e-15);
+    }
+
+    /// The flows of a junction: two in, their sum out.
+    fn junction(a: f64, b: f64) -> BTreeMap<EdgeId, f64> {
+        [a, b, a + b]
+            .into_iter()
+            .enumerate()
+            .map(|(i, flow)| (EdgeId(i as u32), flow))
+            .collect()
+    }
+
+    /// Two answers coupled, one overshooting 2.5 times over and one creeping
+    /// (plain re-solves diverge; one step for both settles neither, M92.4a,
+    /// docs/DESIGN.md §89.7), close in a few passes, and every blend balances.
+    #[test]
+    fn relaxed_flows_settle_two_coupled_answers() {
+        let solve = |flows: &BTreeMap<EdgeId, f64>| {
+            let (a, b) = (flows[&EdgeId(0)] - 3.0, flows[&EdgeId(1)] - 1.0);
+            // Eigenvalues −2.5 and 0.8, along (1, 1) and (1, −1).
+            junction(3.0 - 0.85 * a - 1.65 * b, 1.0 - 1.65 * a - 0.85 * b)
+        };
+        let mut relaxed = RelaxedFlows::from(junction(3.4, 1.1));
+        for _ in 0..5 {
+            relaxed.move_toward(&solve(&relaxed.flows));
+            let f: Vec<f64> = relaxed.flows.values().copied().collect();
+            assert!((f[0] + f[1] - f[2]).abs() < 1e-12, "{f:?}");
+        }
+        for (flow, answer) in relaxed.flows.values().zip([3.0, 1.0, 4.0]) {
+            assert!((flow - answer).abs() < 1e-9, "{:?}", relaxed.flows);
+        }
+    }
+
+    /// A blend turns round no flow its solve did not, and still balances: a
+    /// slope of the disc's stream read as it closes would carry it to −0.1.
+    #[test]
+    fn a_relaxed_flow_does_not_overshoot_into_a_backflow() {
+        let mut relaxed = RelaxedFlows::from(junction(10.0, 0.6));
+        relaxed.move_toward(&junction(10.0, 0.2));
+        assert!((relaxed.flows[&EdgeId(1)] - 0.4).abs() < 1e-15);
+        // Gaps −0.4 then −0.3: the secant's root is −0.2 − 0.6.
+        relaxed.move_toward(&junction(10.0, 0.1));
+        let f: Vec<f64> = relaxed.flows.values().copied().collect();
+        assert!(f[1] > 0.0 && f[1] < 0.1, "{f:?}");
+        assert!((f[0] + f[1] - f[2]).abs() < 1e-12, "{f:?}");
+        // One that its solve turned round is let through.
+        let mut turned = RelaxedFlows::from(junction(10.0, 0.1));
+        turned.move_toward(&junction(10.0, -0.5));
+        assert!((turned.flows[&EdgeId(1)] + 0.2).abs() < 1e-15);
+    }
+
+    /// The rounding a shut line carries does not hold the others' step back.
+    #[test]
+    fn a_line_at_rest_does_not_hold_a_relaxed_step() {
+        let flows = |a: f64, rest: f64| -> BTreeMap<EdgeId, f64> {
+            [(EdgeId(0), a), (EdgeId(1), rest)].into_iter().collect()
+        };
+        let mut relaxed = RelaxedFlows::from(flows(10.0, 1e-9));
+        relaxed.move_toward(&flows(8.0, 0.0));
+        relaxed.move_toward(&flows(7.8, 0.0));
+        // Gaps −2 at 10 and −1.2 at 9: the secant's 7.5. The same step would
+        // turn the line at rest round; shortened for it, it stops at 7.92.
+        assert!((relaxed.flows[&EdgeId(0)] - 7.5).abs() < 1e-6);
     }
 }

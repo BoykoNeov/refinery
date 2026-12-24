@@ -970,10 +970,11 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 /// - **`thermo = "trouton"`**: the liquid cuts' K-values and latent heats.
 /// - **No free water**: the three-state flash of oil, water and vapour takes
 ///   no gas member yet.
-/// - **Supplies, destinations, the atmosphere, junctions, control valves,
-///   furnaces, catalyst beds and separators** (furnaces since M92.2a, docs/
-///   DESIGN.md §89.2; the atmosphere since M92.2b, §89.3; beds since M92.2c,
-///   §89.4; separators since M92.3a, §89.5): a compressor (M92.4) is not
+/// - **Supplies, destinations, the atmosphere, junctions, control and check
+///   valves, furnaces, catalyst beds and separators** (furnaces since M92.2a,
+///   docs/DESIGN.md §89.2; the atmosphere since M92.2b, §89.3; beds since
+///   M92.2c, §89.4; separators since M92.3a, §89.5; check valves since M92.4a,
+///   §89.7, a control valve's laws at an opening read off the drive): a compressor (M92.4) is not
 ///   built yet, nor a hydrogen pass, whose hydrogen a mixed bed reads from its own stream. A
 ///   bed declares `hydrogen_order` and `hydrogen_reference_bar`, and the
 ///   slate exactly one gas member, the hydrogen it reads. Holes are admitted since
@@ -1009,14 +1010,15 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                 | NodeDef::Atmosphere
                 | NodeDef::Junction
                 | NodeDef::Valve { .. }
+                | NodeDef::CheckValve { .. }
                 | NodeDef::Furnace { .. }
                 | NodeDef::BedReactor { .. }
                 | NodeDef::Separator { .. }
         ) {
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
-                 supplies, destinations, the atmosphere, junctions, control valves, furnaces, \
-                 catalyst beds and separators so far"
+                 supplies, destinations, the atmosphere, junctions, control valves, check \
+                 valves, furnaces, catalyst beds and separators so far"
             ));
         }
         // A bed reads its own stream's hydrogen (M92.2c, §89.4): with no

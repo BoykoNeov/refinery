@@ -271,7 +271,14 @@ and why, before changing it.
   outlet on a level loop; the drum's pressure against a hand calculation
   (ideal gas in the free space); books closed.
 
-- [ ] **M92.4 the loop closed, standalone plants, one per layout.** The
+- [ ] **M92.4 the loop closed, standalone plants, one per layout.** *(Re-cut
+  2026-12-24: **M92.4a** a check valve on a mixed line, landed, DESIGN §89.7;
+  **M92.4b** the recycle compressor on the separator's gas, its suction oily, and
+  the effluent cooler; **ASK FIRST** what it does when liquid reaches it
+  (recommended: it trips, by name, as a real machine is protected); **M92.4c**
+  "mix, then heat"; **M92.4d** "heat, then mix". The makeup lost AND the level
+  loop lost together still end in a drum with no gas, refused (B76): keep that
+  double failure out of the first stories.)* The
   recycle compressor on the separator's gas; "mix, then heat": the gas
   heater gone, the feed furnace heating both; "heat, then mix": the gas
   heater kept, the junction just before the bed. The makeup holding

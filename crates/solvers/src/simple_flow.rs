@@ -307,6 +307,7 @@ impl SimpleFlowSolver {
             }
         };
         let separates = !declared.is_empty();
+        let mut shifts = GroupShifts::default();
         while iterations < self.max_iter {
             iterations += 1;
 
@@ -568,19 +569,33 @@ impl SimpleFlowSolver {
             // recompile-and-grade below, so the convergence test grades the
             // corrected iterate and `finalize` ships a solution consistent with
             // its own coefficients (M5.3's ordering; DESIGN §25 fork 4).
-            if let Err(e) = self.correct_groups(
-                &groups,
-                &incident,
-                &compiled,
-                &mut pressures,
-                capacitive,
-                graph,
-                slate,
-                previous_states,
-                dt.value(),
-                &inlets,
-                &declared,
-            ) {
+            let correct = |groups: &[Vec<NodeId>], pressures: &mut BTreeMap<NodeId, f64>| {
+                self.correct_groups(
+                    groups,
+                    &incident,
+                    &compiled,
+                    pressures,
+                    capacitive,
+                    graph,
+                    slate,
+                    previous_states,
+                    dt.value(),
+                    &inlets,
+                    (&declared, shifts.share),
+                )
+            };
+            // On a plant with a separator each group is parted at its shut discs
+            // first, as the groups before it have left them (`parted`).
+            let corrected = if separates {
+                let plant = (graph, slate, previous_states, self.line_flash.view());
+                groups.iter().try_for_each(|group| {
+                    let parts = parted(group, &incident, &compiled, &pressures, plant)?;
+                    correct(&parts, &mut pressures)
+                })
+            } else {
+                correct(&groups, &mut pressures)
+            };
+            if let Err(e) = corrected {
                 return AnchorPass {
                     result: Err(e),
                     pressures,
@@ -646,6 +661,9 @@ impl SimpleFlowSolver {
             let (residual, converged) =
                 crate::network::grade_nodes(graded, self.tol_abs_kg_s, self.tol_rel);
             history.push(residual);
+            if separates {
+                shifts.graded(residual);
+            }
 
             if converged {
                 let result =
@@ -802,7 +820,7 @@ impl SimpleFlowSolver {
         previous_states: &NodeStates,
         dt: f64,
         inlets: &[PumpInlet],
-        declared: &BTreeMap<EdgeId, [f64; 2]>,
+        (declared, taken): (&BTreeMap<EdgeId, [f64; 2]>, f64),
     ) -> Result<(), SimError> {
         for group in groups {
             let settled = group.iter().all(|&nid| {
@@ -925,13 +943,108 @@ impl SimpleFlowSolver {
             if step != 0.0 {
                 for nid in group {
                     if let Some(p) = pressures.get_mut(nid) {
-                        *p += step;
+                        *p += taken * step;
                     }
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Sweeps the best residual may stand still before the group shifts are halved
+/// (`GroupShifts`).
+const SWEEPS_STALLED: u32 = 10;
+
+/// The share of the last best residual a sweep must get under to be a new one.
+const A_BETTER_RESIDUAL: f64 = 0.9;
+
+/// How much of each group's shift is taken, on a plant with a separator (M92.4a,
+/// docs/DESIGN.md §89.7): all of it, halved each time the sweeps stop getting
+/// anywhere.
+///
+/// While the feed runs backwards a group's sum keeps a flow no common shift
+/// moves (`member_weights`), and the shift that would balance it is one the next
+/// sweep undoes: a full drum's first tick, a check valve on its hydrogen, swung
+/// 30 bar up and down for 5 000 sweeps. A smaller shift leaves the sweeps room
+/// to turn the feed the right way round. Where they settle is untouched: the
+/// grading reads each node's own balance.
+struct GroupShifts {
+    share: f64,
+    best: f64,
+    since: u32,
+}
+
+impl Default for GroupShifts {
+    fn default() -> Self {
+        Self {
+            share: 1.0,
+            best: f64::INFINITY,
+            since: 0,
+        }
+    }
+}
+
+impl GroupShifts {
+    fn graded(&mut self, residual: f64) {
+        self.since += 1;
+        if residual < A_BETTER_RESIDUAL * self.best {
+            self.best = residual;
+            self.since = 0;
+        } else if self.since >= SWEEPS_STALLED {
+            self.share *= 0.5;
+            self.since = 0;
+        }
+    }
+}
+
+/// `group` parted where a check valve inside it stands shut at `pressures`, its
+/// parts of two nodes or more (M92.4a, docs/DESIGN.md §89.7).
+///
+/// The groups are built once, from the pass's seed, where a disc may stand open;
+/// shut, the nodes either side of it answer nothing in common, and one shift for
+/// both throws the disc's own node off the balance the sweep has just given it.
+/// Between a hydrogen supply and an overfilled drum that swung the disc between
+/// 107 and 149 bar, sweep after sweep, with no supply above 126.
+#[allow(clippy::type_complexity)] // the plant, as `node_imbalance_at` takes it
+fn parted(
+    group: &[NodeId],
+    incident: &BTreeMap<NodeId, Vec<(EdgeId, bool)>>,
+    compiled: &BTreeMap<EdgeId, CompiledEdge>,
+    pressures: &BTreeMap<NodeId, f64>,
+    (graph, slate, previous_states, flash): (&PlantGraph, &Slate, &NodeStates, LineFlash<'_>),
+) -> Result<Vec<Vec<NodeId>>, SimError> {
+    let mut part: Vec<Option<usize>> = vec![None; group.len()];
+    let mut parts: Vec<Vec<NodeId>> = Vec::new();
+    for first in 0..group.len() {
+        if part[first].is_some() {
+            continue;
+        }
+        part[first] = Some(parts.len());
+        let mut members = vec![group[first]];
+        let mut reached = vec![first];
+        while let Some(at) = reached.pop() {
+            for (eid, _) in &incident[&group[at]] {
+                let c = &compiled[eid];
+                let other = if c.src == group[at] { c.tgt } else { c.src };
+                let Ok(next) = group.binary_search(&other) else {
+                    continue;
+                };
+                let shut = matches!(graph.node(c.src).kind, NodeKind::CheckValve { .. })
+                    && !compile_edge_with(graph, *eid, slate, previous_states, pressures, flash)?
+                        .conducts;
+                if part[next].is_none() && !shut {
+                    part[next] = Some(parts.len());
+                    members.push(other);
+                    reached.push(next);
+                }
+            }
+        }
+        members.sort();
+        parts.push(members);
+    }
+    parts.retain(|members| members.len() > 1);
+    Ok(parts)
 }
 
 /// The Armijo ladder, shared by the node-wise step and the group step so that
@@ -1643,7 +1756,7 @@ mod tests {
                     &NodeStates::default(),
                     0.1,
                     &[],
-                    &BTreeMap::new(),
+                    (&BTreeMap::new(), 1.0),
                 )
                 .expect("a liquid group corrects");
             pressures
@@ -1663,5 +1776,46 @@ mod tests {
             seed,
             "control: with nothing met, the same group must be stepped"
         );
+    }
+
+    /// A group is parted at a check valve standing shut inside it, whichever of
+    /// its nodes it was built from, and a part of one node is dropped; open, or
+    /// with the disc at its edge, it is one (M92.4a, docs/DESIGN.md §89.7).
+    #[test]
+    fn a_group_is_parted_at_a_shut_disc() {
+        let mut ch = chain();
+        ch.graph.node_mut(ch.b).kind = NodeKind::CheckValve {
+            cv_max: 0.01,
+            full_open: Pascal(1.0e4),
+            x_t: None,
+        };
+        let parts = |group: &[NodeId], ahead: f64| {
+            let mut pressures = ch.prep.pressures.clone();
+            pressures.insert(ch.c, pressures[&ch.b] + ahead);
+            let states = NodeStates::default();
+            let plant = (&ch.graph, &ch.slate, &states, LineFlash::LIQUID);
+            parted(group, &ch.incident, &ch.prep.compiled, &pressures, plant).unwrap()
+        };
+        let whole = [ch.a, ch.b, ch.c];
+        assert_eq!(parts(&whole, 1.0e5), vec![vec![ch.a, ch.b]]);
+        assert_eq!(parts(&whole, -1.0e5), vec![whole.to_vec()]);
+        assert!(parts(&[ch.b, ch.c], 1.0e5).is_empty());
+        assert_eq!(parts(&[ch.a, ch.b], 1.0e5), vec![vec![ch.a, ch.b]]);
+    }
+
+    /// The group shifts are taken whole while the sweeps get anywhere, and
+    /// halved each time they have not for `SWEEPS_STALLED`.
+    #[test]
+    fn the_group_shifts_are_halved_when_the_sweeps_stall() {
+        let mut shifts = GroupShifts::default();
+        for sweep in 0..50 {
+            shifts.graded(0.5f64.powi(sweep));
+        }
+        assert_eq!(shifts.share, 1.0);
+        let mut swung = GroupShifts::default();
+        for sweep in 0..=2 * SWEEPS_STALLED {
+            swung.graded(if sweep % 2 == 0 { 100.0 } else { 300.0 });
+        }
+        assert_eq!(swung.share, 0.25);
     }
 }
