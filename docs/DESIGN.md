@@ -35220,3 +35220,99 @@ never halved; the halving not taken; the check valve refused. The shut line's
 rounding survived at first, its test never reaching the guard, and got numbers that
 do; eleven of eleven are now caught. Every shipped plant (79) stayed byte-identical
 on both solvers. FULL tier 1579 passed.
+
+### 89.8 M92.4b — the recycle compressor, and what liquid does to it (2026-12-24)
+
+**The user's answer (2026-12-24): what is closer to reality is the default — it
+trips on liquid — and running on, taking damage, is an option that can be
+toggled.** `line_flash = "equilibrium_with_gases"` now admits `type =
+"compressor"`.
+
+**On the plant's file**, all optional, refused by name on a plant whose gas and
+liquid keep to separate streams:
+
+| key | default | |
+|---|---|---|
+| `on_liquid` | `"trip"` | or `"damage"`: the protection starts bypassed |
+| `liquid_limit_pct` | 0.5 | the liquid's share of the suction's volume it stands |
+| `liquid_to_failure_m3` | 0.5 | the liquid that wrecks it: a **game value** |
+
+The limit is the common rule that a centrifugal compressor stands "a fraction of
+one per cent" of liquid by volume, seen in the summary of a web search over
+wet-gas-compression papers and patents, not read at its source. No published
+figure was found for how much liquid wrecks one (API 617 is paywalled); 0.5 m³
+is what the test drum below, overfilled, sends it in about 50 s.
+
+**While it runs**, three commands: `set_compressor_on` (every compressor, on any
+plant; there was none), `set_liquid_protection` (the toggle), `repair_compressor`.
+
+- **Protected**: the tick that draws liquid at or past the limit is its last
+  (`LiquidStop::Tripped`, with the first stopped tick, as a trip's). It takes no
+  damage. Starting it is the reset; with liquid still coming it runs one tick and
+  trips again.
+- **Bypassed**: it runs on, and the liquid it swallows past the limit, over
+  `liquid_to_failure_m3`, is the share of its head it loses for good. At one it
+  is wrecked: stopped, and no start until it is repaired. Turning the protection
+  back on trips it with the wear it has.
+- The engine moves this at the end of each tick from the solve's own report
+  (`HydraulicSolution::compressor_suction`), as it does a pump's gas pocket.
+
+**Why it is on the machine and not one of the plant's trips** (§26): a trip
+compares a measured variable, and a liquid share would be a fifth one, to be
+refused or answered at every place a loop, a cascade or a setpoint names one. The
+price: this trip is not in the snapshot's `trips`, cannot be pressed, and holds
+nothing but its machine. A frontend reads it on the node's `kind.liquid`.
+
+**The head on a wet suction.** It lifts the gas alone: the push is the gas's mass
+per volume drawn times the head, with the polytropic correction at the gas's own
+density; the droop is the mixture's. So liquid always costs rise, and a stream
+all liquid gets none. Read at the mixture's density instead, the law of a dry
+machine, 1 % of oil in hydrogen at 100 bar would more than double the rise. A
+named simplification: no slip and no liquid film are modelled. Damage takes its
+share of the push and none of the droop, so a machine worn out resists as a
+stopped one does; scaled whole, as a gassy pump's curve is, a worn machine passed
+MORE gas than a sound one where its header stood below its supplies.
+
+**It reads what its suction line offers**, not what last passed through it: a
+pump's rule in two-phase service (`suction_offer`, §59), for the same reason. Read
+at its own node, a tick that ran back filled it with the header's hydrogen, the
+next lifted on that and drew oil, and it changed sides every tick. And it reads
+the SUPPLY end of that line, whichever way the line last flowed: weighed as the
+oil a header had run back through it, clean hydrogen gave no head and the machine
+never started again (found by a mutation that survived). The lines at such a machine start full of gas: full of oil it made no head, and behind a check
+valve never started.
+
+**What it leaves out**: heat of compression, surge and anti-surge (D17, as
+before); what the liquid's weight costs in power (no power is modelled). A
+stopped machine still passes gas forward when the drum stands above the header.
+A machine drawing from a JUNCTION that oil is piped straight into can come to the
+fold where the wet head no longer carries the oil, and with no check valve on its
+discharge the tick may not settle there (ledger row **B78**).
+
+**Checked** (`compressor_liquid_reference.rs`):
+
+- the rise by hand, dry, wet and worn, on both solvers, to 1 % (what the oil
+  dissolves is left out of the hand's sum), the liquid's share and each tick's
+  damage to 2 %;
+- the trip, its restart into oil and out of it, on both solvers;
+- from rest behind a check valve, and on clean gas after oil flooded it from
+  behind;
+- the toggle both ways while it runs, the wreck, the refused start, the repair;
+- every refusal by name;
+- **the separator overfilled into it** with its bottom shut: dry until the liquid
+  reaches the top nozzle, then tripped, on the same tick on both solvers, its
+  check valve holding the header off the drum. Bypassed, on Newton (a probe, not
+  a test), it ran 200 ticks at 0.1, 0.5 and 2 s, wrecked on the two longer runs,
+  at most 3 re-solves a tick; the game solver is slow there (B77).
+
+**Mutations**, each against the new tests: the trip never fired; damage below the
+limit; damage by the whole volume drawn; no wreck; the trip's tick one early; a
+stopped machine's share kept; a wrecked one started; a repair while it runs; the
+liquid pushed too; damage costing nothing; the droop on the gas alone; no
+polytropic correction; its own last stream read; its lines full of oil at load;
+damage the default. Fifteen of fifteen caught, the last-stream and full-of-oil
+ones only after two tests were added for them. A sixteenth survives and changes
+no answer: the suction pipe's gas WEIGHED as the oil it last carried is wrong for
+a tick's first solve only, and the tick's re-solves mend it.
+
+FULL tier 1 586 passed; every shipped plant (79) byte-identical on both solvers.

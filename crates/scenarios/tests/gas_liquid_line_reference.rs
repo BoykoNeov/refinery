@@ -459,7 +459,7 @@ fn what_the_mixed_line_does_not_carry_is_refused() {
             "[nodes.mix]\ntype = \"junction\"",
             "[nodes.mix]\ntype = \"tank\"\narea_m2 = 1.0\nheight_m = 5.0\ninitial_level_m = 2.0\ntemperature_c = 375.0\ncomposition = { gas_oil = 1.0 }",
         ),
-        "supplies, destinations, the atmosphere, junctions, control valves, check valves, furnaces, catalyst beds and separators so far",
+        "supplies, destinations, the atmosphere, junctions, control valves, check valves, compressors, furnaces, catalyst beds and separators so far",
     );
     refused(
         base.replace("thermo = \"trouton\"", "thermo = \"constant\""),

@@ -383,6 +383,24 @@ impl Composition {
         gas && liquid
     }
 
+    /// The declared gases of this composition alone, their shares rescaled to
+    /// sum to one; `None` where it holds none.
+    pub fn gas_part(&self, slate: &Slate) -> Option<Composition> {
+        let gases: Vec<f64> = self
+            .mass_fractions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| match slate.get(i).phase {
+                Phase::Gas => *f,
+                Phase::Liquid => 0.0,
+            })
+            .collect();
+        let sum: f64 = gases.iter().sum();
+        (sum > 0.0).then(|| Composition {
+            mass_fractions: gases.iter().map(|f| f / sum).collect(),
+        })
+    }
+
     /// The density [kg/m³] of this composition as ONE liquid, any gas member
     /// dissolved in it (M92.1, docs/DESIGN.md §89.1): the liquid cuts'
     /// volumes add, as `mixture_density`'s, and **a dissolved gas takes no

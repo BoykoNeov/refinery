@@ -65,6 +65,8 @@ mod column_relief;
 mod column_relief_line;
 #[path = "column_steam_reference.rs"]
 mod column_steam_reference;
+#[path = "compressor_liquid_reference.rs"]
+mod compressor_liquid_reference;
 #[path = "consumption_reference.rs"]
 mod consumption_reference;
 #[path = "control_reference.rs"]

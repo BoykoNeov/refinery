@@ -928,6 +928,7 @@ impl LineFlashModel for EquilibriumLineFlash {
             TwoPhaseDensity {
                 mixture: KgPerM3(1.0 / specific_volume),
                 liquid_volume_share: liquid_volume / specific_volume,
+                vapour: KgPerM3(q / specific_volume),
             }
         }))
     }

@@ -9,7 +9,7 @@ use crate::energy::{self};
 use crate::error::SimError;
 use crate::graph::{
     Actuator, ActuatorLimit, ControlAction, ControlLoop, ControlMode, ControlledValue, EdgeId,
-    LeakRole, LoopId, MeasuredVariable, MeasurementPoint, NodeId, NodeKind, PlantGraph,
+    LeakRole, LiquidStop, LoopId, MeasuredVariable, MeasurementPoint, NodeId, NodeKind, PlantGraph,
     SeparatorState, SetpointRange, Trip, TripAction, TripDirection, TripId, TripReset, TripState,
     TubeState, WallState,
 };
@@ -1430,6 +1430,71 @@ impl Engine {
                     _ => Err(SimError::InvalidCommand(format!(
                         "'{name}' is not a pump, so it has nothing to vent"
                     ))),
+                }
+            }
+            Command::SetCompressorOn { node, on } => {
+                let name = self.graph.node(node).name.clone();
+                let NodeKind::Compressor {
+                    on: running,
+                    liquid,
+                    ..
+                } = &mut self.graph.node_mut(node).kind
+                else {
+                    return Err(not_a_compressor(&name));
+                };
+                if let (true, Some(guard)) = (on, liquid) {
+                    if matches!(guard.state, LiquidStop::Wrecked { .. }) {
+                        return Err(SimError::InvalidCommand(format!(
+                            "compressor '{name}' is wrecked: liquid broke it. Repair it first \
+                             (`repair_compressor`), then start it"
+                        )));
+                    }
+                    guard.state = LiquidStop::Clear;
+                }
+                *running = on;
+                Ok(())
+            }
+            Command::SetLiquidProtection { node, on } => {
+                let name = self.graph.node(node).name.clone();
+                match &mut self.graph.node_mut(node).kind {
+                    NodeKind::Compressor {
+                        liquid: Some(guard),
+                        ..
+                    } => {
+                        guard.trips = on;
+                        Ok(())
+                    }
+                    NodeKind::Compressor { .. } => Err(SimError::InvalidCommand(format!(
+                        "compressor '{name}' has no liquid protection: its plant keeps gas and \
+                         liquid in separate streams, so no liquid can reach it"
+                    ))),
+                    _ => Err(not_a_compressor(&name)),
+                }
+            }
+            Command::RepairCompressor { node } => {
+                let name = self.graph.node(node).name.clone();
+                match &mut self.graph.node_mut(node).kind {
+                    NodeKind::Compressor {
+                        on,
+                        liquid: Some(guard),
+                        ..
+                    } if guard.damage > 0.0 => {
+                        if *on {
+                            return Err(SimError::InvalidCommand(format!(
+                                "compressor '{name}' is still running: stop it first \
+                                 (`set_compressor_on` off), then repair it, then start it"
+                            )));
+                        }
+                        guard.damage = 0.0;
+                        if matches!(guard.state, LiquidStop::Wrecked { .. }) {
+                            guard.state = LiquidStop::Clear;
+                        }
+                        Ok(())
+                    }
+                    NodeKind::Compressor { .. } => Err(SimError::InvalidCommand(format!(
+                        "compressor '{name}' is not damaged: there is nothing to repair"
+                    ))),
+                    _ => Err(not_a_compressor(&name)),
                 }
             }
             Command::ReplaceTubes { node } => {
@@ -3405,6 +3470,28 @@ impl Engine {
             }
         }
 
+        // What liquid did to each compressor this tick (M92.4b, docs/DESIGN.md
+        // §89.8), off the solve's own report: only a running one on a plant
+        // that carries gas and liquid in one stream has one.
+        let next_tick = self.tick + 2;
+        for nid in self.graph.node_ids().collect::<Vec<_>>() {
+            if let NodeKind::Compressor {
+                on,
+                liquid: Some(guard),
+                ..
+            } = &mut self.graph.node_mut(nid).kind
+            {
+                match solution.compressor_suction.get(&nid) {
+                    Some(drawn) if *on && drawn.volume_flow > 0.0 => {
+                        let volume = CubicMeter(drawn.volume_flow * dt.value());
+                        *guard = guard.after(drawn.liquid_volume_share, volume, next_tick);
+                        *on = guard.state == LiquidStop::Clear;
+                    }
+                    _ => guard.share = 0.0,
+                }
+            }
+        }
+
         self.states_before2 = std::mem::replace(
             &mut self.states_before,
             std::mem::replace(&mut self.node_states, node_states),
@@ -4494,7 +4581,10 @@ impl Engine {
             }
             Command::ReplaceTubes { node }
             | Command::RepairBedWall { node }
-            | Command::VentPump { node } => {
+            | Command::VentPump { node }
+            | Command::SetCompressorOn { node, .. }
+            | Command::SetLiquidProtection { node, .. }
+            | Command::RepairCompressor { node } => {
                 (!self.graph.has_node(node)).then(|| format!("{node:?} names no node"))
             }
             Command::SetControllerMode { .. }
@@ -5174,6 +5264,11 @@ fn drawn_from(
         }
     }
     drawn
+}
+
+/// The refusal of a compressor's command on any other node (M92.4b).
+fn not_a_compressor(name: &str) -> SimError {
+    SimError::InvalidCommand(format!("'{name}' is not a compressor"))
 }
 
 /// Which node kinds the cavitation criterion is about (docs/DESIGN.md §13

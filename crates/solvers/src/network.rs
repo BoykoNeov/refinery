@@ -23,8 +23,8 @@ use refinery_core::graph::{
     Blowdown, EdgeId, LeakRole, Node, NodeId, NodeKind, Pipe, PlantGraph, PumpSuction, TankState,
 };
 use refinery_core::traits::{
-    EnthalpyModel, HydraulicSolution, LineFlashModel, PumpSuctionState, PumpTwoPhaseState,
-    SolveDiagnostics, StarvedTank, ThermoModel, TwoPhaseDensity,
+    CompressorSuctionState, EnthalpyModel, HydraulicSolution, LineFlashModel, PumpSuctionState,
+    PumpTwoPhaseState, SolveDiagnostics, StarvedTank, ThermoModel, TwoPhaseDensity,
 };
 use refinery_core::units::{
     Kelvin, KgPerM3, KgPerSec, Meter, Pascal, Seconds, Watt, G, P_ATM, R_GAS,
@@ -109,6 +109,11 @@ pub struct CompiledEdge {
     /// line flash. How the push moves with the pump's pressure rides on the
     /// edge's `density_slope`, whose two sides recompile this whole branch.
     pub pump_two_phase: Option<PumpTwoPhase>,
+    /// The liquid's share of the volume a running compressor draws, in
+    /// `[0, 1]` [-] (M92.4b, docs/DESIGN.md §89.8). `None` on every edge that
+    /// does not leave one, and on every plant whose streams hold no gas and
+    /// liquid together.
+    pub compressor_liquid: Option<f64>,
     /// How a valve's flow moves with its two ends' pressures through its
     /// boiling jet, which the branch above holds frozen at the iterate (M62.6c,
     /// docs/DESIGN.md §67.20). `None` on every edge whose valve passes its
@@ -1124,6 +1129,7 @@ pub fn compile_edge_with(
                 Some(TwoPhaseDensity {
                     mixture: KgPerM3(liquid),
                     liquid_volume_share: 1.0,
+                    vapour: KgPerM3(0.0),
                 })
             }
             density => density,
@@ -1168,6 +1174,7 @@ pub fn compile_edge_with(
                         upwind,
                     )?),
                     liquid_volume_share: 1.0,
+                    vapour: KgPerM3(0.0),
                 }),
             )?,
         };
@@ -1510,7 +1517,27 @@ fn density_upwind(
     }
 }
 
-/// Whether `eid` leaves a RUNNING pump on a plant with a line flash: the edge
+/// The `cp/cv` [-] of the gas a compressor's head is polytropic in, above 1
+/// (docs/DESIGN.md §64.3).
+fn compressor_gamma(
+    graph: &PlantGraph,
+    machine: NodeId,
+    gas: &Composition,
+    slate: &Slate,
+) -> Result<f64, SimError> {
+    let gamma = gas.mixture_cp(slate).value() / gas.mixture_cv(slate).value();
+    if !gamma.is_finite() || gamma <= 1.0 {
+        return Err(SimError::Numerical(format!(
+            "compressor '{}' ({machine:?}) carries a gas whose cp/cv = {gamma:.4} is \
+             not above 1",
+            graph.node(machine).name
+        )));
+    }
+    Ok(gamma)
+}
+
+/// Whether `eid` leaves a RUNNING pump on a plant with a line flash, or a
+/// running compressor liquid can reach (M92.4b, docs/DESIGN.md §89.8): the edge
 /// whose branch is characterised at the pump's inlet (`density_upwind`) and
 /// whose push follows the vapour there (M54, docs/DESIGN.md §59).
 fn is_two_phase_pump_outlet(graph: &PlantGraph, eid: EdgeId, flash: LineFlash<'_>) -> bool {
@@ -1518,6 +1545,11 @@ fn is_two_phase_pump_outlet(graph: &PlantGraph, eid: EdgeId, flash: LineFlash<'_
         && matches!(
             graph.node(graph.endpoints(eid).0).kind,
             NodeKind::Pump { on: true, .. }
+                | NodeKind::Compressor {
+                    on: true,
+                    liquid: Some(_),
+                    ..
+                }
         )
 }
 
@@ -1854,6 +1886,20 @@ fn suction_offer(
         Pascal(pressure),
         flash,
     )?;
+    // A compressor's suction pipe that oil ran back through still offers what
+    // stands at its supply end: weighed as the oil it last carried, clean gas
+    // gave the machine no head and it never started (M92.4b, docs/DESIGN.md
+    // §89.8).
+    if matches!(graph.node(pump).kind, NodeKind::Compressor { .. }) {
+        let offered = composition_from(graph, previous_states, inflow, upstream);
+        if !offered.holds_gas_and_liquid(slate) {
+            let temperature = boundary_temperature(&graph.node(upstream).kind)
+                .or_else(|| previous_states.temperature.get(&upstream).copied())
+                .unwrap_or(graph.pipe(inflow).stream.temperature);
+            let density = offered.density_at(slate, Pascal(pressure), temperature)?;
+            return Ok((density.value(), offer));
+        }
+    }
     let liquid = liquid_density(graph, slate, previous_states, inflow, upstream, pressure)?;
     Ok((liquid, offer))
 }
@@ -1936,8 +1982,18 @@ fn carried_composition<'a>(
     previous_states: &'a NodeStates,
     eid: EdgeId,
 ) -> &'a Composition {
-    let pipe = graph.pipe(eid);
-    let node = upwind_end(graph, eid, pipe.stream.mass_flow.value());
+    let node = upwind_end(graph, eid, graph.pipe(eid).stream.mass_flow.value());
+    composition_from(graph, previous_states, eid, node)
+}
+
+/// What `eid` carries when it draws from `node`, one of its ends, whichever way
+/// it last flowed.
+fn composition_from<'a>(
+    graph: &'a PlantGraph,
+    previous_states: &'a NodeStates,
+    eid: EdgeId,
+    node: NodeId,
+) -> &'a Composition {
     match &graph.node(node).kind {
         NodeKind::Source { composition, .. } | NodeKind::Sink { composition, .. } => composition,
         NodeKind::Tank(tank) => previous_states
@@ -1949,7 +2005,7 @@ fn carried_composition<'a>(
         _ => previous_states
             .composition
             .get(&node)
-            .unwrap_or(&pipe.stream.composition),
+            .unwrap_or(&graph.pipe(eid).stream.composition),
     }
 }
 
@@ -2044,6 +2100,7 @@ fn compile_edge_at(
             density_slope: None,
             heated_share: 1.0,
             pump_two_phase: None,
+            compressor_liquid: None,
             choke: None,
             shares: [1.0; 2],
         });
@@ -2183,6 +2240,7 @@ fn compile_edge_at(
             density_slope: None,
             heated_share: 1.0,
             pump_two_phase: None,
+            compressor_liquid: None,
             choke: None,
             shares: [1.0; 2],
         });
@@ -2217,6 +2275,7 @@ fn compile_edge_at(
     // A choking valve's slope through its jet (M62.6c), likewise.
     let mut choke: Option<ChokeSlope> = None;
     let mut pump_two_phase: Option<PumpTwoPhase> = None;
+    let mut compressor_liquid: Option<f64> = None;
 
     match &graph.node(src).kind {
         NodeKind::Pump {
@@ -2338,6 +2397,7 @@ fn compile_edge_at(
             a,
             polytropic_efficiency,
             on,
+            liquid: None,
         } => {
             let comp = &pipe.stream.composition;
             if comp.phase(slate)? != Phase::Gas {
@@ -2347,20 +2407,69 @@ fn compile_edge_at(
                     graph.node(src).name
                 )));
             }
-            let gamma = comp.mixture_cp(slate).value() / comp.mixture_cv(slate).value();
-            if !gamma.is_finite() || gamma <= 1.0 {
-                return Err(SimError::Numerical(format!(
-                    "compressor '{}' ({src:?}) carries a gas whose cp/cv = {gamma:.4} is \
-                     not above 1",
-                    graph.node(src).name
-                )));
-            }
+            let gamma = compressor_gamma(graph, src, comp, slate)?;
             let head_eff = if *on { head.value() } else { 0.0 };
             // σ = (k−1)/k = (γ−1)/(γ·η_p): the polytropic exponent from the
             // isentropic one and the efficiency.
             let sigma = (gamma - 1.0) / (gamma * polytropic_efficiency);
             let multiplier = compressor_multiplier(head_eff, rho / upwind, sigma);
             branch = branch.in_series(QuadraticBranch::compressor(head_eff, *a, rho, multiplier));
+        }
+        // On a plant whose streams hold gas and liquid, oil may ride in with
+        // the gas (M92.4b, docs/DESIGN.md §89.8). The head raises the pressure
+        // of the GAS alone: its own mass per volume drawn, `q·ρ`, where a dry
+        // machine reads `ρ`. The liquid gains no pressure from the impeller and
+        // costs its share of the curve's droop, so more of it always means less
+        // rise, down to none for a stream all liquid. A damaged machine loses that
+        // share of its push and keeps its whole droop, so one worn out resists
+        // as a stopped one does.
+        NodeKind::Compressor {
+            head,
+            a,
+            polytropic_efficiency,
+            on,
+            liquid: Some(guard),
+        } => {
+            // What its suction line offers, as `rho` and `two_phase` above are
+            // (`suction_offer`), not what last passed through the machine.
+            let comp = graph
+                .incident(src)
+                .into_iter()
+                .find(|(_, _, incoming)| *incoming)
+                .map_or(&pipe.stream.composition, |(inflow, upstream, _)| {
+                    composition_from(graph, previous_states, inflow, upstream)
+                });
+            let (liquid_share, vapour) = match two_phase_override.or(two_phase) {
+                Some(d) => (d.liquid_volume_share, d.vapour.value()),
+                None if comp.holds_gas_and_liquid(slate) || comp.phase(slate)? == Phase::Liquid => {
+                    (1.0, 0.0)
+                }
+                None => (0.0, rho),
+            };
+            let head_eff = if *on { head.value() } else { 0.0 };
+            let multiplier = if vapour > 0.0 && liquid_share < 1.0 {
+                let gas = comp.gas_part(slate);
+                // A vapour with no declared gas in it has no cp/cv the slate
+                // knows: the incompressible fan law, the multiplier's own limit.
+                match gas {
+                    Some(gas) => {
+                        let gamma = compressor_gamma(graph, src, &gas, slate)?;
+                        let sigma = (gamma - 1.0) / (gamma * polytropic_efficiency);
+                        let gas_density = vapour / (1.0 - liquid_share);
+                        compressor_multiplier(head_eff, gas_density / upwind, sigma)
+                    }
+                    None => 1.0,
+                }
+            } else {
+                1.0
+            };
+            let droop = QuadraticBranch::compressor(0.0, *a, rho, multiplier);
+            let push = QuadraticBranch::compressor(head_eff, 0.0, vapour, multiplier);
+            branch = branch.in_series(QuadraticBranch {
+                alpha: droop.alpha,
+                beta: (1.0 - guard.damage) * push.beta,
+            });
+            compressor_liquid = on.then_some(liquid_share);
         }
         // A relief valve IS a valve here — same coefficient, same ISA gas law,
         // same fold — and differs only in where `opening` comes from: the plant
@@ -2536,6 +2645,7 @@ fn compile_edge_at(
         density_slope: None,
         heated_share,
         pump_two_phase,
+        compressor_liquid,
         choke,
         shares: [
             displaced_gas(graph, eid, slate, previous_states, flash, src, upwind_node)?,
@@ -4095,6 +4205,9 @@ pub struct EdgeResults {
     /// Each running pump in two-phase service, read off the same compile (M54,
     /// docs/DESIGN.md §59). See `HydraulicSolution::pump_two_phase`.
     pub pump_two_phase: BTreeMap<NodeId, PumpTwoPhaseState>,
+    /// What each running compressor drew, read off the same compile (M92.4b,
+    /// docs/DESIGN.md §89.8). See `HydraulicSolution::compressor_suction`.
+    pub compressor_suction: BTreeMap<NodeId, CompressorSuctionState>,
 }
 
 /// Mass flow (kg/s) and frictional dissipation (W) per edge in graph direction;
@@ -4158,6 +4271,7 @@ pub fn edge_flows(
     let mut throughput = 0.0f64;
     let mut pump_suction = BTreeMap::new();
     let mut pump_two_phase = BTreeMap::new();
+    let mut compressor_suction = BTreeMap::new();
     for eid in graph.edge_ids() {
         let c = &compiled[&eid];
         let drawn = is_column_draw_edge(graph, eid);
@@ -4207,6 +4321,17 @@ pub fn edge_flows(
                 );
             }
         }
+        if let Some(liquid_volume_share) = c.compressor_liquid {
+            if anchored.contains(&c.src) {
+                compressor_suction.insert(
+                    c.src,
+                    CompressorSuctionState {
+                        liquid_volume_share,
+                        volume_flow: q.max(0.0),
+                    },
+                );
+            }
+        }
         throughput = throughput.max(mdot.abs());
         mass_flow.insert(eid, mdot);
         dissipation.insert(eid, Watt(phi));
@@ -4217,6 +4342,7 @@ pub fn edge_flows(
         throughput,
         pump_suction,
         pump_two_phase,
+        compressor_suction,
     }
 }
 
@@ -4352,6 +4478,13 @@ pub fn finalize(
             });
         }
     }
+    for (nid, drawn) in &edges.compressor_suction {
+        if !drawn.liquid_volume_share.is_finite() || !drawn.volume_flow.is_finite() {
+            return Err(SimError::NonFiniteState {
+                location: format!("{nid:?} compressor suction"),
+            });
+        }
+    }
     Ok(HydraulicSolution {
         draw_delivered: BTreeMap::new(),
         node_pressure,
@@ -4370,6 +4503,7 @@ pub fn finalize(
         vessel_residual: BTreeMap::new(),
         pump_suction: edges.pump_suction,
         pump_two_phase: edges.pump_two_phase,
+        compressor_suction: edges.compressor_suction,
         // The driver's, from the line march (`march_draw_lines`).
         loop_delivered: BTreeMap::new(),
     })
@@ -4591,6 +4725,7 @@ mod density_memo_tests {
         let answer = Some(TwoPhaseDensity {
             mixture: KgPerM3(44.0),
             liquid_volume_share: 0.06,
+            vapour: KgPerM3(2.0),
         });
         let mut memo = DensityMemo::default();
         assert_eq!(

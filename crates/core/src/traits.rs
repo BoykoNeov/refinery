@@ -77,6 +77,14 @@ pub struct HydraulicSolution {
     /// every plant without a line flash, and skipped in serialization then.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pump_two_phase: BTreeMap<NodeId, PumpTwoPhaseState>,
+    /// What each running compressor drew, where its suction can carry liquid
+    /// (M92.4b, docs/DESIGN.md §89.8). Data across the seam, as
+    /// `pump_two_phase` is.
+    ///
+    /// Empty on every plant that carries no gas and liquid in one stream, and
+    /// skipped in serialization then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compressor_suction: BTreeMap<NodeId, CompressorSuctionState>,
     /// Each pumparound loop whose LINE cannot deliver its set flow this tick
     /// (M72.3, docs/DESIGN.md §77.13), keyed by the loop's first pipe: the
     /// most it delivers [kg/s], `0 ≤ ṁ < ` the setpoint — the flow at which the
@@ -118,6 +126,16 @@ pub struct PumpTwoPhaseState {
     /// the multiplier gives the head back and this stays tiny — the number a
     /// screen should draw.
     pub pressure_rise: Pascal,
+}
+
+/// One compressor's suction at a solution (M92.4b, docs/DESIGN.md §89.8).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CompressorSuctionState {
+    /// The liquid's share of the volume it draws, in `[0, 1]` (dimensionless).
+    pub liquid_volume_share: f64,
+    /// The volume it draws, gas and liquid [m³/s]; zero where the stream runs
+    /// back through it.
+    pub volume_flow: f64,
 }
 
 /// One pump's suction at a solution (M50, docs/DESIGN.md §55).
@@ -1683,6 +1701,9 @@ pub struct TwoPhaseDensity {
     /// no pressure term, so throttling heats it by `v·ΔP`, while an ideal gas's
     /// enthalpy does not move with pressure at all (M53 fork 6).
     pub liquid_volume_share: f64,
+    /// The VAPOUR's mass per volume of the whole stream [kg/m³], `q·ρ`: what a
+    /// compressor's head raises the pressure of (M92.4b, docs/DESIGN.md §89.8).
+    pub vapour: KgPerM3,
 }
 
 /// A stream's vapour and liquid at a temperature and pressure it is HELD at,

@@ -137,6 +137,26 @@ pub enum Command {
     VentPump {
         node: NodeId,
     },
+    /// Start or stop a compressor (M92.4b, docs/DESIGN.md §89.8). A start is
+    /// also the reset of its liquid trip: with liquid still in its suction it
+    /// runs one tick and trips again. A start is refused on a wrecked one.
+    SetCompressorOn {
+        node: NodeId,
+        on: bool,
+    },
+    /// Put a compressor's liquid protection on (liquid trips it) or bypass it
+    /// (it runs on and liquid damages it) (M92.4b, docs/DESIGN.md §89.8).
+    /// Starts and stops nothing. Refused on a compressor no liquid can reach.
+    SetLiquidProtection {
+        node: NodeId,
+        on: bool,
+    },
+    /// Repair a compressor liquid has damaged (M92.4b, docs/DESIGN.md §89.8):
+    /// its whole head comes back once it is started. It starts nothing.
+    /// Refused on a sound one and on one still running.
+    RepairCompressor {
+        node: NodeId,
+    },
     /// Re-arm one latched trip (M22, docs/DESIGN.md §26 fork 4).
     ///
     /// **By default it restarts nothing** (`TripReset::Manual`, the real-plant

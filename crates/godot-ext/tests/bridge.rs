@@ -173,6 +173,99 @@ actions = [{ valve = "dump_valve", position = 1.0 }]
 "#;
 const TRIP_TICKS: u32 = 50;
 
+/// Hydrogen and oil from two supplies into one compressor (M92.4b,
+/// docs/DESIGN.md §89.8), more oil than its limit and its protection bypassed.
+const WET_MACHINE: &str = r#"
+[meta]
+name = "wet_machine_bridge"
+description = "A compressor drawing hydrogen with oil in it."
+
+[simulation]
+dt = 0.5
+
+[fidelity]
+flow = "newton"
+thermo = "trouton"
+line_flash = "equilibrium_with_gases"
+
+[[components]]
+name = "gas_oil"
+tb_c = 380.0
+molar_mass_kg_per_mol = 0.30
+density_kg_per_m3 = 900.0
+cp_j_per_kg_k = 2400.0
+[[components.gas_solubility]]
+gas = "hydrogen"
+stand_in = "n-eicosane"
+a_mpa = 117.55717829642199
+b_mpa = 97.048355832363995
+c_mpa_per_k = -0.37114383527897199
+held_above_c = 150.05
+
+[[components]]
+name = "hydrogen"
+phase = "gas"
+tb_c = -252.87
+molar_mass_kg_per_mol = 0.002016
+cp_j_per_kg_k = 14300.0
+
+[nodes.oil]
+type = "source"
+pressure_bar = 100.0
+temperature_c = 50.0
+composition = { gas_oil = 1.0 }
+
+[nodes.hydrogen]
+type = "source"
+pressure_bar = 100.0
+temperature_c = 50.0
+composition = { hydrogen = 1.0 }
+
+[nodes.mix]
+type = "junction"
+
+[nodes.recycle]
+type = "compressor"
+head_kj_per_kg = 120.0
+head_curve_kj_per_kg_s2_per_m6 = 100.0
+polytropic_efficiency = 0.75
+on_liquid = "damage"
+
+[nodes.header]
+type = "sink"
+pressure_bar = 100.0
+temperature_c = 50.0
+composition = { hydrogen = 1.0 }
+
+[[pipes]]
+name = "oil_line"
+from = "oil"
+to = "mix"
+length_m = 100.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "gas_line"
+from = "hydrogen"
+to = "mix"
+length_m = 10.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "suction_line"
+from = "mix"
+to = "recycle"
+length_m = 10.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "discharge_line"
+from = "recycle"
+to = "header"
+length_m = 10.0
+diameter_m = 0.2
+"#;
+
 /// M54's pump plant (`crates/scenarios/tests/gas_lock_reference.rs`): a supply at
 /// 125 °C boils, the pump's suction offers over nine tenths vapour by volume, and
 /// the pump gas-locks on its first tick.
@@ -287,6 +380,11 @@ fn wire_text(cmd: &Command) -> &'static str {
         Command::ReplaceTubes { .. } => r#"{"cmd":"replace_tubes","node":1}"#,
         Command::RepairBedWall { .. } => r#"{"cmd":"repair_bed_wall","node":1}"#,
         Command::VentPump { .. } => r#"{"cmd":"vent_pump","node":1}"#,
+        Command::SetCompressorOn { .. } => r#"{"cmd":"set_compressor_on","node":1,"on":false}"#,
+        Command::SetLiquidProtection { .. } => {
+            r#"{"cmd":"set_liquid_protection","node":1,"on":false}"#
+        }
+        Command::RepairCompressor { .. } => r#"{"cmd":"repair_compressor","node":1}"#,
         Command::ManualTrip { .. } => r#"{"cmd":"manual_trip","trip_id":0}"#,
         Command::SetReservoirPressure { .. } => {
             r#"{"cmd":"set_reservoir_pressure","node":0,"pressure":250000.0}"#
@@ -369,6 +467,15 @@ fn every_variant() -> Vec<Command> {
         Command::ReplaceTubes { node: NodeId(1) },
         Command::RepairBedWall { node: NodeId(1) },
         Command::VentPump { node: NodeId(1) },
+        Command::SetCompressorOn {
+            node: NodeId(1),
+            on: false,
+        },
+        Command::SetLiquidProtection {
+            node: NodeId(1),
+            on: false,
+        },
+        Command::RepairCompressor { node: NodeId(1) },
         Command::ManualTrip { trip_id: TripId(0) },
         Command::SetReservoirPressure {
             node: NodeId(0),
@@ -457,7 +564,7 @@ fn command_wire_format_is_pinned_in_both_directions() {
 
     // The count is part of the claim: it is what makes "every variant" true
     // rather than "every variant someone remembered".
-    assert_eq!(every_variant().len(), 27, "a Command variant was added");
+    assert_eq!(every_variant().len(), 30, "a Command variant was added");
 }
 
 // -------------------------------------------- commands reach a real engine
@@ -545,6 +652,16 @@ fn fixture(cmd: &Command) -> Fixture {
             src: GAS_LOCK,
             pump: "feed_pump",
         },
+        // M92.4b: a recycle machine on hydrogen and oil, its protection
+        // bypassed from load so the oil wears it.
+        Command::SetCompressorOn { .. } | Command::SetLiquidProtection { .. } => Fixture::Source {
+            src: WET_MACHINE,
+            target: "recycle",
+        },
+        Command::RepairCompressor { .. } => Fixture::Worn {
+            src: WET_MACHINE,
+            machine: "recycle",
+        },
         Command::ReplaceTubes { .. } => Fixture::Burnt {
             plant: "furnace_burnout.toml",
             furnace: "heater",
@@ -614,6 +731,12 @@ enum Fixture {
     GasLocked {
         src: &'static str,
         pump: &'static str,
+    },
+    /// A compressor oil has worn (M92.4b, docs/DESIGN.md §89.8), then stopped
+    /// through the bridge: a repair is legal only on one of those.
+    Worn {
+        src: &'static str,
+        machine: &'static str,
     },
 }
 
@@ -750,6 +873,18 @@ fn every_command_variant_is_accepted_by_a_real_engine() {
                     sim.tick().expect("the cooling plant ticks");
                 }
                 (sim, "node", id, plant)
+            }
+            Fixture::Worn { src, machine } => {
+                let mut sim = Bridge::load(src).expect("the inline wet machine loads");
+                for _ in 0..3 {
+                    sim.tick().expect("the inline wet machine ticks");
+                }
+                let id = sim.node_id(machine).expect("the machine");
+                sim.apply_command_json(&format!(
+                    r#"{{"cmd":"set_compressor_on","node":{id},"on":false}}"#
+                ))
+                .expect("the stop");
+                (sim, "node", id, "the inline wet machine")
             }
             Fixture::GasLocked { src, pump } => {
                 let mut sim = Bridge::load(src).expect("inline gas-lock plant loads");
@@ -1614,6 +1749,9 @@ const NODE_SHAPES: &[&str] = &[
     r#"{"cmd":"set_valve_opening","node":{n},"opening":0.0}"#,
     r#"{"cmd":"set_pump_on","node":{n},"on":true}"#,
     r#"{"cmd":"vent_pump","node":{n}}"#,
+    r#"{"cmd":"set_compressor_on","node":{n},"on":true}"#,
+    r#"{"cmd":"set_liquid_protection","node":{n},"on":true}"#,
+    r#"{"cmd":"repair_compressor","node":{n}}"#,
     r#"{"cmd":"set_heat_input","node":{n},"power":0.0}"#,
     r#"{"cmd":"set_furnace_duty","node":{n},"duty":100000.0}"#,
     r#"{"cmd":"set_cooler_duty","node":{n},"duty":100000.0}"#,

@@ -12,7 +12,7 @@ use refinery_core::units::{Pascal, SquareMeter, Watt, R_GAS};
 use refinery_core::Engine;
 
 /// The plant on a solver, the drum starting at `level` metres.
-fn plant(solver: &str, level: f64) -> String {
+pub(crate) fn plant(solver: &str, level: f64) -> String {
     format!(
         r#"
 [meta]

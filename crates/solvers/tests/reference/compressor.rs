@@ -105,6 +105,7 @@ fn solve(suction: f64, discharge: f64, on: bool, solver: &mut dyn FlowSolver) ->
             a: CURVE,
             polytropic_efficiency: ETA,
             on,
+            liquid: None,
         },
         heat_input: Watt::ZERO,
     });

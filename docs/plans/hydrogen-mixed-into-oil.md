@@ -273,10 +273,12 @@ and why, before changing it.
 
 - [ ] **M92.4 the loop closed, standalone plants, one per layout.** *(Re-cut
   2026-12-24: **M92.4a** a check valve on a mixed line, landed, DESIGN §89.7;
-  **M92.4b** the recycle compressor on the separator's gas, its suction oily, and
-  the effluent cooler; **ASK FIRST** what it does when liquid reaches it
-  (recommended: it trips, by name, as a real machine is protected); **M92.4c**
-  "mix, then heat"; **M92.4d** "heat, then mix". The makeup lost AND the level
+  **M92.4b** the recycle compressor on the separator's gas, landed, DESIGN §89.8
+  (the user, 2026-12-24: it trips on liquid by default, as a real machine is
+  protected; running on and taking damage is an option, toggled while the plant
+  runs); **M92.4c** the effluent cooler on a mixed line; **M92.4d** "mix, then
+  heat"; **M92.4e** "heat, then mix". No screen offers the compressor's three
+  commands yet: the map's hands, with the first plant. The makeup lost AND the level
   loop lost together still end in a drum with no gas, refused (B76): keep that
   double failure out of the first stories.)* The
   recycle compressor on the separator's gas; "mix, then heat": the gas

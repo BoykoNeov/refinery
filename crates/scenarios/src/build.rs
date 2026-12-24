@@ -10,11 +10,11 @@ use refinery_core::error::SimError;
 use refinery_core::graph::{
     Actuator, BedWall, Blowdown, CascadeSpec, CatalystBed, ColumnDraw, ControlAction, ControlLoop,
     ControlMode, ControlledValue, EdgeId, FurnaceCoil, FurnaceTubes, HeatExchangerCoupling,
-    HydrogenConsumption, HydrogenKinetics, HydrogenLeak, LeakRole, LoopId, MeasuredVariable,
-    MeasurementPoint, MixedHydrogen, Node, NodeId, NodeKind, OnPumpStop, Pipe, PlantGraph,
-    PumpSuction, QuenchCheck, QuenchReading, SeparatorState, SetpointRange, TankState, Trip,
-    TripAction, TripDirection, TripId, TripReset, TripState, TubeState, VesselState, WallState,
-    SEPARATOR_FULL_SHARE,
+    HydrogenConsumption, HydrogenKinetics, HydrogenLeak, LeakRole, LiquidGuard, LoopId,
+    MeasuredVariable, MeasurementPoint, MixedHydrogen, Node, NodeId, NodeKind, OnPumpStop, Pipe,
+    PlantGraph, PumpSuction, QuenchCheck, QuenchReading, SeparatorState, SetpointRange, TankState,
+    Trip, TripAction, TripDirection, TripId, TripReset, TripState, TubeState, VesselState,
+    WallState, COMPRESSOR_LIQUID_LIMIT, COMPRESSOR_LIQUID_TO_FAILURE, SEPARATOR_FULL_SHARE,
 };
 use refinery_core::stream::Stream;
 use refinery_core::traits::{
@@ -263,6 +263,7 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // A plant carrying gas and liquid in one stream (M92.1, docs/DESIGN.md
     // §89.1) has no all-one-phase parts to find: what each node carries is
     // what reaches it from the supplies.
+    guard_compressors(&mut graph, scenario)?;
     let phases = if scenario.fidelity.line_flash == GAS_AND_LIQUID {
         let phases = plant_phases_with_gases(&graph, &slate)?;
         require_cells_where_liquid(&graph, &phases)?;
@@ -282,8 +283,17 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     require_gas_machines(&graph, &phases)?;
     require_blowdown_cushion(&graph, &phases)?;
     for eid in graph.edge_ids().collect::<Vec<_>>() {
-        let (src, _) = graph.endpoints(eid);
-        let index = seed_component_index(&slate, phases[src.0 as usize]);
+        let (src, tgt) = graph.endpoints(eid);
+        // The lines at a compressor liquid may reach start full of gas (M92.4b,
+        // docs/DESIGN.md §89.8): full of liquid the machine makes no head, and
+        // on a line nothing else moves it would never find out otherwise.
+        let machine = |node: NodeId| matches!(graph.node(node).kind, NodeKind::Compressor { .. });
+        let phase = if machine(src) || machine(tgt) {
+            Phase::Gas
+        } else {
+            phases[src.0 as usize]
+        };
+        let index = seed_component_index(&slate, phase);
         graph.pipe_mut(eid).stream.composition = Composition::pure(slate.len(), index);
     }
 
@@ -4733,13 +4743,81 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
             head_curve_kj_per_kg_s2_per_m6,
             polytropic_efficiency,
             on,
+            ..
         } => NodeKind::Compressor {
             head: JPerKg(*head_kj_per_kg * 1e3),
             a: *head_curve_kj_per_kg_s2_per_m6 * 1e3,
             polytropic_efficiency: *polytropic_efficiency,
             on: *on,
+            // The plant's, not the node's: `guard_compressors`.
+            liquid: None,
         },
     })
+}
+
+/// Every compressor's liquid protection (M92.4b, docs/DESIGN.md §89.8), on a
+/// plant that carries gas and liquid in one stream; its keys refused, by name,
+/// on any other, where no liquid can reach one and they would say nothing.
+fn guard_compressors(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Result<(), SimError> {
+    let mixed = scenario.fidelity.line_flash == GAS_AND_LIQUID;
+    for (name, def) in &scenario.nodes {
+        let NodeDef::Compressor {
+            on_liquid,
+            liquid_limit_pct,
+            liquid_to_failure_m3,
+            ..
+        } = def
+        else {
+            continue;
+        };
+        let refuse = |why: String| Err(SimError::Scenario(format!("compressor '{name}' {why}")));
+        if !mixed {
+            for (key, given) in [
+                ("on_liquid", on_liquid.is_some()),
+                ("liquid_limit_pct", liquid_limit_pct.is_some()),
+                ("liquid_to_failure_m3", liquid_to_failure_m3.is_some()),
+            ] {
+                if given {
+                    return refuse(format!(
+                        "declares {key}, and no liquid can reach it: only a plant with \
+                         line_flash = \"{GAS_AND_LIQUID}\" carries gas and liquid in one \
+                         stream (docs/DESIGN.md §89.8)"
+                    ));
+                }
+            }
+            continue;
+        }
+        let trips = match on_liquid.as_deref() {
+            None | Some("trip") => true,
+            Some("damage") => false,
+            Some(other) => {
+                return refuse(format!(
+                    "has on_liquid = \"{other}\" (valid: \"trip\", \"damage\")"
+                ))
+            }
+        };
+        let limit = liquid_limit_pct.map_or(COMPRESSOR_LIQUID_LIMIT, |pct| pct / 100.0);
+        if !(limit > 0.0 && limit < 1.0) {
+            return refuse(format!(
+                "has a liquid_limit_pct of {}: it must be above 0 and below 100",
+                limit * 100.0
+            ));
+        }
+        let to_failure = liquid_to_failure_m3.map_or(COMPRESSOR_LIQUID_TO_FAILURE, CubicMeter);
+        if !to_failure.is_finite() || to_failure.value() <= 0.0 {
+            return refuse(format!(
+                "has liquid_to_failure_m3 = {}: it must be finite and > 0",
+                to_failure.value()
+            ));
+        }
+        let node = graph
+            .find_node(name)
+            .ok_or_else(|| SimError::Scenario(format!("compressor '{name}' was not built")))?;
+        if let NodeKind::Compressor { liquid, .. } = &mut graph.node_mut(node).kind {
+            *liquid = Some(LiquidGuard::new(trips, limit, to_failure));
+        }
+    }
+    Ok(())
 }
 
 /// A hydrogen pass's uptake table resolved against the slate (M59.2,

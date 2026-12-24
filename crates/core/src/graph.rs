@@ -542,7 +542,97 @@ pub enum NodeKind {
         /// `(k−1)/k = (γ−1)/(γ·η_p)`.
         polytropic_efficiency: f64,
         on: bool,
+        /// What liquid in its suction does to it (M92.4b, docs/DESIGN.md
+        /// §89.8). Present on every compressor of a plant that carries gas and
+        /// liquid in one stream; absent, and off the wire, on every other,
+        /// where no liquid can reach it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        liquid: Option<LiquidGuard>,
     },
+}
+
+/// A compressor's liquid protection and the damage liquid has done it (M92.4b,
+/// docs/DESIGN.md §89.8).
+///
+/// Moved by the ENGINE at the end of each tick, from what the solve reports at
+/// the suction; read by the solve as fixed numbers, as a pump's gas pocket is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LiquidGuard {
+    /// Whether liquid at or past `limit` trips the machine. `false` is the
+    /// protection bypassed: the machine runs on and takes damage instead.
+    /// `Command::SetLiquidProtection` moves it.
+    pub trips: bool,
+    /// The liquid's share of the suction's VOLUME, in `(0, 1)` (dimensionless),
+    /// at which it trips, or from which it is damaged.
+    pub limit: f64,
+    /// The liquid that wrecks a sound machine [m³], swallowed at or past
+    /// `limit`. A GAME VALUE: no published figure was found.
+    pub to_failure: CubicMeter,
+    /// The liquid's share of the volume the running machine drew over the last
+    /// tick, in `[0, 1]` (dimensionless); zero while it is stopped.
+    pub share: f64,
+    /// The share of its head the machine has lost for good, in `[0, 1]`
+    /// (dimensionless): liquid swallowed over `to_failure`.
+    pub damage: f64,
+    pub state: LiquidStop,
+}
+
+/// Whether liquid has stopped a compressor (M92.4b, docs/DESIGN.md §89.8).
+/// `at_tick` is the first tick that runs with it stopped, as a trip's is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LiquidStop {
+    /// Liquid has not stopped it.
+    Clear,
+    /// Its protection stopped it. Starting it by hand is the reset.
+    Tripped { at_tick: u64 },
+    /// Liquid wrecked it. It cannot start until `Command::RepairCompressor`.
+    Wrecked { at_tick: u64 },
+}
+
+/// The liquid's share of a compressor's suction volume [-] at which it trips
+/// where a plant sets none (M92.4b, docs/DESIGN.md §89.8). A centrifugal
+/// compressor is taken to stand a fraction of one per cent of liquid by volume;
+/// half a per cent is that, rounded.
+pub const COMPRESSOR_LIQUID_LIMIT: f64 = 0.005;
+
+/// The liquid that wrecks a compressor run on past its limit [m³], where a
+/// plant sets none (M92.4b, docs/DESIGN.md §89.8). A GAME VALUE, not a
+/// published one: some twenty seconds of a full separator's carry-over.
+pub const COMPRESSOR_LIQUID_TO_FAILURE: CubicMeter = CubicMeter(0.5);
+
+impl LiquidGuard {
+    /// A sound, clear machine.
+    pub fn new(trips: bool, limit: f64, to_failure: CubicMeter) -> Self {
+        Self {
+            trips,
+            limit,
+            to_failure,
+            share: 0.0,
+            damage: 0.0,
+            state: LiquidStop::Clear,
+        }
+    }
+
+    /// The guard after a tick in which the running machine drew `drawn` m³ at
+    /// this liquid `share` of its volume; `next_tick` is the first tick that
+    /// will run with whatever it decides. The machine stops where the state it
+    /// answers is not `Clear`.
+    pub fn after(self, share: f64, drawn: CubicMeter, next_tick: u64) -> Self {
+        let mut next = Self { share, ..self };
+        if share < self.limit {
+            return next;
+        }
+        if self.trips {
+            next.state = LiquidStop::Tripped { at_tick: next_tick };
+            return next;
+        }
+        next.damage = (self.damage + share * drawn.value() / self.to_failure.value()).min(1.0);
+        if next.damage >= 1.0 {
+            next.state = LiquidStop::Wrecked { at_tick: next_tick };
+        }
+        next
+    }
 }
 
 /// How a bed's chemistry reads its hydrogen (M59.1, docs/DESIGN.md §64.1):

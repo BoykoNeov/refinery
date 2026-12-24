@@ -12248,8 +12248,10 @@ pressurised two-phase drum), D14, D16.
 - [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
   plants, one per layout. M92.4a, a check valve on a mixed line, landed
   2026-12-24 (DESIGN §89.7; B75 closed where a plant has one; the re-solves
-  Anderson's, the game solver's group shifts damped). Next: M92.4b, the
-  recycle compressor and what it does when liquid reaches it (**ask first**);
-  M92.4c and M92.4d, the two plants.
+  Anderson's, the game solver's group shifts damped). M92.4b, the
+  recycle compressor, landed 2026-12-24 (DESIGN §89.8; the user: it trips on
+  liquid by default, running on with damage a toggle). Next: M92.4c, the
+  effluent cooler on a mixed line; then M92.4d and M92.4e, the two plants, and
+  the compressor's keys on a screen.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room
   and the five stories measured again).

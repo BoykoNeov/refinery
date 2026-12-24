@@ -971,11 +971,12 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 /// - **No free water**: the three-state flash of oil, water and vapour takes
 ///   no gas member yet.
 /// - **Supplies, destinations, the atmosphere, junctions, control and check
-///   valves, furnaces, catalyst beds and separators** (furnaces since M92.2a,
+///   valves, compressors, furnaces, catalyst beds and separators** (furnaces since M92.2a,
 ///   docs/DESIGN.md §89.2; the atmosphere since M92.2b, §89.3; beds since
 ///   M92.2c, §89.4; separators since M92.3a, §89.5; check valves since M92.4a,
-///   §89.7, a control valve's laws at an opening read off the drive): a compressor (M92.4) is not
-///   built yet, nor a hydrogen pass, whose hydrogen a mixed bed reads from its own stream. A
+///   §89.7, a control valve's laws at an opening read off the drive;
+///   compressors since M92.4b, §89.8, which liquid trips or damages): not a
+///   hydrogen pass, whose hydrogen a mixed bed reads from its own stream. A
 ///   bed declares `hydrogen_order` and `hydrogen_reference_bar`, and the
 ///   slate exactly one gas member, the hydrogen it reads. Holes are admitted since
 ///   M92.2b (§89.3): a mixed stream leaks as Leung's two-flash jet, as a
@@ -1011,6 +1012,7 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                 | NodeDef::Junction
                 | NodeDef::Valve { .. }
                 | NodeDef::CheckValve { .. }
+                | NodeDef::Compressor { .. }
                 | NodeDef::Furnace { .. }
                 | NodeDef::BedReactor { .. }
                 | NodeDef::Separator { .. }
@@ -1018,7 +1020,7 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
                  supplies, destinations, the atmosphere, junctions, control valves, check \
-                 valves, furnaces, catalyst beds and separators so far"
+                 valves, compressors, furnaces, catalyst beds and separators so far"
             ));
         }
         // A bed reads its own stream's hydrogen (M92.2c, §89.4): with no
@@ -1826,7 +1828,9 @@ pub(crate) fn require_gas_machines(graph: &PlantGraph, phases: &[Phase]) -> Resu
     for nid in graph.node_ids() {
         let what = match graph.node(nid).kind {
             NodeKind::BedHydrogen { .. } => "hydrogen pass",
-            NodeKind::Compressor { .. } => "compressor",
+            // One with a liquid protection stands on a plant whose streams may
+            // hold both (M92.4b, docs/DESIGN.md §89.8).
+            NodeKind::Compressor { liquid: None, .. } => "compressor",
             _ => continue,
         };
         if phases[nid.0 as usize] != Phase::Gas {

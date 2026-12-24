@@ -834,6 +834,21 @@ pub enum NodeDef {
         polytropic_efficiency: f64,
         #[serde(default = "default_true")]
         on: bool,
+        /// What liquid in its suction does (M92.4b, docs/DESIGN.md §89.8):
+        /// `"trip"` (the default) stops it, `"damage"` lets it run on and wears
+        /// it out. A command moves it while the plant runs. This key and the
+        /// two below only on `line_flash = "equilibrium_with_gases"`, where
+        /// liquid can reach it.
+        #[serde(default)]
+        on_liquid: Option<String>,
+        /// The liquid's share of the suction's volume [%] at which it trips or
+        /// is damaged. In (0, 100); absent, 0.5.
+        #[serde(default)]
+        liquid_limit_pct: Option<f64>,
+        /// The liquid that wrecks it, swallowed past the limit [m³]: a GAME
+        /// VALUE. Finite and > 0; absent, 0.5.
+        #[serde(default)]
+        liquid_to_failure_m3: Option<f64>,
     },
 }
 
