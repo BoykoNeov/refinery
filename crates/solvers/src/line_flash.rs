@@ -539,7 +539,7 @@ pub(crate) fn flash_on_the_line(
     if let Some(water) = feed.standing_water(slate) {
         return free_water_flash(z, &k, water, temperature, pressure);
     }
-    let beta = rachford_rice(z, &k, temperature, pressure)?;
+    let beta = rachford_rice(z, &k, None, temperature, pressure)?;
     let x: Vec<f64> = z
         .iter()
         .zip(&k)
@@ -555,10 +555,11 @@ pub(crate) fn flash_on_the_line(
 
 /// Rachford–Rice's `β` for feed `z` at K-values `k`: `0` at or below the bubble
 /// point, `1` at or above the dew point, else the root of `f(β) = Σ z(K−1)/(1 +
-/// β(K−1))` by the safeguarded Newton search (`safeguarded_root`).
+/// β(K−1))` by the safeguarded Newton search (`safeguarded_root`, begun at `start`).
 pub(crate) fn rachford_rice(
     z: &[f64],
     k: &[f64],
+    start: Option<f64>,
     temperature: Kelvin,
     pressure: Pascal,
 ) -> Result<f64, SimError> {
@@ -600,6 +601,7 @@ pub(crate) fn rachford_rice(
             &slope,
             &rounding,
             (0.0, 1.0),
+            start,
             temperature,
             pressure,
         )
@@ -617,12 +619,14 @@ pub(crate) fn rachford_rice(
 /// there), or when the bracket is `2ε` of its top or the smallest normal `f64`
 /// wide; `VAPOUR_FRACTION_MAX_EVALUATIONS` is the backstop. Started at the
 /// bracket's middle, its steps at the bracket's width — on `[0, 1]` exactly the
-/// search M56 wrote, float for float.
+/// search M56 wrote, float for float. `start`, where it lies inside the bracket,
+/// takes the middle's place (M92.4c: a search repeated for a K that barely moved).
 pub(crate) fn safeguarded_root(
     objective: &dyn Fn(f64) -> f64,
     slope: &dyn Fn(f64) -> f64,
     rounding: &dyn Fn(f64) -> f64,
     bracket: (f64, f64),
+    start: Option<f64>,
     temperature: Kelvin,
     pressure: Pascal,
 ) -> Result<f64, SimError> {
@@ -630,7 +634,9 @@ pub(crate) fn safeguarded_root(
     // `rtsafe`: the step before last, against which a Newton step must at
     // least halve.
     let (mut step_before_last, mut step) = (high - low, high - low);
-    let mut beta = 0.5 * (low + high);
+    let mut beta = start
+        .filter(|beta| *beta > low && *beta < high)
+        .unwrap_or(0.5 * (low + high));
     for _ in 0..VAPOUR_FRACTION_MAX_EVALUATIONS {
         let value = objective(beta);
         // At the root to rounding: a Newton step from here is noise, and
@@ -735,7 +741,7 @@ fn free_water_flash(
                 }
             })
             .collect();
-        let phi = rachford_rice(&oil_feed, &oil_k, temperature, pressure)?;
+        let phi = rachford_rice(&oil_feed, &oil_k, None, temperature, pressure)?;
         if phi <= 0.0 {
             // Below the wet bubble point. The incipient vapour: `K·z'` of each
             // oil cut and `K_w` of water.
@@ -814,6 +820,7 @@ fn free_water_flash(
             &slope,
             &rounding,
             (water_feed, 1.0),
+            None,
             temperature,
             pressure,
         )?

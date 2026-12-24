@@ -12,7 +12,7 @@ use refinery_core::snapshot::{NodeSnapshot, Snapshot};
 use refinery_core::Engine;
 
 /// The slate both plants share: two cuts with Guo 2022's law, and hydrogen.
-const SLATE: &str = r#"
+pub(crate) const SLATE: &str = r#"
 [[components]]
 name = "diesel"
 tb_c = 300.0

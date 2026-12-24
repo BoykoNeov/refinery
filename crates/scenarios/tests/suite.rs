@@ -131,6 +131,8 @@ mod gas_check_valve_reference;
 mod gas_density_reference;
 #[path = "gas_liquid_bed.rs"]
 mod gas_liquid_bed;
+#[path = "gas_liquid_cooler.rs"]
+mod gas_liquid_cooler;
 #[path = "gas_liquid_furnace.rs"]
 mod gas_liquid_furnace;
 #[path = "gas_liquid_line_reference.rs"]

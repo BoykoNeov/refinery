@@ -35316,3 +35316,56 @@ no answer: the suction pipe's gas WEIGHED as the oil it last carried is wrong fo
 a tick's first solve only, and the tick's re-solves mend it.
 
 FULL tier 1 586 passed; every shipped plant (79) byte-identical on both solvers.
+
+### 89.9 M92.4c — coolers on a mixed line (2026-12-24)
+
+`line_flash = "equilibrium_with_gases"` now admits `type = "cooler"` and `type =
+"water_cooler"`: a hydrocracker's effluent is cooled ahead of its separator, its
+vaporised oil condensing out of the hydrogen. **No physics was added.** A cooler
+takes its duty from the stream's enthalpy and settles what is left by the line
+flash, as a furnace's cell does (§89.2); a water cooler's zone rating (§67.13)
+already asks that flash for the stream's temperature at each of its ten steps,
+and M92.1's flash carries the hydrogen. An unsettled gas (a stream all hydrogen)
+has no vapour share and is rated as a stream that only cools, which it is.
+
+**The mixed flash made faster.** The first closed loop drafted for M92.4d (a
+furnace, a bed, this cooler, a drum) took 84 ms a tick, and all of it was the
+flash: about 1 000 settles a tick, 13 flashes each, **17 rounds of substitution a
+flash** for the dissolved hydrogen's K, which moves with the liquid it leaves.
+That K is one number, so a secant step on what a round leaves (Wegstein, 1958)
+closes it, to the same test, in under 6 rounds; it is taken only while the
+remainder shrinks and never past 50 times it, and the round substitutes
+otherwise, as it always does where several gases dissolve. Each round's β search
+starts at the last one's root. **84 to 24 ms a tick**, the drafted plant's lines
+the same to every digit printed. Boiling plants with no gas pass no start and are
+bit for bit what they were.
+
+Left out, as on every water cooler here: a change of `UA` with the regime, and
+the wash water a real effluent cooler takes against ammonium salts (the slate has
+no nitrogen or sulphur).
+
+**Checked** (`gas_liquid_cooler.rs`), 18.6 kg/s of oil and hydrogen from 340 °C
+and 150 bar:
+
+- **the rating by ten coolers in series.** 60 kW/K on 100 kg/s of water took
+  11.193 MW, the stream leaving at 137.6 °C, its vapour 7.5 % to 4.3 %, the water
+  at 51.7 °C. A tenth of that duty in each of ten coolers of a FIXED duty, which
+  know no water and no areas, traces the stream's own condensing curve; the ten
+  tenths over their log-mean differences sum to the 60 kW/K given, to 5 parts in
+  10⁵, on both solvers;
+- the books: the stream's sensible and latent loss, plus the friction heat of the
+  pipe before it, is the water's duty to 1e-12, and the water's rise by hand;
+- the dissolved gas at its law's own fixed point, `y·P = H(x, T)·x`, to 1e-9 over
+  210 states from 20 to 450 °C and 2 to 200 bar, in under 6 rounds a flash; the
+  hand calculations of §89.1 and §89.5 unmoved;
+- more water or more area always cools further, and a vast one (5 MW/K) ends
+  within 1 K of its water's inlet, never past it.
+
+**Mutations**: coolers refused; the inflow without its latent heat; the condensing
+curve ignored; three zones for ten; the arithmetic mean for the log mean. Five of
+five caught, the last two only once the rating was held to what it was found to
+meet, 5 parts in 10⁵.
+
+FULL tier 1 590 passed (its run found two test faults, mended and rerun with
+every mixed-stream test: an old refusal wording, and books taken on the flow that
+leaves the cooler); every shipped plant (79) byte-identical on both solvers.

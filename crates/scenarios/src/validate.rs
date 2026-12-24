@@ -975,7 +975,9 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 ///   docs/DESIGN.md §89.2; the atmosphere since M92.2b, §89.3; beds since
 ///   M92.2c, §89.4; separators since M92.3a, §89.5; check valves since M92.4a,
 ///   §89.7, a control valve's laws at an opening read off the drive;
-///   compressors since M92.4b, §89.8, which liquid trips or damages): not a
+///   compressors since M92.4b, §89.8, which liquid trips or damages; coolers
+///   since M92.4c, §89.9, the water cooler rated over the mixture's own
+///   condensing curve): not a
 ///   hydrogen pass, whose hydrogen a mixed bed reads from its own stream. A
 ///   bed declares `hydrogen_order` and `hydrogen_reference_bar`, and the
 ///   slate exactly one gas member, the hydrogen it reads. Holes are admitted since
@@ -1014,13 +1016,15 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                 | NodeDef::CheckValve { .. }
                 | NodeDef::Compressor { .. }
                 | NodeDef::Furnace { .. }
+                | NodeDef::Cooler { .. }
+                | NodeDef::WaterCooler { .. }
                 | NodeDef::BedReactor { .. }
                 | NodeDef::Separator { .. }
         ) {
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
                  supplies, destinations, the atmosphere, junctions, control valves, check \
-                 valves, compressors, furnaces, catalyst beds and separators so far"
+                 valves, compressors, furnaces, coolers, catalyst beds and separators so far"
             ));
         }
         // A bed reads its own stream's hydrogen (M92.2c, §89.4): with no

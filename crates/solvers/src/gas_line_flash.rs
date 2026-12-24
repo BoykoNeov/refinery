@@ -60,6 +60,11 @@ const DISSOLVING_MAX_ROUNDS: u32 = 200;
 /// differentiates at.
 const K_CLOSE: f64 = 1e-12;
 
+/// The longest secant step a dissolving gas's K takes, in multiples of what the
+/// round left: a substitution that keeps 98 % of its error a round is closed in
+/// one step, and a slope read off rounding noise goes nowhere.
+const SECANT_REACH: f64 = 50.0;
+
 /// Steps a drum's pressure or its temperature may take before it is an `Err`
 /// (M92.3a). A backstop: from the last tick's state a drum takes 3–5 of each.
 const DRUM_MAX_STEPS: u32 = 60;
@@ -275,12 +280,25 @@ impl EquilibriumWithGases {
             let coefficient = gas.coefficient(&liquid_cuts, 0.0, temperature);
             dissolving_k.push((gas.gas, coefficient.map(|h| h / pressure.value()), None));
         }
+        // Where one gas dissolves its K is one number, and the substitution a
+        // fixed point of one variable: a secant step on what each round leaves,
+        // `g(K) − K`, closes it in 4–5 rounds where substituting took 17 on a
+        // hydrocracker's streams (Wegstein, *Comm. ACM* 1 (1958) 9). `last` is
+        // the round before: its K and what it left. The step is taken only
+        // while the remainder shrinks, and no longer than `SECANT_REACH` of it;
+        // otherwise the round substitutes, as with several gases.
+        let mut last: Option<(f64, f64)> = None;
+        let mut substituted = true;
+        let mut start = None;
         for _ in 0..DISSOLVING_MAX_ROUNDS {
+            #[cfg(test)]
+            tests::ROUNDS.with(|rounds| rounds.set(rounds.get() + 1));
             for (gas, kg, _) in &dissolving_k {
                 k[*gas] = *kg;
             }
             let (beta, liquid, vapour) =
-                Self::rachford_rice_with_gases(z, &k, temperature, pressure)?;
+                Self::rachford_rice_with_gases(z, &k, start, temperature, pressure)?;
+            start = Some(beta);
             // `x_c = z_c/(1 − β + β·K_c)`: at the edge of condensing, and for a
             // cut whose own K is small, that sum is far below one, and β's last
             // digit moves the liquid, and with it this K, by more than
@@ -294,6 +312,7 @@ impl EquilibriumWithGases {
             let close = K_CLOSE + 4.0 * f64::EPSILON / thinnest;
             // Read each dissolving gas's K back from the liquid it gives.
             let mut moved = false;
+            let alone = dissolving_k.len() == 1;
             for entry in dissolving_k.iter_mut() {
                 let gas = self
                     .dissolving_law(entry.0)
@@ -319,7 +338,8 @@ impl EquilibriumWithGases {
                 // it (a two-cycle closes however wide).
                 let closed = match (entry.1, next) {
                     (Some(old), Some(new)) => {
-                        (new - old).abs() <= close * old.abs() || entry.2 == Some(new)
+                        (new - old).abs() <= close * old.abs()
+                            || (substituted && entry.2 == Some(new))
                     }
                     (None, None) => true,
                     _ => false,
@@ -327,8 +347,24 @@ impl EquilibriumWithGases {
                 if !closed {
                     moved = true;
                 }
+                let mut taken = next;
+                substituted = true;
+                if let (true, Some(old), Some(new)) = (alone && !closed, entry.1, next) {
+                    let left = new - old;
+                    if let Some((before, left_before)) = last {
+                        let step = -left * (old - before) / (left - left_before);
+                        if left.abs() < left_before.abs()
+                            && step.abs() <= SECANT_REACH * left.abs()
+                            && old + step > 0.0
+                        {
+                            taken = Some(old + step);
+                            substituted = false;
+                        }
+                    }
+                    last = Some((old, left));
+                }
                 entry.2 = entry.1;
-                entry.1 = next;
+                entry.1 = taken;
             }
             if !moved {
                 return Ok(FlashResult {
@@ -350,11 +386,13 @@ impl EquilibriumWithGases {
     /// term (Rachford & Rice, *Trans. AIME* 195 (1952)). Returns `β` and the
     /// liquid's and vapour's compositions, not yet normalised (`x = z/(1 +
     /// β(K − 1))`, `y = K·x`, a never-dissolving gas's `y = z/β`): at `β = 1`
-    /// the liquid is the incipient dew, as `flash_on_the_line`'s.
+    /// the liquid is the incipient dew, as `flash_on_the_line`'s. `start` is
+    /// where the search begins, the last round's `β`; `None` the middle.
     #[allow(clippy::type_complexity)]
     fn rachford_rice_with_gases(
         z: &[f64],
         k: &[Option<f64>],
+        start: Option<f64>,
         temperature: Kelvin,
         pressure: Pascal,
     ) -> Result<(f64, Vec<f64>, Vec<f64>), SimError> {
@@ -362,7 +400,7 @@ impl EquilibriumWithGases {
         let gas_feed: f64 = (0..n).filter(|&c| k[c].is_none()).map(|c| z[c]).sum();
         let beta = if gas_feed <= 0.0 {
             let finite: Vec<f64> = k.iter().map(|kc| kc.unwrap_or(1.0)).collect();
-            rachford_rice(z, &finite, temperature, pressure)?
+            rachford_rice(z, &finite, start, temperature, pressure)?
         } else {
             let term = |c: usize, beta: f64| -> f64 {
                 match k[c] {
@@ -395,6 +433,7 @@ impl EquilibriumWithGases {
                     &slope,
                     &rounding,
                     (gas_feed, 1.0),
+                    start,
                     temperature,
                     pressure,
                 )?
@@ -1166,6 +1205,51 @@ mod tests {
     use refinery_core::components::PseudoComponent;
     use refinery_core::energy::T_REF;
     use refinery_core::units::{JPerKgK, KgPerMol};
+
+    thread_local! {
+        /// Rounds of a dissolving gas's substitution, for the tests to count.
+        pub(super) static ROUNDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The secant step finds the law's own fixed point, `y·P = H(x, T)·x`,
+    /// everywhere a hydrocracker's streams go, and in few rounds: substituted
+    /// alone they took 17 each on such a plant (M92.4c, docs/DESIGN.md §89.9).
+    #[test]
+    fn the_dissolved_gas_closes_its_law_in_few_rounds() {
+        let (model, slate) = (model(), slate());
+        let (mut flashes, mut two_phase) = (0, 0);
+        ROUNDS.with(|rounds| rounds.set(0));
+        for celsius in [20.0, 50.0, 150.0, 250.0, 340.0, 400.0, 450.0] {
+            for bar in [2.0, 20.0, 80.0, 150.0, 200.0] {
+                for share in [0.001, 0.01, 0.05, 0.1, 0.5, 0.95] {
+                    let oil = 1.0 - share;
+                    let mass = Composition::from_weights(&[0.4 * oil, 0.6 * oil, share]);
+                    let feed = MoleFractions::from_mass(&mass.unwrap(), &slate).unwrap();
+                    let (t, p) = (Kelvin(celsius + 273.15), Pascal(bar * 1e5));
+                    let flashed = model
+                        .flash(&feed, &slate, &TroutonThermo::new(), t, p)
+                        .unwrap();
+                    flashes += 1;
+                    let beta = flashed.vapour_fraction;
+                    if beta <= 0.0 || beta >= 1.0 {
+                        continue;
+                    }
+                    two_phase += 1;
+                    let (x, y) = (flashed.liquid.fractions(), flashed.vapour.fractions());
+                    let h = model.dissolving[0].coefficient(x, x[2], t).unwrap();
+                    let held = h * x[2] / (y[2] * p.value()) - 1.0;
+                    assert!(held.abs() < 1e-9, "{celsius} C {bar} bar {share}: {held}");
+                    for c in 0..3 {
+                        let z = beta * y[c] + (1.0 - beta) * x[c];
+                        assert!((z - feed.fractions()[c]).abs() < 1e-12);
+                    }
+                }
+            }
+        }
+        assert!(two_phase > 100, "{two_phase} of {flashes} in two phases");
+        let each = f64::from(ROUNDS.with(|rounds| rounds.get())) / f64::from(flashes);
+        assert!(each < 6.0, "{each} rounds a flash");
+    }
 
     fn cut(name: &str, tb_c: f64, molar_mass: f64, density: f64, cp: f64) -> PseudoComponent {
         PseudoComponent {
