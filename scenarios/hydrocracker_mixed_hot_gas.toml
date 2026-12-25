@@ -1,0 +1,713 @@
+# M92.4f (docs/DESIGN.md §89.13): `hydrocracker_mixed.toml`'s reactor, loop and
+# drum, "heat, then mix": the recycle gas heated alone in its gas heater, the oil
+# in its own furnace, the two meeting just before the first bed.
+#
+#   oil:   charge -> feed_valve -> oil_furnace -> oil_check -> mix
+#   gas:   loop_valve -> recycle_check -> gas_heater -> mix
+#   mix -> bed1 -> mix2 -> bed2 -> mix3 -> bed3 -> effluent_cooler -> drum
+#
+# and from the drum on as there: the compressor, the two cold quenches, the makeup,
+# the purge, the vent and the letdown. That file says how the beds are held, what
+# the purge buys and what its trips do.
+#
+# **Two fires, one inlet.** The oil arrives at 340 °C and leaves its furnace at
+# 372; the gas leaves its heater at 410. Where they meet some of the oil evaporates
+# and takes heat for it: the first bed is fed at 386 °C, as in the other layout, and
+# the beds run the same. Nothing measures the meeting point, so nobody holds it: a
+# degree on the oil moves it about 0.55 °C, a degree on the gas about 0.4.
+#
+# **What this layout risks.** The gas heater carries nine tenths of the heat on a
+# fifth of the flow, and only the recycle cools its tubes. `recycle_flow_low` cuts
+# both fires and the charge when that falls under 4 kg/s. A check valve on each feed
+# keeps the reactor from running back through a heater, or out of a hole in the oil line.
+#
+# What a run shows: the calm day, settled in about 20 minutes. With the compressor
+# stopped the trip fires a second later and the tubes stay at 453 °C; without the
+# trip, the heater fired by hand, they burst at 650 °C 36 seconds on.
+#
+#   cargo run --release -p refinery-cli -- run scenarios/hydrocracker_mixed_hot_gas.toml --ticks 2400
+
+[meta]
+name = "hydrocracker_mixed_hot_gas"
+description = "The three-bed mixed hydrocracker, heat then mix: the recycle gas in its own heater, the oil in its own furnace, the two meeting just before the first bed; a trip saves the gas heater when the compressor stops."
+
+[simulation]
+dt = 0.5
+
+[fidelity]
+flow = "newton"
+thermo = "trouton"
+reactions = "hydrocracking"
+line_flash = "equilibrium_with_gases"
+
+# Gas solubility: hydrogen by Guo 2022's fits (§89.1), methane fitted to the IUPAC
+# Solubility Data Series 27/28 (§89.11), on paraffins standing in for each lump.
+[[components]]
+name = "vgo"
+tb_c = 450.0
+molar_mass_kg_per_mol = 0.40
+density_kg_per_m3 = 900.0
+cp_j_per_kg_k = 2400.0
+[[components.gas_solubility]]
+gas = "hydrogen"
+stand_in = "n-eicosane"
+a_mpa = 117.55717829642199
+b_mpa = 97.048355832363995
+c_mpa_per_k = -0.37114383527897199
+held_above_c = 150.05
+[[components.gas_solubility]]
+gas = "methane"
+stand_in = "n-eicosane"
+a_mpa = 15.293633
+b_mpa = 27.585361
+c_mpa_per_k = 0.04179294
+held_above_c = 150.05
+
+[[components]]
+name = "distillate"
+tb_c = 260.0
+molar_mass_kg_per_mol = 0.20
+density_kg_per_m3 = 830.0
+cp_j_per_kg_k = 2500.0
+[[components.gas_solubility]]
+gas = "hydrogen"
+stand_in = "n-octadecane"
+a_mpa = 97.851554892479598
+b_mpa = 85.4328148338669
+c_mpa_per_k = -0.31686060714807701
+held_above_c = 150.05
+[[components.gas_solubility]]
+gas = "methane"
+stand_in = "n-hexadecane"
+a_mpa = 15.675396
+b_mpa = 27.585361
+c_mpa_per_k = 0.05565053
+held_above_c = 150.05
+
+[[components]]
+name = "naphtha"
+tb_c = 120.0
+molar_mass_kg_per_mol = 0.11
+density_kg_per_m3 = 740.0
+cp_j_per_kg_k = 2600.0
+
+[[components]]
+name = "gas"
+tb_c = -10.0
+molar_mass_kg_per_mol = 0.05
+density_kg_per_m3 = 550.0
+cp_j_per_kg_k = 2800.0
+
+[[components]]
+name = "hydrogen"
+phase = "gas"
+tb_c = -252.87
+molar_mass_kg_per_mol = 0.002016
+cp_j_per_kg_k = 14300.0
+
+[[components]]
+name = "methane"
+phase = "gas"
+tb_c = -161.5
+molar_mass_kg_per_mol = 0.016043
+cp_j_per_kg_k = 2230.0
+
+# --- the oil -------------------------------------------------------------------
+
+[nodes.charge]
+type = "source"
+pressure_bar = 175.0
+temperature_c = 340.0
+composition = { vgo = 1.0 }
+
+[nodes.feed_valve]
+type = "valve"
+kv = 100.0
+opening = 0.4
+
+[nodes.mix]
+type = "junction"
+
+# --- the two fires ------------------------------------------------------------
+
+# The oil alone: liquid through all of its coil.
+[nodes.oil_furnace]
+type = "furnace"
+duty_mw = 4.5
+coil_heat_capacity_mj_per_k = 10.0
+coil_ua_kw_per_k = 400.0
+coil_temperature_c = 373.0
+flame_temperature_c = 1951.1
+tube_failure_c = 650.0
+tube_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 42.8
+coil_cells = 4
+coil_length_m = 100.0
+coil_diameter_m = 0.2
+
+# The recycle gas alone. Its tubes run some 40 K over the gas; with no gas they climb
+# about 6 K a second. The heating value is the gas's own, 41 mass% hydrogen at 119.96
+# and 59 % methane at 50.0 MJ/kg.
+[nodes.gas_heater]
+type = "furnace"
+duty_mw = 40.0
+coil_heat_capacity_mj_per_k = 5.0
+coil_ua_kw_per_k = 200.0
+coil_temperature_c = 449.0
+flame_temperature_c = 1951.1
+tube_failure_c = 650.0
+tube_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 78.7
+
+# The beds: 25, 30 and 35 m3, larger down the reactor as real ones are. The
+# hydrogen order and the uptake figures are GAME VALUES (§64.1, §64.11).
+[nodes.bed1]
+type = "bed_reactor"
+bed_heat_capacity_mj_per_k = 37.5
+catalyst_volume_m3 = 25.0
+bed_temperature_c = 395.8
+wall_failure_c = 550.0
+wall_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 42.8
+wall_fire_share = 0.1
+hydrogen_gas = "hydrogen"
+hydrogen_order = 0.5
+hydrogen_reference_bar = 155.0
+hydrogen_uptake_kg_per_kg = { distillate = 0.020, naphtha = 0.035, gas = 0.070 }
+
+[nodes.bed2]
+type = "bed_reactor"
+bed_heat_capacity_mj_per_k = 45.0
+catalyst_volume_m3 = 30.0
+bed_temperature_c = 400.0
+wall_failure_c = 550.0
+wall_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 42.8
+wall_fire_share = 0.1
+hydrogen_gas = "hydrogen"
+hydrogen_order = 0.5
+hydrogen_reference_bar = 155.0
+hydrogen_uptake_kg_per_kg = { distillate = 0.020, naphtha = 0.035, gas = 0.070 }
+
+[nodes.mix2]
+type = "junction"
+
+[nodes.quench_valve2]
+type = "valve"
+kv = 40.0
+opening = 0.2
+x_t = 0.7
+
+[nodes.bed3]
+type = "bed_reactor"
+bed_heat_capacity_mj_per_k = 52.5
+catalyst_volume_m3 = 35.0
+bed_temperature_c = 400.0
+wall_failure_c = 550.0
+wall_rupture_area_cm2 = 1.0
+fluid_heating_value_mj_per_kg = 42.8
+wall_fire_share = 0.1
+hydrogen_gas = "hydrogen"
+hydrogen_order = 0.5
+hydrogen_reference_bar = 155.0
+hydrogen_uptake_kg_per_kg = { distillate = 0.020, naphtha = 0.035, gas = 0.070 }
+
+[nodes.mix3]
+type = "junction"
+
+[nodes.quench_valve3]
+type = "valve"
+kv = 40.0
+opening = 0.2
+x_t = 0.7
+
+[nodes.discharge_tee]
+type = "junction"
+
+[nodes.quench_tee2]
+type = "junction"
+
+[nodes.effluent_cooler]
+type = "water_cooler"
+ua_kw_per_k = 3000.0
+water_inlet_c = 30.0
+water_flow_kg_per_s = 1200.0
+
+[nodes.drum]
+type = "separator"
+area_m2 = 6.0
+height_m = 6.0
+initial_level_m = 2.5
+pressure_bar = 150.0
+temperature_c = 33.0
+composition = { vgo = 0.86, distillate = 0.10, naphtha = 0.03, gas = 0.01 }
+gas_composition = { hydrogen = 0.415917, methane = 0.584083 }
+gas_outlet = "gas_line"
+liquid_outlet = "liquid_line"
+
+# --- the gas ------------------------------------------------------------------
+
+[nodes.gas_tee]
+type = "junction"
+
+[nodes.compressor]
+type = "compressor"
+head_kj_per_kg = 120.0
+head_curve_kj_per_kg_s2_per_m6 = 100.0
+polytropic_efficiency = 0.75
+
+[nodes.discharge_check]
+type = "check_valve"
+kv = 300.0
+full_open_bar = 0.1
+x_t = 0.7
+
+[nodes.loop_valve]
+type = "valve"
+kv = 60.0
+opening = 1.0
+x_t = 0.7
+
+# 90 mol% hydrogen, 10 % methane: fresh makeup is "about 85 to 95 %" hydrogen, the
+# rest light hydrocarbons (US patent 9 115 318).
+# Without it the reactor's oil runs back through the gas heater and round by the
+# quench legs when the compressor stops.
+[nodes.oil_check]
+type = "check_valve"
+kv = 600.0
+full_open_bar = 0.1
+x_t = 0.7
+
+[nodes.recycle_check]
+type = "check_valve"
+kv = 300.0
+full_open_bar = 0.1
+x_t = 0.7
+
+[nodes.makeup]
+type = "source"
+pressure_bar = 190.0
+temperature_c = 40.0
+composition = { hydrogen = 0.530728, methane = 0.469272 }
+
+[nodes.makeup_valve]
+type = "valve"
+kv = 30.0
+opening = 0.1
+x_t = 0.7
+
+[nodes.purge_valve]
+type = "valve"
+kv = 5.0
+opening = 0.5
+x_t = 0.7
+
+[nodes.vent_valve]
+type = "valve"
+kv = 10.0
+opening = 0.0
+x_t = 0.7
+
+[nodes.flare]
+type = "sink"
+pressure_bar = 2.0
+temperature_c = 40.0
+composition = { hydrogen = 1.0 }
+
+[nodes.letdown]
+type = "valve"
+kv = 40.0
+opening = 0.4
+
+[nodes.product_check]
+type = "check_valve"
+kv = 200.0
+full_open_bar = 0.1
+
+[nodes.product]
+type = "sink"
+pressure_bar = 10.0
+temperature_c = 50.0
+composition = { vgo = 1.0 }
+
+# --- pipes, loops and trips ----------------------------------------------------
+
+[[pipes]]
+name = "charge_line"
+from = "charge"
+to = "feed_valve"
+length_m = 30.0
+diameter_m = 0.25
+
+[[pipes]]
+name = "feed_line"
+from = "feed_valve"
+to = "oil_furnace"
+length_m = 5.0
+diameter_m = 0.25
+
+[[pipes]]
+name = "recycle_line"
+from = "loop_valve"
+to = "recycle_check"
+length_m = 35.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "heater_inlet"
+from = "recycle_check"
+to = "gas_heater"
+length_m = 5.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "oil_line"
+from = "oil_furnace"
+to = "oil_check"
+length_m = 18.0
+diameter_m = 0.25
+
+[[pipes]]
+name = "oil_inlet"
+from = "oil_check"
+to = "mix"
+length_m = 2.0
+diameter_m = 0.25
+
+[[pipes]]
+name = "hot_gas_line"
+from = "gas_heater"
+to = "mix"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "separator_inlet"
+from = "effluent_cooler"
+to = "drum"
+length_m = 20.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "gas_line"
+from = "drum"
+to = "gas_tee"
+length_m = 10.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "suction_line"
+from = "gas_tee"
+to = "compressor"
+length_m = 10.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "discharge_line"
+from = "compressor"
+to = "discharge_check"
+length_m = 20.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "makeup_line"
+from = "makeup"
+to = "makeup_valve"
+length_m = 20.0
+diameter_m = 0.12
+
+[[pipes]]
+name = "makeup_inlet"
+from = "makeup_valve"
+to = "drum"
+length_m = 10.0
+diameter_m = 0.12
+
+[[pipes]]
+name = "purge_line"
+from = "gas_tee"
+to = "purge_valve"
+length_m = 10.0
+diameter_m = 0.05
+
+[[pipes]]
+name = "purge_outlet"
+from = "purge_valve"
+to = "flare"
+length_m = 30.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "vent_line"
+from = "gas_tee"
+to = "vent_valve"
+length_m = 10.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "flare_line"
+from = "vent_valve"
+to = "flare"
+length_m = 30.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "liquid_line"
+from = "drum"
+to = "letdown"
+length_m = 10.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "product_line"
+from = "product_check"
+to = "product"
+length_m = 30.0
+diameter_m = 0.15
+
+[[controls]]
+name = "feed_flow"
+measurement = { pipe = "charge_line", variable = "flow" }
+actuator = "feed_valve"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_kg_per_s = 50.0
+gain_per_kg_per_s = 0.001
+integral_time_s = 5.0
+initial_output = 0.37
+
+[[controls]]
+name = "loop_pressure"
+measurement = { node = "drum", variable = "pressure" }
+actuator = "makeup_valve"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_bar = 150.0
+gain_per_bar = 0.1
+integral_time_s = 60.0
+initial_output = 0.1
+
+[[controls]]
+name = "drum_level"
+measurement = { node = "drum", variable = "level" }
+actuator = "letdown"
+algorithm = "pi"
+mode = "auto"
+setpoint_m = 2.5
+gain_per_m = 0.5
+integral_time_s = 300.0
+initial_output = 0.4
+
+[[controls]]
+name = "oil_furnace_outlet"
+measurement = { node = "oil_furnace", variable = "temperature" }
+actuator = "oil_furnace"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_c = 372.0
+gain_per_k = 0.02
+integral_time_s = 60.0
+initial_output = 0.18
+max_duty_mw = 25.0
+
+[[controls]]
+name = "gas_heater_outlet"
+measurement = { node = "gas_heater", variable = "temperature" }
+actuator = "gas_heater"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_c = 410.0
+gain_per_k = 0.02
+integral_time_s = 60.0
+initial_output = 0.8
+max_duty_mw = 50.0
+
+[[pipes]]
+name = "check_line"
+from = "discharge_check"
+to = "discharge_tee"
+length_m = 5.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "loop_line"
+from = "discharge_tee"
+to = "loop_valve"
+length_m = 5.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "reactor_inlet"
+from = "mix"
+to = "bed1"
+length_m = 20.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "bed1_outlet"
+from = "bed1"
+to = "mix2"
+length_m = 3.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "bed2_inlet"
+from = "mix2"
+to = "bed2"
+length_m = 3.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "quench_header2"
+from = "discharge_tee"
+to = "quench_tee2"
+length_m = 10.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "quench_supply2"
+from = "quench_tee2"
+to = "quench_valve2"
+length_m = 5.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "quench_line2"
+from = "quench_valve2"
+to = "mix2"
+length_m = 5.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "bed2_outlet"
+from = "bed2"
+to = "mix3"
+length_m = 3.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "bed3_inlet"
+from = "mix3"
+to = "bed3"
+length_m = 3.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "quench_supply3"
+from = "quench_tee2"
+to = "quench_valve3"
+length_m = 5.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "quench_line3"
+from = "quench_valve3"
+to = "mix3"
+length_m = 5.0
+diameter_m = 0.1
+
+[[pipes]]
+name = "reactor_outlet"
+from = "bed3"
+to = "effluent_cooler"
+length_m = 20.0
+diameter_m = 0.2
+
+[[controls]]
+name = "bed2_temperature"
+measurement = { node = "bed2", variable = "temperature" }
+actuator = { loop = "quench_flow2" }
+algorithm = "pi"
+mode = "auto"
+action = "direct"
+setpoint_c = 400.0
+gain_per_k = 0.2
+integral_time_s = 300.0
+initial_output = 0.11666666666666665
+range_min_kg_per_s = 0.05
+range_max_kg_per_s = 6.0
+
+[[controls]]
+name = "quench_flow2"
+measurement = { pipe = "quench_line2", variable = "flow" }
+actuator = "quench_valve2"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_kg_per_s = 0.7
+gain_per_kg_per_s = 0.02
+integral_time_s = 10.0
+initial_output = 0.2
+
+[[controls]]
+name = "bed3_temperature"
+measurement = { node = "bed3", variable = "temperature" }
+actuator = { loop = "quench_flow3" }
+algorithm = "pi"
+mode = "auto"
+action = "direct"
+setpoint_c = 400.0
+gain_per_k = 0.2
+integral_time_s = 300.0
+initial_output = 0.11666666666666665
+range_min_kg_per_s = 0.05
+range_max_kg_per_s = 6.0
+
+[[controls]]
+name = "quench_flow3"
+measurement = { pipe = "quench_line3", variable = "flow" }
+actuator = "quench_valve3"
+algorithm = "pi"
+mode = "auto"
+action = "reverse"
+setpoint_kg_per_s = 0.7
+gain_per_kg_per_s = 0.02
+integral_time_s = 10.0
+initial_output = 0.2
+
+[[trips]]
+name = "loop_pressure_low"
+measurement = { node = "drum", variable = "pressure" }
+direction = "low"
+limit_bar = 100.0
+actions = [{ valve = "feed_valve", position = 0.0 }, { furnace = "oil_furnace" }, { furnace = "gas_heater" }, { valve = "purge_valve", position = 0.0 }]
+
+[[trips]]
+name = "bed1_high"
+measurement = { node = "bed1", variable = "temperature" }
+direction = "high"
+limit_c = 420.0
+actions = [{ valve = "vent_valve", position = 1.0 }, { valve = "makeup_valve", position = 0.0 }, { valve = "feed_valve", position = 0.0 }, { furnace = "oil_furnace" }, { furnace = "gas_heater" }]
+
+[[trips]]
+name = "bed2_high"
+measurement = { node = "bed2", variable = "temperature" }
+direction = "high"
+limit_c = 420.0
+actions = [{ valve = "vent_valve", position = 1.0 }, { valve = "makeup_valve", position = 0.0 }, { valve = "feed_valve", position = 0.0 }, { furnace = "oil_furnace" }, { furnace = "gas_heater" }]
+
+[[trips]]
+name = "bed3_high"
+measurement = { node = "bed3", variable = "temperature" }
+direction = "high"
+limit_c = 420.0
+actions = [{ valve = "vent_valve", position = 1.0 }, { valve = "makeup_valve", position = 0.0 }, { valve = "feed_valve", position = 0.0 }, { furnace = "oil_furnace" }, { furnace = "gas_heater" }]
+
+[[pipes]]
+name = "letdown_line"
+from = "letdown"
+to = "product_check"
+length_m = 5.0
+diameter_m = 0.15
+
+# This layout's own trip: a gas heater without gas burns out.
+[[trips]]
+name = "recycle_flow_low"
+measurement = { pipe = "heater_inlet", variable = "flow" }
+direction = "low"
+limit_kg_per_s = 4.0
+actions = [{ valve = "feed_valve", position = 0.0 }, { furnace = "oil_furnace" }, { furnace = "gas_heater" }, { valve = "purge_valve", position = 0.0 }]

@@ -738,12 +738,18 @@ fn only_a_quench_loop_publishes_its_check() {
     for entry in std::fs::read_dir(&scenarios).expect("the scenarios folder") {
         let path = entry.expect("an entry").path();
         // M59.3's hydrogen quench carries its own, gated in
-        // `hydrogen_quench_reference.rs`; M92.4e's in `hydrocracker_mixed_plant.rs`.
+        // `hydrogen_quench_reference.rs`; M92.4e's in `hydrocracker_mixed_plant.rs`,
+        // M92.4f's the same two loops.
         let stem = path.file_stem().and_then(|s| s.to_str());
         if path.extension().and_then(|e| e.to_str()) != Some("toml")
             || matches!(
                 stem,
-                Some("hydrocracker_quench" | "hydrocracker_hydrogen_quench" | "hydrocracker_mixed")
+                Some(
+                    "hydrocracker_quench"
+                        | "hydrocracker_hydrogen_quench"
+                        | "hydrocracker_mixed"
+                        | "hydrocracker_mixed_hot_gas"
+                )
             )
         {
             continue;

@@ -271,7 +271,7 @@ and why, before changing it.
   outlet on a level loop; the drum's pressure against a hand calculation
   (ideal gas in the free space); books closed.
 
-- [ ] **M92.4 the loop closed, standalone plants, one per layout.** *(Re-cut
+- [x] **M92.4 the loop closed, standalone plants, one per layout.** *(Re-cut
   2026-12-24: **M92.4a** a check valve on a mixed line, landed, DESIGN §89.7;
   **M92.4b** the recycle compressor on the separator's gas, landed, DESIGN §89.8
   (the user, 2026-12-24: it trips on liquid by default, as a real machine is
@@ -287,8 +287,10 @@ and why, before changing it.
   oil carries it away and an open purge makes the gas slightly dirtier. The user:
   deeper cracking first. **M92.4e landed** 2026-12-24, DESIGN §89.12:
   `scenarios/hydrocracker_mixed.toml`, three beds with cold-gas quenches, 61 % cracked,
-  where a purge does clean the gas.* No screen offers the compressor's three
-  commands yet: the map's hands, with the first plant. The makeup lost AND the level
+  where a purge does clean the gas.* ***M92.4f landed*** 2026-12-24, DESIGN §89.13:
+  `scenarios/hydrocracker_mixed_hot_gas.toml`, the same three beds, its own story the
+  compressor stopped (the gas heater's tubes saved by a trip), and the compressor's
+  three commands on the map (O, L, F). The makeup lost AND the level
   loop lost together still end in a drum with no gas, refused (B76): keep that
   double failure out of the first stories.)* The
   recycle compressor on the separator's gas; "mix, then heat": the gas

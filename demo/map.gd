@@ -75,6 +75,7 @@
 #               Left/Right plant   Space pause   [ ] speed   Esc menu   mouse: inspect (wheel scrolls)
 #               click a valve/furnace: Up/Down, M take it from its loop or give it back
 #               click a pump: on/off   P+click a pipe: hole/mend
+#               click a compressor: O on/off, L liquid protection, F repair (M92.4f)
 #               Tab loop   A auto/manual   Q/Z target   R reset tripped trips
 #               Ctrl+drag a node: move it   Ctrl+S keep the layout (demo/layout/)
 #               wheel: zoom (Shift+wheel, or over the panel: scroll it)   right/middle-drag: scroll
@@ -93,7 +94,7 @@
 #               --point=<x>,<y> takes the mouse to be at that screen point
 #               (through the zoom, as a real one would be: M88).
 # Hands:        godot --headless --path . res://demo/map.tscn -- --hands --plant=<stem>
-#               ...runs 20 ticks (--hands-at=<tick>: that many), then works the first valve, pump and furnace,
+#               ...runs 20 ticks (--hands-at=<tick>: that many), then works the first valve, pump, compressor and furnace,
 #               a pipe or two, the loops and trips, and the first valve or furnace a
 #               loop holds (Up, M, Up, M) through the same calls
 #               the mouse and keys make, printing every answer; exits nonzero
@@ -674,6 +675,12 @@ func _input(event: InputEvent) -> void:
 			_act("target_down")
 		KEY_R:
 			_act("reset")
+		KEY_O:
+			_act("machine")
+		KEY_L:
+			_act("protection")
+		KEY_F:
+			_act("repair")
 		KEY_M:
 			_act("hand")
 		KEY_S:
@@ -734,6 +741,9 @@ func _click(target: Dictionary, puncture: bool) -> void:
 	var label := str(node["name"]).replace("_", " ")
 	var type := _kind(node)
 	match type:
+		"compressor":
+			selected = {"node": int(node["id"])}
+			_say("%s picked — O starts or stops it, L its liquid protection, F repairs it" % label, INK)
 		"valve", "furnace", "cooler":
 			selected = {"node": int(node["id"])}
 			# The loop that moves it is picked too, so A and Q/Z work the loop
@@ -770,7 +780,9 @@ func _act(action: String) -> void:
 				return
 			var label := str(node["name"]).replace("_", " ")
 			var kind: Dictionary = node["kind"]
-			if _kind(node) == "valve":
+			if _kind(node) == "compressor":
+				_say("%s runs at one speed: O starts or stops it" % label, DIM)
+			elif _kind(node) == "valve":
 				# On the 5 % grid, and sent as it falls: past 0 or 100 % the
 				# engine says why not.
 				var opening := snappedf(float(kind.get("opening", 0.0)) + direction * VALVE_STEP, VALVE_STEP)
@@ -786,6 +798,25 @@ func _act(action: String) -> void:
 					_send("cool %s by %.2f MW" % [label, next / 1.0e6], {"cmd": "set_cooler_duty", "node": int(node["id"]), "duty": next})
 				else:
 					_send("fire %s at %.2f MW" % [label, next / 1.0e6], {"cmd": "set_furnace_duty", "node": int(node["id"]), "duty": next})
+		"machine", "protection", "repair":
+			# The compressor's three commands (M92.4f), on the one picked. What
+			# it may not do — a repair while it runs, a protection where no
+			# liquid can reach it — the engine says.
+			var node := _entry("nodes", int(selected.get("node", -1)))
+			if node.is_empty() or _kind(node) != "compressor":
+				_say("click a compressor first: O starts or stops it, L its liquid protection, F repairs it", DIM)
+				return
+			var label := str(node["name"]).replace("_", " ")
+			var kind: Dictionary = node["kind"]
+			var id := int(node["id"])
+			if action == "machine":
+				var on := not bool(kind.get("on", true))
+				_send("%s %s" % ["start" if on else "stop", label], {"cmd": "set_compressor_on", "node": id, "on": on})
+			elif action == "protection":
+				var on := not bool(_liquid(node).get("trips", true))
+				_send("%s: liquid %s" % [label, "trips it" if on else "no longer trips it, and damages it"], {"cmd": "set_liquid_protection", "node": id, "on": on})
+			else:
+				_send("repair %s" % label, {"cmd": "repair_compressor", "node": id})
 		"next_loop":
 			var loops: Array = snapshot.get("controls", [])
 			if loops.is_empty():
@@ -812,6 +843,9 @@ func _act(action: String) -> void:
 				return
 			var label := str(node["name"]).replace("_", " ")
 			var owner := _loop_on(int(node["id"]))
+			if owner.is_empty() and _kind(node) == "compressor":
+				_say("%s: no control loop moves it: O, L and F are yours already" % label, DIM)
+				return
 			if owner.is_empty():
 				_say("%s: no control loop moves it, so Up/Down are yours already" % label, DIM)
 				return
@@ -827,6 +861,34 @@ func _act(action: String) -> void:
 					reset += 1
 			if reset == 0:
 				_say("reset: no trip on this plant has tripped", DIM)
+
+
+## What liquid has done to a compressor, and may (`LiquidGuard`), or {} on a
+## plant where none can reach it.
+func _liquid(node: Dictionary) -> Dictionary:
+	var guard: Variant = node["kind"].get("liquid")
+	return guard if guard is Dictionary else {}
+
+
+## Whether liquid has stopped a compressor: "clear", "tripped" or "wrecked".
+func _liquid_stop(node: Dictionary) -> String:
+	return str(_liquid(node).get("state", {}).get("status", "clear"))
+
+
+## A compressor's state in a few words: running or not, its liquid trip, the
+## share of its head it has lost.
+func _compressor_text(node: Dictionary) -> String:
+	var guard := _liquid(node)
+	var text := "on" if bool(node["kind"].get("on", true)) else "OFF"
+	var stopped := _liquid_stop(node)
+	if stopped != "clear":
+		text = "%s by liquid" % stopped.to_upper()
+	if not bool(guard.get("trips", true)):
+		text += ", unprotected"
+	var damage := float(guard.get("damage", 0.0))
+	if damage > 0.0:
+		text += ", %.0f %% damaged" % (damage * 100.0)
+	return text
 
 
 ## The control loop that moves node `id` — the one whose `actuates` names it
@@ -851,6 +913,8 @@ func _keys_line() -> Array:
 	if node.is_empty():
 		return ["click a valve, a furnace or a cooler to pick it   ·   point at anything to see what a click on it does", DIM]
 	var kind: Dictionary = node["kind"]
+	if _kind(node) == "compressor":
+		return ["PICKED %s, %s — O start or stop   L liquid protection on or off   F repair" % [_label(node), _compressor_text(node)], WARN]
 	var now := ""
 	var step := ""
 	if _kind(node) == "valve":
@@ -967,12 +1031,20 @@ func _hands() -> void:
 	var first := {}
 	for node in snapshot["nodes"]:
 		var type := _kind(node)
-		if type in ["valve", "pump", "furnace"] and not first.has(type) and places.has(int(node["id"])):
+		if type in ["valve", "pump", "furnace", "compressor"] and not first.has(type) and places.has(int(node["id"])):
 			first[type] = {"node": int(node["id"])}
 	if first.has("pump"):
 		_click(first["pump"], false)
 		_run_ticks(HANDS_PAUSE)
 		_click(first["pump"], false)
+	if first.has("compressor"):
+		# Repaired while it runs and while sound (refused, both), its protection
+		# off and on, stopped and started.
+		_click(first["compressor"], false)
+		print("map: keys line: %s" % _keys_line()[0])
+		for action in ["repair", "protection", "protection", "machine", "repair", "machine"]:
+			_act(action)
+		print("map: keys line: %s" % _keys_line()[0])
 	if first.has("furnace"):
 		_click(first["furnace"], false)
 		_act("up")
@@ -1454,7 +1526,7 @@ func _draw_legend(size: Vector2) -> void:
 		draw_multiline_string(ThemeDB.fallback_font, Vector2(30, size.y - 66.0), message, HORIZONTAL_ALIGNMENT_LEFT, size.x - 60.0, 13, 2, message_color)
 	# Two lines: the plant's controls, then the keys that move between plants
 	# and screens — what keeps the plant running and what starts one over.
-	var controls := "click a valve/furnace/cooler: Up/Down, M by hand   click a pump: on/off   P+click a pipe: hole/mend   Tab A Q Z loops   R reset trips   Ctrl+drag/Ctrl+S layout"
+	var controls := "click a valve/furnace/cooler: Up/Down, M by hand   click a pump: on/off   a compressor: O L F   P+click a pipe: hole/mend   Tab A Q Z loops   R reset trips   Ctrl+drag/Ctrl+S layout"
 	var moves := "Space pause   [ ] speed   wheel zoom (Shift: the panel), right-drag scroll, Home whole plant   Left/Right start another plant over"
 	Screen.legend(self, Vector2(30, size.y - 30.0), [controls, moves], DIM, 13, 16.0, size.x - 60.0, "Enter closer look, same plant")
 
@@ -1747,6 +1819,8 @@ func _extent(type: String) -> Vector2:
 	match type:
 		"source", "sink", "pump":
 			return Vector2(12, 12)
+		"compressor":
+			return Vector2(14, 13)
 		"tank", "vessel":
 			return Vector2(17, 20)
 		"valve", "relief_valve", "check_valve":
@@ -1834,6 +1908,14 @@ func _draw_node(node: Dictionary, at: Vector2) -> void:
 			reading = "on" if on else "OFF"
 			if bool(node.get("cavitation", {}).get("cavitating", false)) and on:
 				reading = "on, cavitating"
+		"compressor":
+			# Wide at the suction, narrow at the discharge.
+			var on := bool(kind.get("on", true))
+			var body := PackedVector2Array([at + Vector2(-14, -13), at + Vector2(14, -6), at + Vector2(14, 6), at + Vector2(-14, 13)])
+			draw_colored_polygon(body, GOOD.darkened(0.4) if on else BODY)
+			body.append(body[0])
+			draw_polyline(body, GOOD if on else (SHELL if _liquid_stop(node) == "clear" else BAD), 2.0)
+			reading = _compressor_text(node)
 		"valve", "relief_valve", "check_valve":
 			var opening := float(kind.get("opening", 1.0))
 			var color := SHELL if opening > 0.0 else BAD.darkened(0.3)
@@ -2033,6 +2115,8 @@ func _click_line(target: Dictionary) -> Array:
 	match _kind(node):
 		"valve", "furnace", "cooler":
 			return ["click picks it: Up/Down move it, M by hand", "", WARN, 0]
+		"compressor":
+			return ["click picks it: O on/off, L liquid protection, F repair", "", WARN, 0]
 		"pump":
 			return ["click starts or stops it", "", WARN, 0]
 	return ["no hand on it from the map", "", DIM, 0]

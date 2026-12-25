@@ -595,7 +595,7 @@ impl SimpleFlowSolver {
                     (&declared, shifts.share),
                 )
             };
-            // On a plant with a separator each group is parted at its shut discs
+            // On a plant with a separator each group is parted at its shut valves
             // first, as the groups before it have left them (`parted`).
             let corrected = if separates {
                 let plant = (graph, slate, previous_states, self.line_flash.view());
@@ -1102,6 +1102,15 @@ const A_BETTER_RESIDUAL: f64 = 0.9;
 /// plant off what made the whole shift swing.
 const SMALLEST_SHARE: f64 = 1.0 / 64.0;
 
+/// Sweeps the shares are halved for before the smallest is held for as many, and
+/// then halved again (M92.4f, docs/DESIGN.md §89.13). Each new share is another sweep,
+/// and `SweepMixing` starts over; with a new one every ten sweeps, a stretch of stiff
+/// pipes between two backward quench legs never got near enough. With the share held
+/// the mixing closes it in some tens; the smallest, because the whole shift can throw
+/// the plant far off while it does. No shipped plant came here before M92.4f:
+/// `hydrocracker_mixed` takes 163 sweeps at worst.
+const SHARES_TRIED: u32 = 170;
+
 /// How much of each group's shift is taken, on a plant with a separator (M92.4a,
 /// docs/DESIGN.md §89.7): all of it, halved each time the sweeps stop getting
 /// anywhere.
@@ -1116,6 +1125,7 @@ struct GroupShifts {
     share: f64,
     best: f64,
     since: u32,
+    sweeps: u32,
 }
 
 impl Default for GroupShifts {
@@ -1124,12 +1134,19 @@ impl Default for GroupShifts {
             share: 1.0,
             best: f64::INFINITY,
             since: 0,
+            sweeps: 0,
         }
     }
 }
 
 impl GroupShifts {
     fn graded(&mut self, residual: f64) {
+        self.sweeps += 1;
+        if (self.sweeps / SHARES_TRIED) % 2 == 1 {
+            self.share = SMALLEST_SHARE;
+            self.since = 0;
+            return;
+        }
         self.since += 1;
         if residual < A_BETTER_RESIDUAL * self.best {
             self.best = residual;
@@ -1145,14 +1162,16 @@ impl GroupShifts {
     }
 }
 
-/// `group` parted where a check valve inside it stands shut at `pressures`, its
-/// parts of two nodes or more (M92.4a, docs/DESIGN.md §89.7).
+/// `group` parted where a valve inside it is shut, a check valve's disc at
+/// `pressures`, its parts of two nodes or more (M92.4a, docs/DESIGN.md §89.7).
 ///
 /// The groups are built once, from the pass's seed, where a disc may stand open;
 /// shut, the nodes either side of it answer nothing in common, and one shift for
 /// both throws the disc's own node off the balance the sweep has just given it.
 /// Between a hydrogen supply and an overfilled drum that swung the disc between
-/// 107 and 149 bar, sweep after sweep, with no supply above 126.
+/// 107 and 149 bar, sweep after sweep, with no supply above 126. A control valve
+/// shut parts it too (M92.4f, §89.13): a shut feed valve, its own supply behind it,
+/// was thrown off that supply's pressure by every shift of the coil ahead of it.
 #[allow(clippy::type_complexity)] // the plant, as `node_imbalance_at` takes it
 fn parted(
     group: &[NodeId],
@@ -1177,9 +1196,13 @@ fn parted(
                 let Ok(next) = group.binary_search(&other) else {
                     continue;
                 };
-                let shut = matches!(graph.node(c.src).kind, NodeKind::CheckValve { .. })
-                    && !compile_edge_with(graph, *eid, slate, previous_states, pressures, flash)?
-                        .conducts;
+                // A disc opens and shuts with the pressures; nothing else does.
+                let shut = if matches!(graph.node(c.src).kind, NodeKind::CheckValve { .. }) {
+                    !compile_edge_with(graph, *eid, slate, previous_states, pressures, flash)?
+                        .conducts
+                } else {
+                    !c.conducts
+                };
                 if part[next].is_none() && !shut {
                     part[next] = Some(parts.len());
                     members.push(other);
@@ -1837,7 +1860,7 @@ mod tests {
         let mut shifts = GroupShifts::default();
         let mut smallest = 1.0f64;
         let mut whole_again = 0;
-        for _ in 0..40 * SWEEPS_STALLED {
+        for _ in 0..5 * SHARES_TRIED {
             let before = shifts.share;
             shifts.graded(1.0);
             smallest = smallest.min(shifts.share);
@@ -1845,6 +1868,25 @@ mod tests {
         }
         assert_eq!(smallest, SMALLEST_SHARE);
         assert!(whole_again >= 4, "{whole_again}");
+    }
+
+    /// Stalled for long, the smallest share is held still for as long, and then the
+    /// shares are tried again (M92.4f).
+    #[test]
+    fn a_long_stall_holds_the_share_still() {
+        let mut shifts = GroupShifts::default();
+        let mut changes = [0u32; 3];
+        for sweep in 1..3 * SHARES_TRIED {
+            let before = shifts.share;
+            shifts.graded(1.0);
+            if sweep % SHARES_TRIED != 0 {
+                changes[(sweep / SHARES_TRIED) as usize] += u32::from(shifts.share != before);
+            } else if sweep == SHARES_TRIED {
+                assert_eq!(shifts.share, SMALLEST_SHARE);
+            }
+        }
+        assert_eq!(changes[1], 0);
+        assert!(changes[0] > 10 && changes[2] > 10, "{changes:?}");
     }
 
     /// A linear sweep whose slowest mode closes 0.1 % a sweep: thousands of
@@ -2155,6 +2197,34 @@ mod tests {
         assert_eq!(parts(&whole, -1.0e5), vec![whole.to_vec()]);
         assert!(parts(&[ch.b, ch.c], 1.0e5).is_empty());
         assert_eq!(parts(&[ch.a, ch.b], 1.0e5), vec![vec![ch.a, ch.b]]);
+    }
+
+    /// And at a control valve shut inside it, whichever way the pressure stands
+    /// across it (M92.4f, docs/DESIGN.md §89.13).
+    #[test]
+    fn a_group_is_parted_at_a_shut_valve() {
+        let mut ch = chain();
+        let mut parts = |opening: f64, ahead: f64| {
+            ch.graph.node_mut(ch.b).kind = NodeKind::Valve {
+                cv_max: 0.01,
+                opening,
+                x_t: None,
+            };
+            let states = NodeStates::default();
+            let mut pressures = ch.prep.pressures.clone();
+            pressures.insert(ch.c, pressures[&ch.b] + ahead);
+            let compiled =
+                compile_edges_with(&ch.graph, &ch.slate, &states, &pressures, LineFlash::LIQUID)
+                    .unwrap();
+            let plant = (&ch.graph, &ch.slate, &states, LineFlash::LIQUID);
+            let whole = [ch.a, ch.b, ch.c];
+            let found = parted(&whole, &ch.incident, &compiled, &pressures, plant).unwrap();
+            found.iter().map(Vec::len).collect::<Vec<_>>()
+        };
+        for ahead in [1.0e5, -1.0e5] {
+            assert_eq!(parts(0.0, ahead), vec![2]);
+            assert_eq!(parts(0.5, ahead), vec![3]);
+        }
     }
 
     /// The group shifts are taken whole while the sweeps get anywhere, and

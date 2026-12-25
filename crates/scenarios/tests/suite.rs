@@ -151,6 +151,8 @@ mod heat_on_boiling_reference;
 mod heat_recovery_reference;
 #[path = "held_reboiler_reference.rs"]
 mod held_reboiler_reference;
+#[path = "hydrocracker_mixed_hot_gas_plant.rs"]
+mod hydrocracker_mixed_hot_gas_plant;
 #[path = "hydrocracker_mixed_plant.rs"]
 mod hydrocracker_mixed_plant;
 #[path = "hydrocracker_reference.rs"]

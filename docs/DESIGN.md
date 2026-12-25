@@ -35584,3 +35584,96 @@ orthogonal, no way back, no reach), one only once its test's sweeps were counted
 
 **Not done**: the map has no keys yet for the compressor's three commands, and the map's
 own run over every plant (`--auto`) needs Godot, which the machine this was built on lacks.
+
+### 89.13 M92.4f — the second standalone plant, "heat, then mix" (2026-12-24)
+
+`scenarios/hydrocracker_mixed_hot_gas.toml`: §89.12's reactor, loop and drum, its one
+furnace replaced by two. The recycle gas is heated alone to 410 °C, the oil alone from
+340 to 372 °C, and they meet just before the first bed. The draft of §89.10 cracked 14 %
+in one bed, where a purge dirties the gas (§89.11), so the plant takes the three beds
+instead and the two layouts can be read side by side.
+
+**The same day by another road**, thirty minutes in, Newton, the first plant's charge
+brought at 340 °C too:
+
+| | mix, then heat | heat, then mix |
+|---|---|---|
+| fed to the first bed, °C | 386.01 | 386.14 |
+| the beds, °C | 395.67, 400.00, 400.00 | 395.60, 400.00, 400.00 |
+| feed left uncracked | 38.9 % | 38.8 % |
+| hydrogen in the recycle, mol% (purge shut) | 84.55 | 84.54 (81.26) |
+| heat the coils take up, MW | 34.47 | 35.35 |
+
+The 0.88 MW between them is the recycle's: a little more gas goes round here, and
+heating the difference from the compressor to the bed is 0.85 MW by hand. **No loop
+holds the first bed's inlet**: a junction's temperature is not measured (E9), so it
+follows from the two outlets, about 0.55 °C for each on the oil and 0.4 on the gas.
+
+**What the layout risks** is its gas heater: nine tenths of the heat on a fifth of the
+flow, and only the recycle cools its tubes. The stories
+(`hydrocracker_mixed_hot_gas_plant.rs`), each on both solvers:
+
+- **the compressor stopped**, the heater fired by hand: a trip on the recycle's flow
+  (under 4 kg/s; 12 on a calm day) puts both fires and the charge out a second later.
+  The tubes stay at 453 °C and the plant stands still, hot and at its pressure;
+- **the same without the trip**: the tubes burst at 650 °C 36 s on, and the reactor
+  feeds the fire 10 kg/s of what it holds. Left to its own loop, not by hand, the
+  heater's fire goes out by itself: the outlet it holds is standing at the coil's
+  temperature;
+- **the quenches lost** and **the makeup lost**: the first plant's stories, run by the
+  first plant's tests. The makeup's trip comes on the same tick.
+
+The gas line needs its check valve (`recycle_check`). Without one the reactor's oil ran
+0.4 to 0.9 kg/s backwards through the gas heater and round by the quench legs once the
+machine stopped. **So does the oil line** (`oil_check`): a hole there wider than about
+5 cm² takes the whole charge, the reactor turned to feed it, and the line's contents
+flipped between oil and gas from one re-solve to the next until neither solver could
+settle the tick (B75's fault, met from the other side). With the valve, holes of 1 to 30 cm² run on both; 10 cm² lets out
+75 kg/s of the charge and nothing of the reactor. The map's `--hands` tour found it. A
+burst tube opens 1 cm² and ran either way.
+
+**What changed in the engine.** A furnace on the oil alone, behind a feed valve and beside
+a line of gas and oil, is a dead leg of liquid once the valve shuts. Newton ran it; the
+game solver stopped, for four reasons:
+
+- **a correction group is parted at any shut valve**, not only at a check valve's disc
+  (`parted`, §89.7). The shut feed valve, its own supply behind it, was shifted with
+  the coil ahead of it every sweep and never came to rest;
+- **a coil at rest is told from one that runs** (`coil_stands`). A solver leaves its
+  rounding on a shut line, of either sign, and a billionth of a kilogram a second
+  running back had the first cell read its fluid from the second, which waits on the
+  first. Where a segment does not run forward and nothing on the coil carries more than
+  `FLOW_AT_REST` of the plant's largest flow, the coil takes the path it already had
+  for no flow;
+- **a node with every pipe at rest no longer holds a tick's re-solves open**
+  (`swept_density_change`), from the 45th on (`REST_FROM_PASS`). It is oil or gas by
+  whichever way the rounding runs, and its density moves nothing. Done as soon as they
+  were relaxed (§89.5), it changed the fingerprint of `hydrocracker_mixed`, whose vent
+  line is at rest; from the 20th, it stopped one of §89.7's overfed drums, which needs 33;
+- **a long stall holds the shifts' share still** (`SHARES_TRIED`). With the recycle's
+  check valve shut, the stiff pipes round the compressor's discharge hang between two
+  quench legs, and the shifts swing them. §89.7 halves the shifts every ten stalled
+  sweeps and starts §89.12's mixing over each time, so it never got near enough: the
+  game solver gave up at 7 of 16 moments the machine was stopped at. After 170 sweeps the
+  smallest share is held for as long, then halved again. All 28 starts now run (14
+  moments, the heater held by its loop or by hand). Held whole instead, a start now and
+  then was thrown past a thousand bar.
+
+**Limits, stated.** On the game solver the ticks that stop the whole reactor are slow,
+some of them very (ledger B82), and a calm one takes about 0.2 s (B81). A third check valve, on the quench header, would seal the compressor's
+discharge between three shut discs, which neither solver places (B83); so with the tubes
+burst, the quench legs run back a little. The feed's coil running truly backwards is
+still refused.
+
+**The compressor's keys, on the map** (`demo/map.gd`): a click picks it, O starts or
+stops it, L puts its liquid protection on or off, F repairs it; it is drawn wide at the
+suction, green while it runs and red once liquid has stopped it, with the share of its
+head it has lost. What may not be done the engine says. `--hands` works all three.
+
+**Checked.** The full tier; the corpora on both solvers, all 80 shipped plants
+byte-identical; the map's tour clean on this plant, `hydrocracker_mixed` and
+`hydrocracker_hydrogen`, and all 81 plants loaded and run. **Mutations**, all caught: a
+group not parted at a shut valve; `coil_stands` never true, true whatever flows, true
+while the coil runs forward, and each of its two uses dropped; the resting nodes counted;
+the share never held, held whole, held for ever; either feed's check valve replaced by an
+open one; the gas heater left out of its trip.

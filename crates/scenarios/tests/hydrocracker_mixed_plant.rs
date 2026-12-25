@@ -8,38 +8,40 @@
 //!    and the furnace stop, and the bed turns;
 //! 3. the makeup lost: the pressure falls to its own trip, and the gas left goes
 //!    round and cools the beds.
+//!
+//! The two losses are run on the second layout too (`hydrocracker_mixed_hot_gas_plant.rs`).
 
 use refinery_core::graph::{ControlMode, NodeKind, TripState};
 use refinery_core::snapshot::{Command, EdgeSnapshot, NodeSnapshot, Snapshot};
 use refinery_core::Engine;
 
-const PLANT: &str = include_str!("../../../scenarios/hydrocracker_mixed.toml");
+pub(crate) const PLANT: &str = include_str!("../../../scenarios/hydrocracker_mixed.toml");
 const KELVIN: f64 = 273.15;
 /// One minute of ticks (`dt = 0.5 s`).
-const MINUTE: u32 = 120;
+pub(crate) const MINUTE: u32 = 120;
 const VGO: usize = 0;
 const HYDROGEN: usize = 4;
 const MOLAR_MASS: [f64; 6] = [0.40, 0.20, 0.11, 0.05, 0.002016, 0.016043];
 
-fn plant(src: &str, solver: &str) -> Engine {
+pub(crate) fn plant(src: &str, solver: &str) -> Engine {
     let src = src.replace("flow = \"newton\"", &format!("flow = \"{solver}\""));
     refinery_scenarios::build_engine(&refinery_scenarios::load_str(&src).unwrap()).unwrap()
 }
 
-fn node<'a>(s: &'a Snapshot, name: &str) -> &'a NodeSnapshot {
+pub(crate) fn node<'a>(s: &'a Snapshot, name: &str) -> &'a NodeSnapshot {
     s.nodes.iter().find(|n| n.name == name).unwrap()
 }
 
-fn edge<'a>(s: &'a Snapshot, name: &str) -> &'a EdgeSnapshot {
+pub(crate) fn edge<'a>(s: &'a Snapshot, name: &str) -> &'a EdgeSnapshot {
     s.edges.iter().find(|e| e.name == name).unwrap()
 }
 
-fn flow(s: &Snapshot, name: &str) -> f64 {
+pub(crate) fn flow(s: &Snapshot, name: &str) -> f64 {
     edge(s, name).stream.mass_flow.value()
 }
 
 /// A bed's own temperature [°C].
-fn bed_c(s: &Snapshot, name: &str) -> f64 {
+pub(crate) fn bed_c(s: &Snapshot, name: &str) -> f64 {
     match &node(s, name).kind {
         NodeKind::BedReactor { bed, .. } => bed.temperature.value() - KELVIN,
         other => panic!("{name} is {other:?}"),
@@ -47,34 +49,34 @@ fn bed_c(s: &Snapshot, name: &str) -> f64 {
 }
 
 /// Hydrogen's share of the recycle gas [mol%].
-fn purity(s: &Snapshot) -> f64 {
+pub(crate) fn purity(s: &Snapshot) -> f64 {
     let moles = |c: usize| edge(s, "gas_line").stream.composition.fractions()[c] / MOLAR_MASS[c];
     100.0 * moles(HYDROGEN) / (0..6).map(moles).sum::<f64>()
 }
 
 /// The feed's share left uncracked in the oil that leaves the third bed.
-fn uncracked(s: &Snapshot) -> f64 {
+pub(crate) fn uncracked(s: &Snapshot) -> f64 {
     let y = edge(s, "reactor_outlet").stream.composition.fractions();
     y[VGO] / y[..4].iter().sum::<f64>()
 }
 
-fn drum_bar(s: &Snapshot) -> f64 {
+pub(crate) fn drum_bar(s: &Snapshot) -> f64 {
     node(s, "drum").pressure_pa / 1e5
 }
 
-fn tripped(s: &Snapshot, name: &str) -> bool {
+pub(crate) fn tripped(s: &Snapshot, name: &str) -> bool {
     let trip = s.trips.iter().find(|t| t.name == name).unwrap();
     matches!(trip.state, TripState::Tripped { .. })
 }
 
-fn run(engine: &mut Engine, ticks: u32) -> Snapshot {
+pub(crate) fn run(engine: &mut Engine, ticks: u32) -> Snapshot {
     for tick in 0..ticks {
         engine.tick().unwrap_or_else(|e| panic!("tick {tick}: {e}"));
     }
     engine.snapshot()
 }
 
-fn shut(engine: &mut Engine, valve: &str, held_by: Option<&str>) {
+pub(crate) fn shut(engine: &mut Engine, valve: &str, held_by: Option<&str>) {
     let s = engine.snapshot();
     if let Some(name) = held_by {
         let loop_id = s.controls.iter().find(|c| c.name == name).unwrap().id;
@@ -148,14 +150,14 @@ fn slow_a_shut_purge_saves_makeup_and_dirties_the_recycle() {
 
 /// Both quenches shut and stuck, the beds born near where the loss
 /// has taken them after eight minutes, to spare the test the climb.
-fn the_quenches_lost(solver: &str) {
+pub(crate) fn the_quenches_lost(src: &str, solver: &str) {
     let born = |src: &str, volume: &str, at: &str| {
         let from = format!("catalyst_volume_m3 = {volume}\nbed_temperature_c = 400.0");
         let to = format!("catalyst_volume_m3 = {volume}\nbed_temperature_c = {at}");
         assert!(src.contains(&from));
         src.replacen(&from, &to, 1)
     };
-    let hot = born(&born(PLANT, "30.0", "412.0"), "35.0", "419.0");
+    let hot = born(&born(src, "30.0", "412.0"), "35.0", "419.0");
     let mut engine = plant(&hot, solver);
     shut(&mut engine, "quench_valve2", Some("quench_flow2"));
     shut(&mut engine, "quench_valve3", Some("quench_flow3"));
@@ -192,16 +194,16 @@ fn the_quenches_lost(solver: &str) {
 
 #[test]
 fn slow_the_quenches_lost_trip_the_third_bed_newton() {
-    the_quenches_lost("newton");
+    the_quenches_lost(PLANT, "newton");
 }
 
 #[test]
 fn slow_the_quenches_lost_trip_the_third_bed_simple() {
-    the_quenches_lost("simple");
+    the_quenches_lost(PLANT, "simple");
 }
 
-fn the_makeup_lost(solver: &str, ticks: u32) {
-    let mut engine = plant(PLANT, solver);
+pub(crate) fn the_makeup_lost(src: &str, solver: &str, ticks: u32) {
+    let mut engine = plant(src, solver);
     shut(&mut engine, "makeup_valve", Some("loop_pressure"));
     let mut fired = 0;
     while !tripped(&engine.snapshot(), "loop_pressure_low") {
@@ -234,10 +236,10 @@ fn the_makeup_lost(solver: &str, ticks: u32) {
 
 #[test]
 fn slow_the_makeup_lost_cools_the_beds_newton() {
-    the_makeup_lost("newton", 5 * MINUTE);
+    the_makeup_lost(PLANT, "newton", 5 * MINUTE);
 }
 
 #[test]
 fn slow_the_makeup_lost_cools_the_beds_simple() {
-    the_makeup_lost("simple", MINUTE);
+    the_makeup_lost(PLANT, "simple", MINUTE);
 }

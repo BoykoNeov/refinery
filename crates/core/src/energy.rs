@@ -1449,6 +1449,11 @@ pub struct ReactorDuty {
 ///
 /// Where the solve read no state of a node (the first tick), what it read was
 /// the stored stream of each pipe at the node (`Pipe::stream`), as a liquid.
+///
+/// Given what the solve found `flowing` [kg/s], a node every pipe of which is at
+/// rest is left out (M92.4f, docs/DESIGN.md §89.13): it is resolved from
+/// whichever way the solver's rounding runs, oil on one solve and gas on the
+/// next, and its density moves nothing.
 #[allow(clippy::too_many_arguments)] // one argument per seam the density reads
 pub fn swept_density_change(
     graph: &PlantGraph,
@@ -1459,7 +1464,17 @@ pub fn swept_density_change(
     node_pressure: &BTreeMap<NodeId, Pascal>,
     read: &NodeStates,
     resolved: &NodeStates,
+    flowing: Option<&BTreeMap<EdgeId, f64>>,
 ) -> Result<f64, SimError> {
+    let rest = flowing.map_or(0.0, line_at_rest);
+    let stands = |id: NodeId| {
+        flowing.is_some_and(|flows| {
+            graph
+                .incident(id)
+                .iter()
+                .all(|(edge, _, _)| flows.get(edge).is_none_or(|flow| flow.abs() <= rest))
+        })
+    };
     let density = |states: &NodeStates,
                    id: NodeId,
                    pressure: Pascal|
@@ -1490,7 +1505,7 @@ pub fn swept_density_change(
     };
     let mut largest = 0.0_f64;
     for id in graph.node_ids() {
-        if !is_zero_volume(&graph.node(id).kind) {
+        if !is_zero_volume(&graph.node(id).kind) || stands(id) {
             continue;
         }
         let Some(&pressure) = node_pressure.get(&id) else {
@@ -1860,21 +1875,28 @@ pub fn resolve_node_states(
             })
             .flatten()
             .map(|furnace| graph.coil_chain(furnace));
+        let standing = coil
+            .as_ref()
+            .is_some_and(|chain| coil_stands(graph, edge_mass_flow, chain));
 
         // Composition first, and uniformly across both branches: it is settled
         // by mass alone, so an exchanger's two sides are ordinary mixing points
         // to it. Heat crosses between them; mass does not, and a pair whose
         // compositions influenced each other would be modelling a leak.
         if let Some(chain) = &coil {
-            let mixed = mix_compositions(
-                graph,
-                slate,
-                edge_mass_flow,
-                &separations,
-                &composition,
-                previous,
-                chain[0],
-            )?;
+            let mixed = if standing {
+                held_composition(graph, slate, previous, chain[0])
+            } else {
+                mix_compositions(
+                    graph,
+                    slate,
+                    edge_mass_flow,
+                    &separations,
+                    &composition,
+                    previous,
+                    chain[0],
+                )?
+            };
             for &id in chain {
                 composition.insert(id, mixed.clone());
             }
@@ -1927,7 +1949,7 @@ pub fn resolve_node_states(
                     (&mut temperature, &composition, &separations, &mut vapour),
                     node_pressure,
                     previous,
-                    chain,
+                    (chain, standing),
                     (*duty, metal, *flame_temperature, tubes),
                     dt,
                 )?;
@@ -2819,32 +2841,76 @@ fn mix_compositions(
             ))
         })
     } else {
-        // No inflow: indeterminate but inert, mirroring `mix_inflows`' rule for
-        // the same case exactly — mass balance forces zero outflow too, so
-        // whatever is held here is carried nowhere. Holding the last resolved
-        // value keeps the field reproducible; `Composition::from_weights` errs
-        // on an all-zero weight vector, so mixing through it is not an option.
-        //
-        // With no history at all, what the node's first pipe carries — the
-        // loader seeds every pipe with a component of its part of the plant's
-        // phase — and the first slate component only on a node with no pipe.
-        // The composition counterpart of the temperature path's fallback to
-        // ambient. Not inert on a slate of two phases (M59.1, docs/DESIGN.md
-        // §64): this is what the node's outlet pipe carries next, and a gas
-        // line's density is read off it, so the first component — a liquid
-        // lump on a hydrocracker's slate — put a closed vent's line at an oil's
-        // density on the tick it opened. On a one-phase slate both answers are
-        // the first component. A pipe whose composition does not span the
-        // slate (a graph built by hand) is passed over.
-        Ok(previous.composition.get(&node).cloned().unwrap_or_else(|| {
-            graph
-                .incident(node)
-                .first()
-                .map(|&(edge, _, _)| graph.pipe(edge).stream.composition.clone())
-                .filter(|seed| seed.fractions().len() == slate.len())
-                .unwrap_or_else(|| Composition::pure(slate.len(), 0))
-        }))
+        Ok(held_composition(graph, slate, previous, node))
     }
+}
+
+/// What a node with no inflow holds.
+///
+/// No inflow: indeterminate but inert, mirroring `mix_inflows`' rule for
+/// the same case exactly — mass balance forces zero outflow too, so
+/// whatever is held here is carried nowhere. Holding the last resolved
+/// value keeps the field reproducible; `Composition::from_weights` errs
+/// on an all-zero weight vector, so mixing through it is not an option.
+///
+/// With no history at all, what the node's first pipe carries — the
+/// loader seeds every pipe with a component of its part of the plant's
+/// phase — and the first slate component only on a node with no pipe.
+/// The composition counterpart of the temperature path's fallback to
+/// ambient. Not inert on a slate of two phases (M59.1, docs/DESIGN.md
+/// §64): this is what the node's outlet pipe carries next, and a gas
+/// line's density is read off it, so the first component — a liquid
+/// lump on a hydrocracker's slate — put a closed vent's line at an oil's
+/// density on the tick it opened. On a one-phase slate both answers are
+/// the first component. A pipe whose composition does not span the
+/// slate (a graph built by hand) is passed over.
+fn held_composition(
+    graph: &PlantGraph,
+    slate: &Slate,
+    previous: &NodeStates,
+    node: NodeId,
+) -> Composition {
+    previous.composition.get(&node).cloned().unwrap_or_else(|| {
+        graph
+            .incident(node)
+            .first()
+            .map(|&(edge, _, _)| graph.pipe(edge).stream.composition.clone())
+            .filter(|seed| seed.fractions().len() == slate.len())
+            .unwrap_or_else(|| Composition::pure(slate.len(), 0))
+    })
+}
+
+/// Whether the fluid in a celled coil stands still (M92.4f, docs/DESIGN.md
+/// §89.13): some segment of it does not run forward, and nothing on it carries
+/// more than a line at rest (`FLOW_AT_REST` of the plant's largest flow).
+///
+/// Behind a shut feed valve a solver leaves its rounding on the coil, of either
+/// sign: a billionth of a kilogram a second running back would have the first
+/// cell read its fluid from the second, which waits on it. A coil whose every
+/// segment runs forward is read as it flows, however little.
+fn coil_stands(
+    graph: &PlantGraph,
+    edge_mass_flow: &BTreeMap<EdgeId, f64>,
+    chain: &[NodeId],
+) -> bool {
+    let flow = |edge: EdgeId| edge_mass_flow.get(&edge).copied().unwrap_or(0.0);
+    let mut turned = false;
+    let mut most = 0.0_f64;
+    for &cell in chain {
+        for (edge, _, _) in graph.incident(cell) {
+            turned |= graph.is_coil_segment(edge) && flow(edge) <= 0.0;
+            most = most.max(flow(edge).abs());
+        }
+    }
+    turned && most <= line_at_rest(edge_mass_flow)
+}
+
+/// The most a line at rest carries [kg/s]: `FLOW_AT_REST` of the largest flow.
+fn line_at_rest(edge_mass_flow: &BTreeMap<EdgeId, f64>) -> f64 {
+    let largest = edge_mass_flow
+        .values()
+        .fold(0.0_f64, |most, flow| most.max(flow.abs()));
+    crate::engine::FLOW_AT_REST * largest
 }
 
 /// The tank and its supply [kg/s] if `node` is a tank the solve starved, else
@@ -3568,7 +3634,8 @@ const COIL_CELL_MAX_PASSES: u32 = 50;
 const COIL_CELL_TOLERANCE_K: f64 = 1e-9;
 
 /// One tick of a furnace whose coil is cut into cells (M62.4c, docs/DESIGN.md
-/// §67.14): `chain` its cells in the stream's order, the furnace last.
+/// §67.14): `chain` its cells in the stream's order, the furnace last, and
+/// whether its fluid `stands` (`coil_stands`).
 ///
 /// One metal at `T_c`, the lumped capacitance of `furnace_coil`; each of the
 /// `N` cells holds `UA/N` and exchanges `G_i·(T̄_c − T_in,i)` with it,
@@ -3599,7 +3666,7 @@ fn furnace_coil_cells(
     ),
     node_pressure: &BTreeMap<NodeId, Pascal>,
     previous: &NodeStates,
-    chain: &[NodeId],
+    (chain, stands): (&[NodeId], bool),
     (duty, coil, flame_temperature, tubes): (Watt, &FurnaceCoil, Kelvin, &FurnaceTubes),
     dt: Seconds,
 ) -> Result<CoilPass, SimError> {
@@ -3657,7 +3724,12 @@ fn furnace_coil_cells(
             .temperature)
     };
 
-    let Some(first) = arriving(temperature, vapour, chain[0])? else {
+    let arrives = if stands {
+        None
+    } else {
+        arriving(temperature, vapour, chain[0])?
+    };
+    let Some(first) = arrives else {
         // No flow: the metal keeps all the flame lets it absorb, and the fluid
         // standing in every cell is reported at the metal's end-of-tick
         // temperature, as in a lumped coil.
@@ -4892,6 +4964,38 @@ mod tests {
     use crate::stream::Stream;
     use crate::traits::Reaction;
     use crate::units::*;
+
+    /// A coil's fluid stands where a segment runs back and nothing on the coil
+    /// carries more than a line at rest: not where every segment runs forward,
+    /// however little, nor where one truly runs back (M92.4f, docs/DESIGN.md
+    /// §89.13).
+    #[test]
+    fn a_coil_at_rest_is_told_from_one_that_runs() {
+        let mut graph = PlantGraph::new();
+        let furnace = NodeId(2);
+        let cell = NodeKind::CoilCell { furnace };
+        let chain = ["one", "two", "three"].map(|name| graph.add_node(node(name, cell.clone())));
+        assert_eq!(chain[2], furnace);
+        let outside = ["feed", "out", "far"].map(|n| graph.add_node(node(n, NodeKind::Junction)));
+        let edges = [
+            graph.add_pipe(outside[0], chain[0], pipe("inlet")),
+            graph.add_pipe(chain[0], chain[1], pipe("first")),
+            graph.add_pipe(chain[1], chain[2], pipe("second")),
+            graph.add_pipe(chain[2], outside[1], pipe("outlet")),
+            graph.add_pipe(outside[1], outside[2], pipe("beyond")),
+        ];
+        // The plant's largest flow, 50 kg/s, is off the coil: rest is 5e-5.
+        let stands = |on_coil: [f64; 4]| {
+            let flows = on_coil.into_iter().chain([50.0]);
+            coil_stands(&graph, &edges.into_iter().zip(flows).collect(), &chain)
+        };
+        assert!(stands([0.0; 4]));
+        assert!(stands([0.0, -1e-9, 1e-9, -1e-9]));
+        assert!(stands([1e-9, 1e-9, 0.0, 0.0]));
+        assert!(!stands([1e-9; 4]));
+        assert!(!stands([-1.0; 4]));
+        assert!(!stands([1e-9, -1e-9, 1e-9, 1e-3]));
+    }
 
     /// **A condensing curve pinches inside a water cooler, and the zone duty
     /// stops there** (M62.4b, docs/DESIGN.md §67.13). A hand-built hot side:

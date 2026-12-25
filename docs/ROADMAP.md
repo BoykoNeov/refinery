@@ -12245,7 +12245,7 @@ pressurised two-phase drum), D14, D16.
   day (DESIGN §89.6): full, liquid goes over the top with the gas; dry, gas
   blows through the bottom; empty, a drum of gas. A drum with no gas at all
   is still refused (B76); the game solver weak at a 2 s tick (B77).
-- [ ] **M92.4** — the loop closed: two standalone mixed hydrocracker
+- [x] **M92.4** — the loop closed: two standalone mixed hydrocracker
   plants, one per layout. M92.4a, a check valve on a mixed line, landed
   2026-12-24 (DESIGN §89.7; B75 closed where a plant has one; the re-solves
   Anderson's, the game solver's group shifts damped). M92.4b, the
@@ -12258,7 +12258,8 @@ pressurised two-phase drum), D14, D16.
   away. The user: deeper cracking first. **M92.4e's plant landed the same day**
   (§89.12): `hydrocracker_mixed.toml`, three beds with cold-gas quenches, 61 %
   cracked, its purge at work; B69 closed, the game solver's sweeps accelerated, B80
-  and B81 stated. Next: M92.4f, "heat, then mix" (drafted), and the compressor's keys
-  on a screen.
+  and B81 stated. **M92.4f landed the same day** (§89.13): `hydrocracker_mixed_hot_gas.toml`,
+  "heat, then mix", the same beds for the same heat, its gas heater saved by a trip when
+  the compressor stops; the compressor's keys on the map; B82 and B83 stated.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room
   and the five stories measured again).

@@ -122,9 +122,15 @@ const MOST_OF_A_FLOW: f64 = 0.9;
 /// The least of a step worth taking once shortened so.
 const SHORTEST_STEP: f64 = 0.1;
 
+/// The solve of a tick from which a node with every pipe at rest no longer holds the
+/// re-solves open (M92.4f, docs/DESIGN.md §89.13): past the some forty that a tick
+/// which settles by itself may need (`MAX_RELAXED_PASSES`), so that its answer is
+/// untouched.
+const REST_FROM_PASS: u32 = 45;
+
 /// A flow that is a line at rest, as a share of the plant's largest: a hundred
 /// times what the solvers resolve.
-const FLOW_AT_REST: f64 = 1e-6;
+pub(crate) const FLOW_AT_REST: f64 = 1e-6;
 
 /// The flows a tick's states are resolved from while its re-solves are relaxed
 /// (M92.3a, docs/DESIGN.md §89.5; M92.4a, §89.7). With `f̃` the flows a solve
@@ -1968,6 +1974,8 @@ impl Engine {
                         &solution.node_pressure,
                         read.as_ref().unwrap_or(first_read),
                         &node_states,
+                        (relaxed.is_some() && passes >= REST_FROM_PASS)
+                            .then_some(&solution.edge_mass_flow),
                     )?;
                     let settled = match relaxed {
                         Some(_) => RELAXED_DENSITY_TOL,
