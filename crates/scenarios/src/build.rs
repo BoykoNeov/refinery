@@ -33,11 +33,12 @@ use crate::schema::{
     TripDef,
 };
 use crate::validate::{
-    boils_on_the_line, plant_phases, plant_phases_with_gases, require_bed_reactor_plant,
-    require_blowdown_cushion, require_cells_where_liquid, require_compatible_fidelity,
-    require_declared_iff_used, require_gas_machines, require_gas_valve_x_t,
-    require_pump_suction_answerable, require_supplies_below_boiling, seed_component_index,
-    validate_node_def, validate_pipe_def, validate_topology, GAS_AND_LIQUID,
+    boils_on_the_line, carries_gas_and_liquid, gas_reaches, plant_phases, plant_phases_with_gases,
+    require_bed_reactor_plant, require_blowdown_cushion, require_cells_where_liquid,
+    require_compatible_fidelity, require_declared_iff_used, require_gas_machines,
+    require_gas_valve_x_t, require_no_gas_at_liquid_units, require_pump_suction_answerable,
+    require_supplies_below_boiling, seed_component_index, validate_node_def, validate_pipe_def,
+    validate_topology, GAS_AND_LIQUID, GAS_IN_STILL_OIL,
 };
 
 /// Build a runnable engine from a scenario. Steps:
@@ -264,9 +265,15 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // §89.1) has no all-one-phase parts to find: what each node carries is
     // what reaches it from the supplies.
     guard_compressors(&mut graph, scenario)?;
-    let phases = if scenario.fidelity.line_flash == GAS_AND_LIQUID {
+    let phases = if carries_gas_and_liquid(&scenario.fidelity.line_flash) {
         let phases = plant_phases_with_gases(&graph, &slate)?;
-        require_cells_where_liquid(&graph, &phases)?;
+        if boils_on_the_line(&scenario.fidelity.line_flash) {
+            require_cells_where_liquid(&graph, &phases, None)?;
+        } else {
+            let gas = gas_reaches(&graph, &slate)?;
+            require_cells_where_liquid(&graph, &phases, Some(&gas))?;
+            require_no_gas_at_liquid_units(&graph, &gas)?;
+        }
         phases
     } else {
         plant_phases(&graph, &slate)?
@@ -274,7 +281,8 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     require_gas_valve_x_t(
         &graph,
         &phases,
-        boils_on_the_line(&scenario.fidelity.line_flash),
+        boils_on_the_line(&scenario.fidelity.line_flash)
+            || carries_gas_and_liquid(&scenario.fidelity.line_flash),
     )?;
     // A catalyst bed needs a reaction model it can ask at an infinite residence
     // time, and a liquid to measure that time in (M57.1, docs/DESIGN.md §62.2).
@@ -504,8 +512,14 @@ pub(crate) fn select_line_flash(
         GAS_AND_LIQUID => Ok(Box::new(refinery_solvers::EquilibriumWithGases::new(
             dissolving_gases(scenario, slate)?,
         )?)),
+        GAS_IN_STILL_OIL => Ok(Box::new(
+            refinery_solvers::EquilibriumWithGases::with_still_oil(dissolving_gases(
+                scenario, slate,
+            )?)?,
+        )),
         other => Err(SimError::Scenario(format!(
-            "unknown line flash model '{other}' (valid: none, equilibrium, {GAS_AND_LIQUID})"
+            "unknown line flash model '{other}' (valid: none, equilibrium, {GAS_AND_LIQUID}, \
+             {GAS_IN_STILL_OIL})"
         ))),
     }
 }
@@ -3558,6 +3572,19 @@ fn declared_hop(graph: &PlantGraph, from: NodeId, to: NodeId) -> bool {
     })
 }
 
+/// Whether `valve` drains `holdup` through one pump: a feed drum, its charge
+/// pump and the valve on the pump's discharge (M92.5a, docs/DESIGN.md §89.14).
+/// A pump has exactly one inlet and one outlet (`validate_degrees`), so the
+/// sign is the one-hop drain's: what the valve passes left the holdup. Read by
+/// a level primary over a flow loop alone.
+fn drains_through_a_pump(graph: &PlantGraph, holdup: NodeId, valve: NodeId) -> bool {
+    graph.node_ids().any(|pump| {
+        matches!(graph.node(pump).kind, NodeKind::Pump { .. })
+            && declared_hop(graph, holdup, pump)
+            && declared_hop(graph, pump, valve)
+    })
+}
+
 fn valve_side(graph: &PlantGraph, holdup: NodeId, valve: NodeId) -> ValveSide {
     let one_hop = |from: NodeId, to: NodeId| declared_hop(graph, from, to);
     match (one_hop(holdup, valve), one_hop(valve, holdup)) {
@@ -3797,6 +3824,9 @@ fn holdup_pairing(
                 match valve_side(graph, tank, valve) {
                     ValveSide::Drain => Ok(ControlAction::Direct),
                     ValveSide::Fill => Ok(ControlAction::Reverse),
+                    ValveSide::Neither if drains_through_a_pump(graph, tank, valve) => {
+                        Ok(ControlAction::Direct)
+                    }
                     ValveSide::Neither => Err(SimError::Scenario(format!(
                         "cascade primary '{}' holds the level of tank '{}' over the flow \
                          through valve '{}', which is neither a drain (its inlet pipe starting \
@@ -4203,7 +4233,7 @@ fn separator_kind(
             "separator '{name}' {why} (docs/DESIGN.md §89.5)"
         )))
     };
-    if scenario.fidelity.line_flash != GAS_AND_LIQUID {
+    if !carries_gas_and_liquid(&scenario.fidelity.line_flash) {
         return refuse(format!(
             "needs [fidelity] line_flash = \"{GAS_AND_LIQUID}\", got \"{}\": it flashes \
              gas and liquid together",
@@ -4762,7 +4792,7 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
 /// plant that carries gas and liquid in one stream; its keys refused, by name,
 /// on any other, where no liquid can reach one and they would say nothing.
 fn guard_compressors(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Result<(), SimError> {
-    let mixed = scenario.fidelity.line_flash == GAS_AND_LIQUID;
+    let mixed = carries_gas_and_liquid(&scenario.fidelity.line_flash);
     for (name, def) in &scenario.nodes {
         let NodeDef::Compressor {
             on_liquid,

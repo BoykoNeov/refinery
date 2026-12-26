@@ -1754,6 +1754,15 @@ pub trait LineFlashModel: Send {
     /// lifts it, because the supply is then modelled rather than misread.
     fn carries_vapour(&self) -> bool;
 
+    /// Whether a stream with NO gas member boils under this model: its bubble
+    /// point lifts M52's refusal of a boiling supply (`docs/DEFERRED.md` B46)
+    /// only where it does. `carries_vapour`'s answer for every model but
+    /// `"none_with_gases"` (M92.5a, docs/DESIGN.md §89.14), which carries the
+    /// vapour of a gas-and-liquid stream and leaves an oil alone a liquid.
+    fn boils_oil(&self) -> bool {
+        self.carries_vapour()
+    }
+
     /// A tick begins (M69.1, docs/DESIGN.md §74.1): an instance that remembers
     /// its answers may forget them. `Engine::tick` calls it first, on the
     /// engine's own instance only. It never changes an answer. A no-op by

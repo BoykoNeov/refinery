@@ -4491,7 +4491,7 @@ impl Engine {
         // A plant whose line flash carries vapour feeds a boiling supply as what
         // it is (M53, docs/DESIGN.md §58 fork 1): the refusal is lifted there and
         // only there.
-        if self.line_flash.carries_vapour() {
+        if self.line_flash.boils_oil() {
             return Ok(());
         }
         if let SupplyBoiling::Measured { bubble_pressure_pa } =

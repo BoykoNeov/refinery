@@ -304,7 +304,12 @@ and why, before changing it.
   the bed slowing), the bed's trip and depressuring, the makeup lost.
   Compared with the side-by-side plant where the two should agree.
 
-- [ ] **M92.5 the joined plant, mixed.** A NEW file (a name such as
+- [ ] **M92.5 the joined plant, mixed.** *The user (2026-12-26): "mix, then heat".*
+  ***M92.5a landed*** *2026-12-26 (DESIGN §89.14): `line_flash = "none_with_gases"`, a crude
+  unit and a mixed reactor in one plant.* ***M92.5b drafted and STOPPED by its stop rule***
+  *(`tools/steptime/prototypes/m92_5/FINDINGS.md`): the bed no longer runs away, up to 30 K on
+  its inlet, and the crude unit's upsets barely reach it. ASK the user which stories the
+  plant should tell before shipping it.* A NEW file (a name such as
   `scenarios/crude_unit_hydrocracker_mixed.toml`): the drum plant's crude
   unit, its gas oil draw filling a low-pressure feed drum, a charge pump
   taking from it up to the loop's pressure (decision (c)), mixed with the

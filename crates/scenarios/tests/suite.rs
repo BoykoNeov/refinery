@@ -243,6 +243,8 @@ mod steam_valve_reference;
 mod step_tick_reference;
 #[path = "stiff_pair_reference.rs"]
 mod stiff_pair_reference;
+#[path = "still_oil_line_reference.rs"]
+mod still_oil_line_reference;
 #[path = "supply_command_reference.rs"]
 mod supply_command_reference;
 #[path = "temperature_control_demo.rs"]

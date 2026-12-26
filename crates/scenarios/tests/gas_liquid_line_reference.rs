@@ -10,7 +10,7 @@ use refinery_core::snapshot::{NodeSnapshot, Snapshot};
 use refinery_core::Engine;
 
 /// The plant on a solver, its valve at `opening`.
-fn plant(solver: &str, opening: f64) -> String {
+pub(crate) fn plant(solver: &str, opening: f64) -> String {
     format!(
         r#"
 [meta]

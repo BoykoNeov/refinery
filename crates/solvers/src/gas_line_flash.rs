@@ -39,7 +39,7 @@ use refinery_core::units::{
 
 use crate::flash::FlashResult;
 use crate::line_flash::{
-    rachford_rice, safeguarded_root, EquilibriumLineFlash, TEMPERATURE_MAX_EVALUATIONS,
+    rachford_rice, safeguarded_root, EquilibriumLineFlash, NoLineFlash, TEMPERATURE_MAX_EVALUATIONS,
 };
 use crate::molar::MoleFractions;
 
@@ -184,10 +184,12 @@ struct PhaseAmounts {
 }
 
 /// Gas and liquid in one stream: `[fidelity] line_flash =
-/// "equilibrium_with_gases"` (module docs).
+/// "equilibrium_with_gases"` (module docs), and, built by `with_still_oil`,
+/// `"none_with_gases"` (M92.5a, docs/DESIGN.md §89.14).
 pub struct EquilibriumWithGases {
-    /// The model a stream with no gas in it is handed to, whole.
-    condensing: EquilibriumLineFlash,
+    /// The model a stream with no gas in it is handed to, whole:
+    /// `"equilibrium"`'s, or `"none"`'s where an oil alone never boils.
+    condensing: Box<dyn LineFlashModel>,
     /// The gas members that dissolve, each with its laws.
     dissolving: Vec<DissolvingGas>,
 }
@@ -207,8 +209,22 @@ impl EquilibriumWithGases {
             }
         }
         Ok(Self {
-            condensing: EquilibriumLineFlash::default(),
+            condensing: Box::new(EquilibriumLineFlash::default()),
             dissolving,
+        })
+    }
+
+    /// `"none_with_gases"`: a stream holding gas and liquid as `new`'s model
+    /// carries it, every other stream as `"none"` does. For a plant that joins
+    /// a crude unit whose lines do not boil to a reactor on mixed hydrogen
+    /// (M92.5a, docs/DESIGN.md §89.14).
+    ///
+    /// # Errors
+    /// As `new`.
+    pub fn with_still_oil(dissolving: Vec<DissolvingGas>) -> Result<Self, SimError> {
+        Ok(Self {
+            condensing: Box::new(NoLineFlash),
+            ..Self::new(dissolving)?
         })
     }
 
@@ -1084,11 +1100,19 @@ impl LineFlashModel for EquilibriumWithGases {
     }
 
     fn name(&self) -> &'static str {
-        "equilibrium_with_gases"
+        if self.condensing.carries_vapour() {
+            "equilibrium_with_gases"
+        } else {
+            "none_with_gases"
+        }
     }
 
     fn carries_vapour(&self) -> bool {
         true
+    }
+
+    fn boils_oil(&self) -> bool {
+        self.condensing.carries_vapour()
     }
 
     /// The condensing model's memo is its own: forwarded.
@@ -1117,7 +1141,7 @@ impl LineFlashModel for EquilibriumWithGases {
             (true, false) => Ok(None),
             (true, true) => Err(SimError::Scenario(
                 "a supply holding both a gas and a liquid cut: supplies are one phase on \
-                 line_flash = \"equilibrium_with_gases\" so far; let two supplies meet at a \
+                 a plant that carries gas and liquid in one stream so far; let two supplies meet at a \
                  junction instead (docs/DESIGN.md §89.1)"
                     .to_string(),
             )),
@@ -1500,6 +1524,40 @@ pub(crate) mod tests {
             ],
         }])
         .unwrap()
+    }
+
+    /// `"none_with_gases"` (M92.5a, docs/DESIGN.md §89.14): a stream of both
+    /// is `"equilibrium_with_gases"`'s to the bit; an oil alone, which that
+    /// model boils at 400 °C and 1 bar, stays the liquid it was.
+    #[test]
+    fn still_oil_boils_only_where_gas_is() {
+        let still = EquilibriumWithGases {
+            condensing: Box::new(crate::NoLineFlash),
+            dissolving: model().dissolving,
+        };
+        let (boils, slate) = (model(), slate());
+        let (thermo, enthalpy) = (TroutonThermo::new(), ConstantEnthalpy);
+        let (t, p) = (Kelvin(673.15), Pascal(1e5));
+        let settle = |model: &EquilibriumWithGases, stream: &Composition| {
+            model
+                .settle(&slate, stream, t, p, &thermo, &enthalpy)
+                .unwrap()
+        };
+        assert_eq!(settle(&still, &feed()), settle(&boils, &feed()));
+        let oil = Composition::from_weights(&[3.0, 11.5, 0.0]).unwrap();
+        assert!(settle(&boils, &oil).vapour.is_some());
+        let settled = settle(&still, &oil);
+        assert_eq!((settled.temperature, settled.vapour), (t, None));
+        let density = still
+            .density(&slate, &oil, t, p, &thermo, &enthalpy)
+            .unwrap();
+        assert!(density.is_none());
+        assert_eq!((still.boils_oil(), boils.boils_oil()), (false, true));
+        assert_eq!(
+            (still.name(), boils.name()),
+            ("none_with_gases", "equilibrium_with_gases")
+        );
+        assert!(still.carries_vapour());
     }
 
     /// 3.0 kg/s diesel, 11.5 kg/s gas oil, 2.06 kg/s hydrogen, as mass

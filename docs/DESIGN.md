@@ -35677,3 +35677,43 @@ group not parted at a shut valve; `coil_stands` never true, true whatever flows,
 while the coil runs forward, and each of its two uses dropped; the resting nodes counted;
 the share never held, held whole, held for ever; either feed's check valve replaced by an
 open one; the gas heater left out of its trip.
+
+### 89.14 M92.5a — a crude unit and a mixed reactor in one plant (2026-12-26)
+
+`[fidelity] line_flash = "none_with_gases"`: a stream holding a gas and a liquid is
+`"equilibrium_with_gases"`'s (§89.1), and a stream with no gas in it is the liquid it was
+declared, as `"none"` has it. The joined plant needs both: its crude unit is
+`crude_unit_overhead`'s, written for lines that do not boil, and `"equilibrium_with_gases"`
+would boil them (its furnace then needing cells, its tanks a boil-off) and refused a
+column, a tank and a pump by name. In the solver it is the same `EquilibriumWithGases`,
+handing its gasless streams to `NoLineFlash` instead of `EquilibriumLineFlash`.
+
+**What it admits**: beside §89.1's units, tanks, pumps, columns and relief valves, where
+**no gas reaches them** along the pipes' drawn direction (`gas_reaches`; a separator's oil
+carries its dissolved gas, so it counts). A furnace no gas reaches may keep a lumped
+coil. Refused by name: those units past where the gas joins; `npsh_required_m` and two
+pumps joined by one pipe (the flow solve treats every pump of a plant that carries vapour
+as §59's); `gas_fill_time_s` and free water (nothing would read them). A supply that would
+boil is refused at load and by its command, as on `"none"`: that is asked of
+`LineFlashModel::boils_oil`, new, `carries_vapour`'s answer on every other model.
+
+**A level primary may act through one pump** (part of ledger E18): a feed drum, its charge
+pump, the flow loop's valve on the pump's discharge. A pump has one inlet and one outlet,
+so the sign is the one-hop drain's.
+
+**Checked** (`still_oil_line_reference.rs`, both solvers; one test in `gas_line_flash`):
+oil from a drum through a pump to hydrogen, liquid up to the junction and partly vapour
+after it, its level loop acting through the pump; the drum plant on the new value within
+1.5e-10 of itself on `"none"` after 300 ticks (not to the bit: a plant that carries vapour
+solves each tick on that tick's states, §60.0); the refusals. Seven mutations,
+all caught: the still oil boiled; `boils_oil` true; gas let through to a tank; cells asked
+of an oil-only coil; the pump's drain reversed; a separator's dissolved gas stopped at
+the drum; a pair of pumps let through.
+
+**The joined plant itself is not shipped**: drafted ("mix, then heat", the user's pick), it
+moved both things its slice had a stop rule on. Its bed no longer runs away (steady with
+its inlet 30 K hotter, against 9.8 K of room), because half its heat or more goes into
+evaporating oil into the hydrogen; and the crude unit's upsets barely reach it, because
+the feed furnace's outlet loop stands between. The numbers, the draft and the probe:
+`tools/steptime/prototypes/m92_5/`. The crude unit's flare takes the loop's vent, which
+§88.5's plant could not do.

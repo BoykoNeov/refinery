@@ -12262,4 +12262,6 @@ pressurised two-phase drum), D14, D16.
   "heat, then mix", the same beds for the same heat, its gas heater saved by a trip when
   the compressor stops; the compressor's keys on the map; B82 and B83 stated.
 - [ ] **M92.5** — the joined plant, mixed (a new file; the 8 m³ bed's room
-  and the five stories measured again).
+  and the five stories measured again). **M92.5a landed 2026-12-26** (DESIGN §89.14):
+  `line_flash = "none_with_gases"`. The plant is drafted, "mix, then heat", and stopped by
+  its stop rule: room and stories both moved (`tools/steptime/prototypes/m92_5/FINDINGS.md`).

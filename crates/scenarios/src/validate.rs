@@ -912,6 +912,17 @@ pub(crate) fn require_gas_fill_time_on_flashing_plant(
 /// docs/DESIGN.md §89.1).
 pub(crate) const GAS_AND_LIQUID: &str = "equilibrium_with_gases";
 
+/// The same, but a stream with no gas in it is the liquid it was declared, as
+/// under `"none"` (M92.5a, docs/DESIGN.md §89.14): a crude unit whose lines do
+/// not boil, joined to a reactor on mixed hydrogen.
+pub(crate) const GAS_IN_STILL_OIL: &str = "none_with_gases";
+
+/// Whether a `[fidelity] line_flash` value carries gas and liquid in one
+/// stream.
+pub(crate) fn carries_gas_and_liquid(line_flash: &str) -> bool {
+    matches!(line_flash, GAS_AND_LIQUID | GAS_IN_STILL_OIL)
+}
+
 /// Whether a `[fidelity] line_flash` value boils a liquid on the line: both
 /// `"equilibrium"` and `"equilibrium_with_gases"` (which hands every stream
 /// with no gas in it to the first, bit for bit). The one predicate every
@@ -934,7 +945,7 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
                     def.name, entry.gas
                 )))
             };
-            if scenario.fidelity.line_flash != GAS_AND_LIQUID {
+            if !carries_gas_and_liquid(&scenario.fidelity.line_flash) {
                 return refuse(format!(
                     "this plant selects line_flash = \"{}\", which carries no gas in a \
                      liquid, so the law would change nothing. Select line_flash = \
@@ -995,9 +1006,11 @@ fn require_gas_solubility_read(scenario: &ScenarioFile) -> Result<(), SimError> 
 ///   wherever liquid reaches it (`require_cells_where_liquid`, once the
 ///   plant's phases are known).
 fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError> {
+    let line_flash = scenario.fidelity.line_flash.as_str();
+    let still_oil = line_flash == GAS_IN_STILL_OIL;
     let refuse = |why: String| {
         Err(SimError::Scenario(format!(
-            "line_flash = \"{GAS_AND_LIQUID}\" {why} (docs/DESIGN.md §89.1)"
+            "line_flash = \"{line_flash}\" {why} (docs/DESIGN.md §89.1)"
         )))
     };
     if scenario.fidelity.thermo != "trouton" {
@@ -1029,11 +1042,37 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                 | NodeDef::WaterCooler { .. }
                 | NodeDef::BedReactor { .. }
                 | NodeDef::Separator { .. }
-        ) {
+        ) && !(still_oil
+            && matches!(
+                def,
+                NodeDef::Tank { .. }
+                    | NodeDef::Pump { .. }
+                    | NodeDef::Column { .. }
+                    | NodeDef::ReliefValve { .. }
+            ))
+        {
+            let also = if still_oil {
+                "; and, where no gas reaches them, tanks, pumps, columns and relief valves"
+            } else {
+                ""
+            };
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
                  supplies, destinations, the atmosphere, junctions, control valves, check \
-                 valves, compressors, furnaces, coolers, catalyst beds and separators so far"
+                 valves, compressors, furnaces, coolers, catalyst beds and separators so \
+                 far{also}"
+            ));
+        }
+        // The flow solve gives every pump its inlet's two-phase push on a plant
+        // that carries vapour (M54, §59), which M50's suction curve is not.
+        if let NodeDef::Pump {
+            npsh_required_m: Some(_),
+            ..
+        } = def
+        {
+            return refuse(format!(
+                "with pump '{name}' declaring npsh_required_m: a pump's suction curve is not \
+                 read on a plant that carries vapour in its lines (§59). Remove the key"
             ));
         }
         // A bed reads its own stream's hydrogen (M92.2c, §89.4): with no
@@ -1051,6 +1090,36 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
             ));
         }
     }
+    require_no_pump_pairs(scenario, line_flash)
+}
+
+/// On `"none_with_gases"` (M92.5a, docs/DESIGN.md §89.14): the units that hold
+/// or lift a liquid and read no gas in it — tanks, pumps, columns, relief
+/// valves — stand only where no gas reaches them along the pipes' drawn
+/// direction (`gas_reaches`).
+pub(crate) fn require_no_gas_at_liquid_units(
+    graph: &PlantGraph,
+    gas: &[bool],
+) -> Result<(), SimError> {
+    for id in graph.node_ids() {
+        let node = graph.node(id);
+        if gas[id.0 as usize]
+            && matches!(
+                node.kind,
+                NodeKind::Tank(_)
+                    | NodeKind::Pump { .. }
+                    | NodeKind::Column { .. }
+                    | NodeKind::ReliefValve { .. }
+            )
+        {
+            return Err(SimError::Scenario(format!(
+                "line_flash = \"{GAS_IN_STILL_OIL}\" with '{}' where gas reaches it: a tank, a \
+                 pump, a column and a relief valve read a liquid with no gas in it, so they \
+                 may stand only upstream of where the gas joins (docs/DESIGN.md §89.14)",
+                node.name
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -1059,19 +1128,23 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
 /// heats on its inflow's liquid capacity rate, and oil evaporating into the
 /// hydrogen in it would read its metal hot, as on a plant that boils (§68.1,
 /// ledger B62). A furnace only gas reaches, a hydrogen heater, may be lumped:
-/// nothing in it changes phase.
+/// nothing in it changes phase. `gas` marks the nodes gas reaches on a plant
+/// whose oil alone does not boil (`"none_with_gases"`, §89.14): there an
+/// oil-only coil may be lumped too. `None` where the oil itself boils.
 pub(crate) fn require_cells_where_liquid(
     graph: &PlantGraph,
     phases: &[Phase],
+    gas: Option<&[bool]>,
 ) -> Result<(), SimError> {
     for id in graph.node_ids() {
         let node = graph.node(id);
         if matches!(node.kind, NodeKind::Furnace { .. })
             && phases[id.0 as usize] == Phase::Liquid
+            && gas.is_none_or(|gas| gas[id.0 as usize])
             && graph.coil_chain(id).len() == 1
         {
             return Err(SimError::Scenario(format!(
-                "line_flash = \"{GAS_AND_LIQUID}\" with furnace '{}' declaring no coil_cells, \
+                "gas and liquid in one stream (line_flash) with furnace '{}' declaring no coil_cells, \
                  and liquid reaches it: a lumped coil heats on its inflow's liquid capacity \
                  rate, and the oil evaporating into the gas in it would read its metal hot \
                  (docs/DESIGN.md §68.1, §89.2). Declare coil_cells, coil_length_m and \
@@ -1128,7 +1201,7 @@ pub(crate) fn require_line_flash_plant(scenario: &ScenarioFile) -> Result<(), Si
     // A bed reads its stream's own hydrogen only where a stream carries gas
     // and liquid together (M92.2c, docs/DESIGN.md §89.4); elsewhere its
     // hydrogen is a `bed_hydrogen` pass beside it (§64.2).
-    if scenario.fidelity.line_flash != GAS_AND_LIQUID {
+    if !carries_gas_and_liquid(&scenario.fidelity.line_flash) {
         for (name, def) in &scenario.nodes {
             if let NodeDef::BedReactor {
                 hydrogen_order: Some(_),
@@ -1146,7 +1219,7 @@ pub(crate) fn require_line_flash_plant(scenario: &ScenarioFile) -> Result<(), Si
         }
     }
     require_gas_solubility_read(scenario)?;
-    if scenario.fidelity.line_flash == GAS_AND_LIQUID {
+    if carries_gas_and_liquid(&scenario.fidelity.line_flash) {
         return require_gas_and_liquid_plant(scenario);
     }
     if scenario.fidelity.line_flash != "equilibrium" {
@@ -1246,20 +1319,26 @@ pub(crate) fn require_line_flash_plant(scenario: &ScenarioFile) -> Result<(), Si
              pumps, check valves, furnaces, coolers and columns"
         ));
     }
-    // Each pump's inlet is solved with its neighbours held (M54, §59), so two
-    // pumps joined by one pipe would each hold the other still: their two
-    // balances are one problem, which no solve here poses.
+    require_no_pump_pairs(scenario, "equilibrium")
+}
+
+/// Each pump's inlet is solved with its neighbours held (M54, docs/DESIGN.md
+/// §59) on every plant that carries vapour in its lines, so two pumps joined
+/// by one pipe would each hold the other still: their two balances are one
+/// problem, which no solve here poses.
+fn require_no_pump_pairs(scenario: &ScenarioFile, line_flash: &str) -> Result<(), SimError> {
     let is_pump = |name: &str| matches!(scenario.nodes.get(name), Some(NodeDef::Pump { .. }));
     if let Some(pipe) = scenario
         .pipes
         .iter()
         .find(|p| is_pump(&p.from) && is_pump(&p.to))
     {
-        return refuse(format!(
-            "with pipe '{}' joining two pumps: each pump's inlet is solved with its \
-             neighbours held, and two pumps back to back are one problem, not two",
+        return Err(SimError::Scenario(format!(
+            "line_flash = \"{line_flash}\" with pipe '{}' joining two pumps: each pump's \
+             inlet is solved with its neighbours held, and two pumps back to back are one \
+             problem, not two (docs/DESIGN.md §58)",
             pipe.name
-        ));
+        )));
     }
     Ok(())
 }
@@ -1633,7 +1712,7 @@ pub(crate) fn require_supplies_below_boiling(
     // A plant whose line flash carries vapour feeds a boiling supply as what it
     // is (M53, docs/DESIGN.md §58 fork 1): the refusal is lifted there and only
     // there.
-    if line_flash.carries_vapour() {
+    if line_flash.boils_oil() {
         return Ok(());
     }
     for nid in graph.node_ids() {
@@ -1918,49 +1997,12 @@ pub(crate) fn plant_phases_with_gases(
     graph: &PlantGraph,
     slate: &Slate,
 ) -> Result<Vec<Phase>, SimError> {
-    let ids: Vec<NodeId> = graph.node_ids().collect();
-    let mut own: Vec<Option<Phase>> = vec![None; ids.len()];
-    for &id in &ids {
-        if let Some(composition) = declared_composition(&graph.node(id).kind) {
-            own[id.0 as usize] =
-                Some(composition.phase(slate).map_err(|e| {
-                    SimError::Scenario(format!("node '{}': {e}", graph.node(id).name))
-                })?);
-        }
-    }
-    // Forward reach from each supply, one phase at a time, in node order.
-    let reach = |phase: Phase| -> Vec<bool> {
-        let mut reached = vec![false; ids.len()];
-        let mut stack: Vec<NodeId> = ids
-            .iter()
-            .copied()
-            .filter(|&id| {
-                matches!(graph.node(id).kind, NodeKind::Source { .. })
-                    && own[id.0 as usize] == Some(phase)
-            })
-            .collect();
-        while let Some(id) = stack.pop() {
-            if reached[id.0 as usize] {
-                continue;
-            }
-            reached[id.0 as usize] = true;
-            for eid in graph.edge_ids() {
-                let (from, to) = graph.endpoints(eid);
-                let parted = matches!(&graph.node(id).kind,
-                    NodeKind::Separator(drum)
-                        if phase == Phase::Liquid && eid != drum.liquid_outlet);
-                if from == id && !parted && !reached[to.0 as usize] {
-                    stack.push(to);
-                }
-            }
-        }
-        reached
-    };
-    let gas = reach(Phase::Gas);
-    let liquid = reach(Phase::Liquid);
-    Ok(ids
-        .iter()
-        .map(|&id| {
+    let own = declared_phases(graph, slate)?;
+    let gas = supply_reach(graph, &own, Phase::Gas);
+    let liquid = supply_reach(graph, &own, Phase::Liquid);
+    Ok(graph
+        .node_ids()
+        .map(|id| {
             let i = id.0 as usize;
             match (gas[i], liquid[i]) {
                 (true, false) => Phase::Gas,
@@ -1969,6 +2011,57 @@ pub(crate) fn plant_phases_with_gases(
             }
         })
         .collect())
+}
+
+/// Whether gas reaches each node from the supplies, along the pipes' drawn
+/// direction (M92.5a, docs/DESIGN.md §89.14): dissolved in a separator's
+/// liquid outlet too.
+pub(crate) fn gas_reaches(graph: &PlantGraph, slate: &Slate) -> Result<Vec<bool>, SimError> {
+    let own = declared_phases(graph, slate)?;
+    Ok(supply_reach(graph, &own, Phase::Gas))
+}
+
+/// Each node's declared phase, where it declares a composition.
+fn declared_phases(graph: &PlantGraph, slate: &Slate) -> Result<Vec<Option<Phase>>, SimError> {
+    graph
+        .node_ids()
+        .map(|id| match declared_composition(&graph.node(id).kind) {
+            Some(composition) => composition
+                .phase(slate)
+                .map(Some)
+                .map_err(|e| SimError::Scenario(format!("node '{}': {e}", graph.node(id).name))),
+            None => Ok(None),
+        })
+        .collect()
+}
+
+/// The nodes one phase reaches, forward from each supply of it, in node order.
+/// No liquid goes on into a separator's gas outlet.
+fn supply_reach(graph: &PlantGraph, own: &[Option<Phase>], phase: Phase) -> Vec<bool> {
+    let mut reached = vec![false; own.len()];
+    let mut stack: Vec<NodeId> = graph
+        .node_ids()
+        .filter(|&id| {
+            matches!(graph.node(id).kind, NodeKind::Source { .. })
+                && own[id.0 as usize] == Some(phase)
+        })
+        .collect();
+    while let Some(id) = stack.pop() {
+        if reached[id.0 as usize] {
+            continue;
+        }
+        reached[id.0 as usize] = true;
+        for eid in graph.edge_ids() {
+            let (from, to) = graph.endpoints(eid);
+            let parted = matches!(&graph.node(id).kind,
+                NodeKind::Separator(drum)
+                    if phase == Phase::Liquid && eid != drum.liquid_outlet);
+            if from == id && !parted && !reached[to.0 as usize] {
+                stack.push(to);
+            }
+        }
+    }
+    reached
 }
 
 /// The composition a node DECLARES, if any. Only these vote on their

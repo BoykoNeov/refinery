@@ -143,7 +143,8 @@ pub struct ComponentDef {
     pub free_water: bool,
     /// A gas's solubility in this liquid cut (M92.1, docs/DESIGN.md §89.1):
     /// Guo et al.'s modified Henry law, one entry per gas that dissolves in
-    /// it. Read by `line_flash = "equilibrium_with_gases"` alone and refused
+    /// it. Read by `line_flash = "equilibrium_with_gases"` and
+    /// `"none_with_gases"` alone and refused
     /// on any other plant, on a gas component, and naming a member that is
     /// not a gas.
     #[serde(default)]
@@ -309,6 +310,11 @@ pub struct Fidelity {
     /// and every unit but a supply, a destination, a junction, a control valve,
     /// a tank, a pump, a check valve, a furnace, a cooler and a column (M62.4a,
     /// §67.12).
+    ///
+    /// Two more carry a GAS and a liquid in one stream: `"equilibrium_with_gases"`
+    /// (M92.1, §89.1), which boils an oil with no gas in it as `"equilibrium"`
+    /// does, and `"none_with_gases"` (M92.5a, §89.14), which leaves such an oil
+    /// the liquid it was declared, as `"none"` does.
     #[serde(default = "default_no_line_flash")]
     pub line_flash: String,
     /// "constant" (M1–M16.1) | "linear" (M16.2).
