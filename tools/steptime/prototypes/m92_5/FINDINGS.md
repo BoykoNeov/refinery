@@ -1,5 +1,9 @@
 # M92.5b: the joined plant with its hydrogen in its oil, measured before it ships
 
+**Shipped 2026-12-27** as drafted, with its own stories (the user's pick):
+`scenarios/crude_unit_hydrocracker_mixed.toml`, loaded at rest and at dt = 0.5 s, DESIGN
+§89.15. The numbers below are the draft's, from its loaded state; §89.15's are the plant's.
+
 2026-12-26. The stop rule of M92.5 fired: the bed's room and the stories both
 moved, so the plant is a draft here, not a scenario, until the user chooses.
 

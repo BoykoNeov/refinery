@@ -35718,6 +35718,51 @@ the feed furnace's outlet loop stands between. The numbers, the draft and the pr
 `tools/steptime/prototypes/m92_5/`. The crude unit's flare takes the loop's vent, which
 §88.5's plant could not do.
 
+### 89.15 M92.5b — the joined plant, its hydrogen in its oil (2026-12-27)
+
+`scenarios/crude_unit_hydrocracker_mixed.toml`: §89.14's draft, shipped. It had stopped
+at its own rule, its bed no longer running away and the crude unit's upsets barely
+reaching it, so M91.5's five stories were not its stories. The user (2026-12-27): ship it
+as drafted, telling its own. No engine change.
+
+**Against the draft**: loaded at its settled state (an hour's run; the bed moves under
+0.01 K in ten minutes), and ticking at 0.5 s, the other mixed plants' tick, where the
+crude units' is 0.1. Measured at both before choosing: a halved feed and a stopped
+compressor over twenty minutes, the column's cooling water lost for two and the five after.
+The bed is the same to 0.07 K, and the halved feed's every figure to 0.02; what differs
+most is the column's top while its water is off, 3.16 bar against 3.13.
+
+**What spreads, and what does not** (`crude_unit_hydrocracker_mixed.rs`, both solvers, the
+same figures on each):
+
+| story | the crude unit | the reactor |
+|---|---|---|
+| calm, 10 min | draws 14.50 kg/s at 375.1 °C | the bed 395.46 °C, 23.3 % of the gas oil cracked, 2.04 kg/s of recycle, 12.2 MW fired |
+| the crude furnace +20 K, 20 min | the draw +4.9 K | the bed +0.05 K, the feed furnace firing 0.14 MW less |
+| the same, the feed furnace by hand | the draw +4.9 K | the bed +2.1 K, still rising (+3.4 K at 40 min) |
+| the crude feed halved, 20 min | the draw halved, 415.7 °C, 47 % residue | the bed +0.7 K; the oil held 3.15 times as long, 57.7 % cracked; the furnace fires 12.96 MW, the recycle most of what it heats |
+| the bed's trip (the feed furnace +30 K) | every pipe as its calm twin's (Newton, to 0.001 kg/s and 0.001 K), but 13.6 kg/s of gas oil to its tank | trips 4 min after the push, turns at once (420.0 °C); the drum reaches its divert 8.2 min later |
+| the compressor stopped, 10 min | nothing | cracks nothing within a minute, 389.2 °C and cooling to its feed's; the furnace cut back by its loop to 0.25 MW |
+| the same, the feed furnace by hand (Newton) | nothing | the bed trips 130 s on, the coil at 553 °C of its 650 |
+
+The feed drum and the feed furnace's loop are what part the two units: the drum takes up
+the difference in flow, the loop the difference in heat. Each fault gets through where
+its part is taken away or runs out: the loop in manual, the drum full.
+
+**Limits, stated.** The draw from the crude unit when its feed is halved is nearly half
+residue, which the cracker passes untouched (§88.1). A bed without hydrogen would coke;
+this one only stops. The last story on the game solver takes some 12 to 21 s on each of
+about eleven ticks once the reactor is still and venting (ledger B82, first met here on this
+layout). A reactor shut in with nothing open to it stops the run (B83, extended).
+
+**Checked**: the fast tier, clippy, fmt; the new plant 6 000 ticks on both solvers, 5.5 ms
+a tick on Newton and 12 on the game solver; the two repo-wide gates count it (20 beds, 54
+furnaces). No source changed, so no other plant can have moved and their corpus was not
+run again. **Not run**: the map's tours (`--auto`, `--hands`), no Godot where this was
+written. **Mutations** of the plant file, all caught by the test predicted: the trip at
+425 °C; the trip leaving the charge open; the divert at 5.5 m; the bed loaded 1 K cold;
+the drum's level loop without its integral; the trip without its vent.
+
 ## 90. The same bits, sooner (2026-12-27)
 
 Asked for: the plants' and the tests' running time. Profiled first (perf, six

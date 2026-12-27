@@ -83,6 +83,8 @@ mod crude_unit_boiling_reference;
 mod crude_unit_cold_reference;
 #[path = "crude_unit_hydrocracker.rs"]
 mod crude_unit_hydrocracker;
+#[path = "crude_unit_hydrocracker_mixed.rs"]
+mod crude_unit_hydrocracker_mixed;
 #[path = "crude_unit_loops.rs"]
 mod crude_unit_loops;
 #[path = "crude_unit_steam_reference.rs"]

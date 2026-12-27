@@ -12,6 +12,29 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M92 is CLOSED (2026-12-27): hydrogen mixed into the oil — gas and liquid in one
+stream, as a part a plant selects (plan `docs/plans/hydrogen-mixed-into-oil.md`).**
+No plant shipped before it changed; three new ones use it.
+- **The stream** (M92.1, M92.5a; DESIGN §89.1, §89.14): `line_flash =
+  "equilibrium_with_gases"`, hydrogen dissolving by Guo 2022's fits on paraffin
+  stand-ins, and `"none_with_gases"`, which leaves oil that no gas has joined a
+  plain liquid, so a crude unit can share the plant.
+- **The units on it** (M92.2–M92.4c): furnace, holes, trickle bed, high-pressure
+  separator (carrying over when full, blowing through when dry), check valve, recycle
+  compressor (liquid trips it, or damages it), coolers.
+- **The game solver** made to close the loop (M92.4d, M92.4f, §89.10, §89.13).
+- **The plants**: `hydrocracker_mixed` ("mix, then heat", 61 % cracked, §89.12),
+  `hydrocracker_mixed_hot_gas` ("heat, then mix", §89.13), and the joined
+  `crude_unit_hydrocracker_mixed` (§89.15).
+- **What the joined plant shows**: mixed, the bed does not run away as M91.5's does,
+  the oil evaporating taking its heat. A feed drum and a furnace loop keep the crude
+  unit's upsets from the bed; its trip goes the other way, the crude unit's gas oil
+  sent to its tank uncracked.
+- **Left open**: B71, B72 (the reaction heat), B76, B77, B80–B84 of the ledger; the
+  plants' screens and the joined plant's key range (M91.6, M91.7).
+
+---
+
 **M90 is CLOSED (2026-12-07): the overhead's own pressure drops — the loop
 reads the drum, the column's top stands above it (plan
 `docs/plans/column-pressure-from-physics.md` Level 3).** On a real crude unit
