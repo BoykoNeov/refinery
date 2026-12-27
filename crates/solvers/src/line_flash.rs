@@ -581,9 +581,9 @@ fn rachford_rice_term(z: f64, k: f64, beta: f64) -> (f64, f64) {
 #[inline]
 pub(crate) fn rachford_rice_sums(z: &[f64], k: &[f64], beta: f64) -> (f64, f64, f64) {
     let (mut value, mut slope, mut size) = (0.0, 0.0, 0.0);
-    let (z_groups, k_groups) = (z.chunks_exact(CUTS_AT_ONCE), k.chunks_exact(CUTS_AT_ONCE));
-    let (z_rest, k_rest) = (z_groups.remainder(), k_groups.remainder());
-    for (zs, ks) in z_groups.zip(k_groups) {
+    let (z_groups, z_rest) = z.as_chunks::<CUTS_AT_ONCE>();
+    let (k_groups, k_rest) = k.as_chunks::<CUTS_AT_ONCE>();
+    for (zs, ks) in z_groups.iter().zip(k_groups) {
         let mut excess = [0.0; CUTS_AT_ONCE];
         let mut terms = [0.0; CUTS_AT_ONCE];
         let mut slopes = [0.0; CUTS_AT_ONCE];
