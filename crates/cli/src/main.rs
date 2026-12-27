@@ -314,7 +314,7 @@ fn corpus(
         None => None,
     };
 
-    let rows = run_all(&files, ticks, overrides, jobs);
+    let rows = run_all(&files, ticks, overrides, jobs, baseline.as_deref());
 
     // The baseline's plants this run lost, counted only when whole
     // directories were run: a run of a few named files is meant to leave the
@@ -398,20 +398,30 @@ fn collect_scenarios(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 /// Every plant's row, in `files` order whatever `jobs` is: `jobs` threads take
 /// the next plant off a shared counter and write its row into that plant's own
 /// slot, so the table and the `--out` file line up as they do on one thread.
-fn run_all(files: &[PathBuf], ticks: u64, overrides: Overrides, jobs: usize) -> Vec<CorpusRow> {
+///
+/// The plants that took longest in `baseline` start first, so that no long one
+/// is left running alone at the end; the rows do not depend on it.
+fn run_all(
+    files: &[PathBuf],
+    ticks: u64,
+    overrides: Overrides,
+    jobs: usize,
+    baseline: Option<&[CorpusRow]>,
+) -> Vec<CorpusRow> {
     let jobs = jobs.clamp(1, files.len().max(1));
     if jobs == 1 {
         return files.iter().map(|f| run_one(f, ticks, overrides)).collect();
     }
+    let order = longest_first(files, baseline.unwrap_or_default());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let slots: Vec<std::sync::Mutex<Option<CorpusRow>>> =
         files.iter().map(|_| std::sync::Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..jobs {
             scope.spawn(|| loop {
-                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(file) = files.get(i) else { break };
-                let row = run_one(file, ticks, overrides);
+                let turn = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&i) = order.get(turn) else { break };
+                let row = run_one(&files[i], ticks, overrides);
                 *slots[i].lock().expect("no thread panics holding a slot") = Some(row);
             });
         }
@@ -424,6 +434,20 @@ fn run_all(files: &[PathBuf], ticks: u64, overrides: Overrides, jobs: usize) -> 
                 .expect("every slot is filled before the scope ends")
         })
         .collect()
+}
+
+/// The indices of `files`, by their wall time in `baseline`, longest first; a
+/// plant it does not hold may be the longest of all, so those lead.
+fn longest_first(files: &[PathBuf], baseline: &[CorpusRow]) -> Vec<usize> {
+    let wall = |i: usize| {
+        baseline
+            .iter()
+            .find(|row| files[i].file_stem().is_some_and(|stem| *stem == *row.name))
+            .map_or(f64::INFINITY, |row| row.tick_wall_ms)
+    };
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by(|a, b| wall(*b).total_cmp(&wall(*a)));
+    order
 }
 
 fn run_one(file: &Path, ticks: u64, overrides: Overrides) -> CorpusRow {
@@ -569,6 +593,15 @@ mod tests {
             tick_wall_ms: 0.0,
             fingerprint: fingerprint.into(),
         }
+    }
+
+    #[test]
+    fn the_longest_plant_starts_first_and_a_new_one_before_it() {
+        let mut base = [row("a", "newton", "1"), row("b", "newton", "1")];
+        base[1].tick_wall_ms = 9.0;
+        let files = ["x/a.toml", "x/b.toml", "x/c.toml"].map(PathBuf::from);
+        assert_eq!(longest_first(&files, &base), [2, 1, 0]);
+        assert_eq!(longest_first(&files, &[]), [0, 1, 2]);
     }
 
     #[test]

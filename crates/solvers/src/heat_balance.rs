@@ -26,6 +26,7 @@
 //! vapour's density and whose stages each solve at their own pressure, the
 //! drops across the trays above fed back (M73.2, §78.9, `fractionate`).
 
+use crate::replay::{try_bisect, Known};
 use refinery_core::components::{Composition, Slate};
 use refinery_core::energy::{COOLING_WATER_BOILING, COOLING_WATER_CP, T_REF};
 use refinery_core::error::SimError;
@@ -5311,8 +5312,8 @@ fn oil_bubble_profile(
 /// The vapour in equilibrium with a stage's liquid, `y = K·x` normalised.
 pub(crate) fn equilibrium_vapour(liquid: &[f64], k: &[f64]) -> Result<Vec<f64>, SimError> {
     let amounts: Vec<f64> = liquid.iter().zip(k).map(|(x, k)| x * k).collect();
-    MoleFractions::from_amounts(&amounts)
-        .map(|y| y.fractions().to_vec())
+    MoleFractions::normalised(amounts)
+        .map(MoleFractions::into_fractions)
         .map_err(|e| {
             SimError::Numerical(format!(
                 "heat-balance cascade: a stage's equilibrium vapour has no valid composition \
@@ -5370,6 +5371,14 @@ fn sharp_split_molar_masses(
 /// fixed cost with no convergence arm — `flash_isothermal`'s argument.
 const FLASH_TEMPERATURE_HALVINGS: u32 = 64;
 
+/// How far apart the flash's vapour share and the heat's must read for a
+/// temperature to be known below or above their meeting [-]: some ten thousand
+/// times what rounding leaves in either.
+const FLASH_SHARE_CLEAR: f64 = 1e-11;
+/// Looks for that meeting before the halvings; past them they are given what
+/// was found.
+const FLASH_TEMPERATURE_LOOKS: u32 = 20;
+
 /// The share of a feed's MOLES that is vapour once it has flashed adiabatically
 /// at `pressure` [-], in `[0, 1]`.
 ///
@@ -5412,17 +5421,68 @@ fn adiabatic_flash_temperature(
     bubble: Kelvin,
     pressure: Pascal,
 ) -> Result<f64, SimError> {
-    let (mut low, mut high) = (bubble.value(), temperature.value());
-    for _ in 0..FLASH_TEMPERATURE_HALVINGS {
-        let middle = 0.5 * (low + high);
+    let bracket = (bubble.value(), temperature.value());
+    // What the flash boils less what the heat pays for, rising with the
+    // temperature.
+    let short = |t: f64| -> Result<f64, SimError> {
         let (flashed, paid_for) =
-            flash_energy_share(slate, thermo, feed, temperature, pressure, middle)?;
-        if flashed < paid_for {
-            low = middle;
-        } else {
-            high = middle;
+            flash_energy_share(slate, thermo, feed, temperature, pressure, t)?;
+        Ok(flashed - paid_for)
+    };
+    // Points clear of rounding on either side of the root, by regula falsi
+    // (Illinois) and a step out from where it closes; the halvings are the ones
+    // there always were, their bits too (`replay`).
+    let (mut low, mut high) = bracket;
+    let (mut at_low, mut at_high) = (short(low)?, short(high)?);
+    let (mut read_low, mut read_high) = (at_low, at_high);
+    let mut known = Known::NOTHING;
+    if at_low < -FLASH_SHARE_CLEAR && at_high > FLASH_SHARE_CLEAR {
+        let mut moved_low = None;
+        for _ in 0..FLASH_TEMPERATURE_LOOKS {
+            let secant = (low * at_high - high * at_low) / (at_high - at_low);
+            let middle = if secant > low && secant < high {
+                secant
+            } else {
+                0.5 * (low + high)
+            };
+            let at = short(middle)?;
+            if at.abs() <= FLASH_SHARE_CLEAR {
+                let reach = 4.0 * FLASH_SHARE_CLEAR * (high - low) / (read_high - read_low);
+                for t in [middle - reach, middle + reach] {
+                    if t > low && t < high {
+                        let at = short(t)?;
+                        if at < -FLASH_SHARE_CLEAR {
+                            low = t;
+                        } else if at > FLASH_SHARE_CLEAR {
+                            high = t;
+                        }
+                    }
+                }
+                break;
+            }
+            let is_low = at < 0.0;
+            if is_low {
+                (low, at_low, read_low) = (middle, at, at);
+            } else {
+                (high, at_high, read_high) = (middle, at, at);
+            }
+            if moved_low == Some(is_low) {
+                // The same end twice running: weigh the other one half.
+                if is_low {
+                    at_high *= 0.5;
+                } else {
+                    at_low *= 0.5;
+                }
+            }
+            moved_low = Some(is_low);
         }
+        known = Known::between(low, high);
     }
+    let (low, high) = try_bisect(bracket, FLASH_TEMPERATURE_HALVINGS, known, |t| {
+        let (flashed, paid_for) =
+            flash_energy_share(slate, thermo, feed, temperature, pressure, t)?;
+        Ok(flashed < paid_for)
+    })?;
     Ok(0.5 * (low + high))
 }
 
@@ -5470,6 +5530,50 @@ mod tests {
     use refinery_core::components::{Phase, PseudoComponent};
     use refinery_core::graph::{ColumnDraw, NodeId};
     use refinery_core::units::{JPerKgK, KgPerM3, KgPerMol, KgPerSec, P_ATM};
+
+    /// The feed's flash temperature to the bit against its 64 plain halvings,
+    /// from a hair above the bubble point to far above it.
+    #[test]
+    fn the_flash_temperature_is_the_plain_halvings_bits() {
+        let thermo = crate::TroutonThermo::new();
+        let slate = Slate::new(
+            [310.0, 390.0, 480.0, 590.0, 760.0]
+                .iter()
+                .enumerate()
+                .map(|(i, tb)| PseudoComponent {
+                    name: format!("cut{i}"),
+                    tb: Kelvin(*tb),
+                    molar_mass: refinery_core::units::KgPerMol(0.07 + 0.09 * i as f64),
+                    ..PseudoComponent::water()
+                })
+                .collect(),
+        )
+        .unwrap();
+        for i in 0..300_u32 {
+            let at = |step: f64| (f64::from(i) * step).fract();
+            let amounts: Vec<f64> = (0..5)
+                .map(|c| 0.02 + at(0.414_214 + 0.1 * c as f64))
+                .collect();
+            let feed = MoleFractions::from_amounts(&amounts).unwrap();
+            let pressure = Pascal(10f64.powf(4.0 + 1.8 * at(0.618_034)));
+            let bubble = bubble_temperature(&slate, &thermo, &feed, pressure, "a feed").unwrap();
+            let hot = Kelvin(bubble.value() + 10f64.powf(-6.0 + 8.3 * at(0.732_051)));
+            let (mut low, mut high) = (bubble.value(), hot.value());
+            for _ in 0..FLASH_TEMPERATURE_HALVINGS {
+                let middle = 0.5 * (low + high);
+                let (flashed, paid_for) =
+                    flash_energy_share(&slate, &thermo, &feed, hot, pressure, middle).unwrap();
+                if flashed < paid_for {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let found =
+                adiabatic_flash_temperature(&slate, &thermo, &feed, hot, bubble, pressure).unwrap();
+            assert_eq!(found.to_bits(), (0.5 * (low + high)).to_bits(), "case {i}");
+        }
+    }
 
     /// A drum whose gap jumps by `jump` [Pa] at `switch` [Pa]: below it the
     /// upper line, above it the lower, both of slope `slope` [Pa/Pa]; the

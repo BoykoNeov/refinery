@@ -9,6 +9,8 @@
 //!   the Newton Jacobian must stay finite. sqrt-law devices use the
 //!   regularization  x/sqrt(|x|+eps)  instead of  sign(x)·sqrt(|x|).
 
+use crate::replay::{bisect, Known, PAST_ROUNDING};
+
 /// Discharge coefficient of a leak orifice — the vena-contracta loss in
 /// `Q = Cd·A·√(2·dp/ρ)`.
 ///
@@ -614,6 +616,49 @@ pub fn check_opening_slope(drive: f64, full_open: f64) -> f64 {
     relief_opening_slope(drive, 0.0, full_open)
 }
 
+/// About where `fold_gas_valve`'s `g(s)` meets `s_total`, and how far from there
+/// its value is clear of rounding [Pa]; `None` where the numbers are too large
+/// or small for the bound on rounding to hold. Only a place to look: the
+/// bisection's answer does not depend on it (`replay`).
+///
+/// Unblended, `α_pipe·Q² = r·p₁·x_s·Y²` with `r = α_pipe/α_valve`: a cubic in
+/// `s` up to the choke and flat past it, so `g` is concave and Newton's method
+/// climbs to the root from `s_total/(1 + r)`, which is below it (`Y ≤ 1`).
+fn gas_valve_share_near(
+    alpha_pipe: f64,
+    alpha_valve: f64,
+    s_total: f64,
+    p_up: f64,
+    x_choke: f64,
+) -> Option<(f64, f64)> {
+    let ordinary = |v: f64| (1e-60..=1e60).contains(&v);
+    let ratio = alpha_pipe / alpha_valve;
+    // A pipe that loses nothing leaves the valve the whole drop: a root too.
+    if ![alpha_valve, s_total, p_up, x_choke]
+        .into_iter()
+        .all(ordinary)
+        || !(ratio == 0.0 || ordinary(ratio))
+    {
+        return None;
+    }
+    let choke = x_choke * p_up;
+    let mut s = s_total / (1.0 + ratio);
+    let mut slope = 1.0;
+    for _ in 0..12 {
+        let u = (s / choke).min(1.0);
+        let y = 1.0 - u / 3.0;
+        // d(u·Y²)/du = Y·(1 − u).
+        slope = 1.0 + ratio * y * (1.0 - u);
+        let step = (s_total - s - ratio * choke * u * y * y) / slope;
+        s += step;
+        // Newton squares its error: this step was the last that matters.
+        if step.abs() <= 1e-9 * s {
+            break;
+        }
+    }
+    Some((s, 2.0 * PAST_ROUNDING * s_total / slope))
+}
+
 /// Fold a gas valve into the pipe it discharges through, as ONE
 /// `QuadraticBranch` whose valve resistance is frozen at the current iterate.
 ///
@@ -668,15 +713,15 @@ pub fn fold_gas_valve(
     }
 
     let g = |s: f64| s + pipe.alpha * gas_valve_flow(valve.alpha, s, p_up, x_choke, blend).powi(2);
-    let (mut lo, mut hi) = (0.0f64, s_total);
-    for _ in 0..GAS_VALVE_BISECTIONS {
-        let mid = 0.5 * (lo + hi);
-        if g(mid) < s_total {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
+    // The fixed bisection's own bits, its far midpoints answered by comparison
+    // (`replay`).
+    let known = gas_valve_share_near(pipe.alpha, valve.alpha, s_total, p_up, x_choke)
+        .map_or(Known::NOTHING, |(guess, reach)| {
+            Known::round(guess, reach, s_total, g)
+        });
+    let (lo, hi) = bisect((0.0, s_total), GAS_VALVE_BISECTIONS, known, |s| {
+        g(s) < s_total
+    });
     let s = 0.5 * (lo + hi);
 
     let (x_s, y) = expansion(s / p_up, x_choke, blend);
@@ -1097,6 +1142,61 @@ pub fn fold_nozzle_valve(
 mod tests {
     use super::*;
     use approx::assert_relative_eq;
+
+    /// `fold_gas_valve` to the bit against the 60 halvings it is defined by,
+    /// each evaluated: valves far open to all but shut, deep choke to a sliver
+    /// of a drop, a head in the pipe, blended or not.
+    #[test]
+    fn the_folded_valve_is_the_plain_bisections_bits() {
+        let plain = |pipe: QuadraticBranch, valve: QuadraticBranch, dp: f64, p: f64, c: f64, w| {
+            let total = (dp - pipe.beta).abs();
+            let g = |s: f64| s + pipe.alpha * gas_valve_flow(valve.alpha, s, p, c, w).powi(2);
+            let (mut lo, mut hi) = (0.0, total);
+            for _ in 0..GAS_VALVE_BISECTIONS {
+                let mid = 0.5 * (lo + hi);
+                if g(mid) < total {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let s = 0.5 * (lo + hi);
+            let (x_s, y) = expansion(s / p, c, w);
+            let ratio = if x_s > 0.0 { s / (x_s * p) } else { 1.0 };
+            valve.alpha * ratio / (y * y) + pipe.alpha
+        };
+        let mut checked = 0;
+        for i in 0..40_000_u32 {
+            // Low-discrepancy points (Weyl) over the decades.
+            let at = |step: f64| (f64::from(i) * step).fract();
+            let pipe = QuadraticBranch {
+                alpha: if i % 97 == 0 {
+                    0.0
+                } else {
+                    10f64.powf(2.0 + 10.0 * at(0.618_034))
+                },
+                beta: if i % 3 == 0 {
+                    2e4 * (at(0.302_776) - 0.5)
+                } else {
+                    0.0
+                },
+            };
+            let valve = QuadraticBranch {
+                alpha: 10f64.powf(2.0 + 14.0 * at(0.414_214)),
+                beta: 0.0,
+            };
+            let p_up = 10f64.powf(4.0 + 3.5 * at(0.732_051));
+            let dp = p_up * 10f64.powf(-9.0 * at(0.236_068)) * if i % 2 == 0 { 1.0 } else { -1.0 };
+            let blend = if i % 5 == 0 { 0.1 } else { 0.0 };
+            let choke = 0.3 + 0.55 * at(0.645_751);
+            let folded = fold_gas_valve(pipe, valve, dp, p_up, choke, blend).alpha;
+            let expected = plain(pipe, valve, dp, p_up, choke, blend);
+            // In series the pipe's share is added first or last: the same sum.
+            assert_eq!(folded.to_bits(), expected.to_bits(), "case {i}");
+            checked += 1;
+        }
+        assert_eq!(checked, 40_000);
+    }
 
     /// **A valve whose stream stays liquid through it is the liquid fold, bit
     /// for bit** (M62.6b, docs/DESIGN.md §67.19): its drop never takes it under

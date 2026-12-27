@@ -44,6 +44,11 @@ impl MoleFractions {
     /// Normalizes the given molar amounts (or any quantity proportional to
     /// them). Errors on negative, non-finite, or all-zero input.
     pub fn from_amounts(amounts: &[f64]) -> Result<Self, SimError> {
+        Self::normalised(amounts.to_vec())
+    }
+
+    /// [`Self::from_amounts`] in the amounts' own storage.
+    pub(crate) fn normalised(mut amounts: Vec<f64>) -> Result<Self, SimError> {
         if amounts.iter().any(|n| !n.is_finite() || *n < 0.0) {
             return Err(SimError::Numerical(
                 "molar amounts must be finite and >= 0".into(),
@@ -53,9 +58,10 @@ impl MoleFractions {
         if total <= 0.0 {
             return Err(SimError::Numerical("molar amounts sum to zero".into()));
         }
-        Ok(Self {
-            fractions: amounts.iter().map(|n| n / total).collect(),
-        })
+        for n in &mut amounts {
+            *n /= total;
+        }
+        Ok(Self { fractions: amounts })
     }
 
     /// Mass fractions → mole fractions: `n_c ∝ w_c / M_c`.
@@ -91,7 +97,12 @@ impl MoleFractions {
             }
             amounts.push(w / molar_mass);
         }
-        Self::from_amounts(&amounts)
+        Self::normalised(amounts)
+    }
+
+    /// The fractions themselves.
+    pub(crate) fn into_fractions(self) -> Vec<f64> {
+        self.fractions
     }
 
     /// Mole fractions → mass fractions: `w_c ∝ n_c · M_c`. The inverse of

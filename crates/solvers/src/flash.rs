@@ -9,6 +9,8 @@
 //! Everything here is **molar**. The mass boundary is `molar::MoleFractions`,
 //! one layer out.
 
+use crate::line_flash::rachford_rice_sums;
+use crate::replay::{bisect, Known};
 use refinery_core::components::Slate;
 use refinery_core::error::SimError;
 use refinery_core::traits::ThermoModel;
@@ -91,8 +93,8 @@ pub fn flash_isothermal(
     }
     let z = feed.fractions();
     let mut k = Vec::with_capacity(slate.len());
-    for c in 0..slate.len() {
-        let kc = thermo.k_value(slate, c, temperature, pressure)?;
+    thermo.k_values(slate, temperature, pressure, &mut k)?;
+    for (c, &kc) in k.iter().enumerate() {
         // The K vector is where a bad number can actually enter, and it comes
         // from a trait impl that may live in another crate — which M7.1's
         // correction 3 is exactly about not trusting. A non-positive K makes
@@ -110,7 +112,6 @@ pub fn flash_isothermal(
                 ),
             });
         }
-        k.push(kc);
     }
 
     // f(β) = Σ z(K−1)/(1 + β(K−1)), non-increasing on [0, 1].
@@ -131,15 +132,12 @@ pub fn flash_isothermal(
         // Above the dew point: all vapour.
         1.0
     } else {
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        for _ in 0..BISECTION_STEPS {
-            let mid = 0.5 * (lo + hi);
-            if objective(mid) > 0.0 {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
+        // The halvings' own bits, the far ones answered by comparison
+        // (`replay`).
+        let known = split_near(z, &k);
+        let (lo, hi) = bisect((0.0, 1.0), BISECTION_STEPS, known, |mid| {
+            objective(mid) > 0.0
+        });
         0.5 * (lo + hi)
     };
 
@@ -172,12 +170,109 @@ pub fn flash_isothermal(
     })
 }
 
+/// Points on either side of Rachford–Rice's root in `(0, 1)`, where its sum is
+/// past zero by more than rounding could have made it: found by Newton's method
+/// kept in its bracket, then a step out to each side.
+///
+/// **Past rounding there, past it everywhere beyond**, though the bound itself
+/// moves: with `β` falling every positive term grows and every negative one
+/// shrinks, so the sum clears `c·Σ|term|` by more, and the other way likewise.
+/// Four times the bound on the sum (`rachford_rice_sums`) covers the terms'
+/// own rounding, the point's and the midpoint's.
+fn split_near(z: &[f64], k: &[f64]) -> Known {
+    let (mut below, mut above) = (0.0, 1.0);
+    let mut look = |beta: f64| {
+        let (value, slope, size) = rachford_rice_sums(z, k, beta);
+        let margin = (4 * z.len() + 16) as f64 * f64::EPSILON * size;
+        if value > margin {
+            below = beta.max(below);
+        } else if value < -margin {
+            above = beta.min(above);
+        }
+        (value, slope, margin, below, above)
+    };
+    let mut beta = 0.5;
+    let mut reach = 0.0;
+    for _ in 0..NEWTON_LOOKS {
+        let (value, slope, margin, below, above) = look(beta);
+        reach = 2.0 * margin / slope;
+        if value.abs() <= margin {
+            break;
+        }
+        let newton = beta + value / slope;
+        beta = if newton > below && newton < above {
+            newton
+        } else {
+            0.5 * (below + above)
+        };
+    }
+    look(beta - reach);
+    look(beta + reach);
+    Known::between(below, above)
+}
+
+/// Newton steps `split_near` may take; past them the bisection is given what
+/// they found.
+const NEWTON_LOOKS: u32 = 12;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{ConstantAlphaThermo, ConstantThermo};
     use refinery_core::components::{Phase, PseudoComponent, Slate};
     use refinery_core::units::{JPerKgK, JPerMol, KgPerM3, KgPerMol, P_ATM};
+
+    /// The vapour share to the bit against the plain halvings, over K-values
+    /// from far below one to far above, next to the bubble and dew points too.
+    #[test]
+    fn the_split_is_the_plain_halvings_bits() {
+        let mut split = 0;
+        for i in 0..20_000_u32 {
+            let at = |step: f64| (f64::from(i) * step).fract();
+            let n = 2 + (i % 11) as usize;
+            let slate = slate(n);
+            let spread = 10f64.powf(-3.0 + 3.7 * at(0.732_051));
+            let k: Vec<f64> = (0..n)
+                .map(|c| (spread * (at(0.618_034 + 0.1 * c as f64) * 8.0 - 4.0)).exp())
+                .collect();
+            let amounts: Vec<f64> = (0..n)
+                .map(|c| 1e-9 + at(0.414_214 + 0.07 * c as f64))
+                .collect();
+            let feed = MoleFractions::from_amounts(&amounts).unwrap();
+            let thermo = ConstantAlphaThermo::new(&slate, k.clone()).unwrap();
+            let sum = |beta: f64| -> f64 {
+                feed.fractions()
+                    .iter()
+                    .zip(&k)
+                    .map(|(z, k)| z * (k - 1.0) / (1.0 + beta * (k - 1.0)))
+                    .sum()
+            };
+            let expected = if sum(0.0) <= 0.0 {
+                0.0
+            } else if sum(1.0) >= 0.0 {
+                1.0
+            } else {
+                split += 1;
+                let (mut low, mut high) = (0.0, 1.0);
+                for _ in 0..BISECTION_STEPS {
+                    let middle = 0.5 * (low + high);
+                    if sum(middle) > 0.0 {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                0.5 * (low + high)
+            };
+            let found = flash_isothermal(&feed, &slate, &thermo, Kelvin(400.0), P_ATM).unwrap();
+            assert_eq!(
+                found.vapour_fraction.to_bits(),
+                expected.to_bits(),
+                "case {i}"
+            );
+        }
+        assert!(split > 5000, "{split}");
+    }
 
     fn slate(n: usize) -> Slate {
         Slate::new(

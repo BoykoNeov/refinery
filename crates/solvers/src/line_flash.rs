@@ -517,8 +517,8 @@ pub(crate) fn flash_on_the_line(
     }
     let z = feed.fractions();
     let mut k = Vec::with_capacity(slate.len());
-    for c in 0..slate.len() {
-        let kc = thermo.k_value(slate, c, temperature, pressure)?;
+    thermo.k_values(slate, temperature, pressure, &mut k)?;
+    for (c, &kc) in k.iter().enumerate() {
         if !kc.is_finite() || kc <= 0.0 {
             return Err(SimError::NonFiniteState {
                 location: format!(
@@ -531,7 +531,6 @@ pub(crate) fn flash_on_the_line(
                 ),
             });
         }
-        k.push(kc);
     }
     // Free water standing in the stream takes the three-state flash (M62.2,
     // docs/DESIGN.md §67.2); a dry stream, or a slate without free water, the
@@ -553,6 +552,68 @@ pub(crate) fn flash_on_the_line(
     })
 }
 
+/// Cuts whose Rachford–Rice terms are worked out together: two of the registers
+/// every x86-64 has, one of today's.
+const CUTS_AT_ONCE: usize = 4;
+
+/// One cut's term of Rachford–Rice at `beta`, `z(K−1)/(1 + β(K−1))`, and its
+/// share of the slope, `z(K−1)²/(1 + β(K−1))²`.
+#[inline(always)]
+fn rachford_rice_term(z: f64, k: f64, beta: f64) -> (f64, f64) {
+    let excess = k - 1.0;
+    let denominator = 1.0 + beta * excess;
+    let weighted = z * excess;
+    (
+        weighted / denominator,
+        weighted * excess / (denominator * denominator),
+    )
+}
+
+/// Rachford–Rice at `beta`: `f(β) = Σ z(K−1)/(1 + β(K−1))`, its slope's size
+/// `Σ z(K−1)²/(1 + β(K−1))²`, and `Σ|term|`, `n·ε` of which is all that rounding
+/// can leave in the first, the textbook bound on a recursive sum (Higham,
+/// *Accuracy and Stability of Numerical Algorithms*, 2nd ed., §4.2): a value
+/// inside it is a root to an f64.
+///
+/// The divisions are done a few cuts at a time, which the compiler does
+/// together; the sums run one by one in the cuts' order, so their bits do not
+/// know it.
+#[inline]
+pub(crate) fn rachford_rice_sums(z: &[f64], k: &[f64], beta: f64) -> (f64, f64, f64) {
+    let (mut value, mut slope, mut size) = (0.0, 0.0, 0.0);
+    let (z_groups, k_groups) = (z.chunks_exact(CUTS_AT_ONCE), k.chunks_exact(CUTS_AT_ONCE));
+    let (z_rest, k_rest) = (z_groups.remainder(), k_groups.remainder());
+    for (zs, ks) in z_groups.zip(k_groups) {
+        let mut excess = [0.0; CUTS_AT_ONCE];
+        let mut terms = [0.0; CUTS_AT_ONCE];
+        let mut slopes = [0.0; CUTS_AT_ONCE];
+        let mut denominators = [0.0; CUTS_AT_ONCE];
+        for i in 0..CUTS_AT_ONCE {
+            excess[i] = ks[i] - 1.0;
+            denominators[i] = 1.0 + beta * excess[i];
+            terms[i] = zs[i] * excess[i];
+        }
+        for i in 0..CUTS_AT_ONCE {
+            slopes[i] = terms[i] * excess[i] / (denominators[i] * denominators[i]);
+        }
+        for i in 0..CUTS_AT_ONCE {
+            terms[i] /= denominators[i];
+        }
+        for i in 0..CUTS_AT_ONCE {
+            value += terms[i];
+            slope += slopes[i];
+            size += terms[i].abs();
+        }
+    }
+    for (zc, kc) in z_rest.iter().zip(k_rest) {
+        let (term, steepness) = rachford_rice_term(*zc, *kc, beta);
+        value += term;
+        slope += steepness;
+        size += term.abs();
+    }
+    (value, slope, size)
+}
+
 /// Rachford–Rice's `β` for feed `z` at K-values `k`: `0` at or below the bubble
 /// point, `1` at or above the dew point, else the root of `f(β) = Σ z(K−1)/(1 +
 /// β(K−1))` by the safeguarded Newton search (`safeguarded_root`, begun at `start`).
@@ -563,32 +624,22 @@ pub(crate) fn rachford_rice(
     temperature: Kelvin,
     pressure: Pascal,
 ) -> Result<f64, SimError> {
-    // Rachford–Rice, f(β) = Σ z(K−1)/(1 + β(K−1)), and its slope.
-    let objective = |beta: f64| -> f64 {
-        z.iter()
-            .zip(k)
-            .map(|(zc, kc)| zc * (kc - 1.0) / (1.0 + beta * (kc - 1.0)))
-            .sum()
-    };
-    // `f`, its slope, and what rounding alone can leave in that sum:
-    // `n·ε·Σ|term|`, the textbook bound on a recursive sum (Higham, *Accuracy
-    // and Stability of Numerical Algorithms*, 2nd ed., §4.2). A value inside it
-    // is a root to an f64.
-    let at = |beta: f64| -> (f64, f64, f64) {
-        let (mut value, mut slope, mut size) = (0.0, 0.0, 0.0);
-        for (zc, kc) in z.iter().zip(k) {
-            let denominator = 1.0 + beta * (kc - 1.0);
-            let term = zc * (kc - 1.0) / denominator;
-            value += term;
-            slope += zc * (kc - 1.0) * (kc - 1.0) / (denominator * denominator);
-            size += term.abs();
-        }
+    let at = |beta: f64| {
+        let (value, slope, size) = rachford_rice_sums(z, k, beta);
         (value, -slope, z.len() as f64 * f64::EPSILON * size)
     };
-    if objective(0.0) <= 0.0 {
+    // At `β = 0` every denominator is one.
+    let at_bubble: f64 = z.iter().zip(k).map(|(zc, kc)| zc * (kc - 1.0)).sum();
+    let at_dew = || -> f64 {
+        z.iter()
+            .zip(k)
+            .map(|(zc, kc)| zc * (kc - 1.0) / (1.0 + (kc - 1.0)))
+            .sum()
+    };
+    if at_bubble <= 0.0 {
         // Below the bubble point, or every K = 1: all liquid (`flash_isothermal`).
         Ok(0.0)
-    } else if objective(1.0) >= 0.0 {
+    } else if at_dew() >= 0.0 {
         Ok(1.0)
     } else {
         safeguarded_root(at, (0.0, 1.0), start, temperature, pressure)
@@ -773,43 +824,21 @@ fn free_water_flash(
     }
     // Every drop of water is vapour: Rachford–Rice over the oil, with the water
     // a term of its own that never enters the liquid.
-    let oil_term = |c: usize, beta: f64| z[c] * (k[c] - 1.0) / (1.0 + beta * (k[c] - 1.0));
-    let objective = |beta: f64| -> f64 {
-        (0..n)
-            .filter(|&c| c != water)
-            .map(|c| oil_term(c, beta))
-            .sum::<f64>()
-            + water_feed / beta
+    let oil_only: Vec<f64> = (0..n)
+        .map(|c| if c == water { 0.0 } else { z[c] })
+        .collect();
+    let at = |beta: f64| -> (f64, f64, f64) {
+        let (value, slope, size) = rachford_rice_sums(&oil_only, k, beta);
+        (
+            value + water_feed / beta,
+            -slope - water_feed / (beta * beta),
+            n as f64 * f64::EPSILON * (size + water_feed / beta),
+        )
     };
-    let rounding = |beta: f64| -> f64 {
-        n as f64
-            * f64::EPSILON
-            * ((0..n)
-                .filter(|&c| c != water)
-                .map(|c| oil_term(c, beta).abs())
-                .sum::<f64>()
-                + water_feed / beta)
-    };
-    let slope = |beta: f64| -> f64 {
-        -(0..n)
-            .filter(|&c| c != water)
-            .map(|c| {
-                let denominator = 1.0 + beta * (k[c] - 1.0);
-                z[c] * (k[c] - 1.0) * (k[c] - 1.0) / (denominator * denominator)
-            })
-            .sum::<f64>()
-            - water_feed / (beta * beta)
-    };
-    let beta = if objective(1.0) >= 0.0 {
+    let beta = if at(1.0).0 >= 0.0 {
         1.0
     } else {
-        safeguarded_root(
-            |beta| (objective(beta), slope(beta), rounding(beta)),
-            (water_feed, 1.0),
-            None,
-            temperature,
-            pressure,
-        )?
+        safeguarded_root(at, (water_feed, 1.0), None, temperature, pressure)?
     };
     let mut liquid = vec![0.0; n];
     let mut vapour = vec![0.0; n];

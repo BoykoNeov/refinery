@@ -35717,3 +35717,61 @@ evaporating oil into the hydrogen; and the crude unit's upsets barely reach it, 
 the feed furnace's outlet loop stands between. The numbers, the draft and the probe:
 `tools/steptime/prototypes/m92_5/`. The crude unit's flare takes the loop's vent, which
 §88.5's plant could not do.
+
+## 90. The same bits, sooner (2026-12-27)
+
+Asked for: the plants' and the tests' running time. Profiled first (perf, six
+plants); **no answer moves**: every plant's fingerprint is the one before.
+
+- **A fixed bisection replayed** (`replay.rs`). A gas valve folded into its pipe
+  (`fold_gas_valve`, 39 % of a mixed plant's tick on the game solver), a tray's
+  liquid (`liquid_off_tray`), a flooded tray's cut (`capped_drop`), a weir's
+  chord, a feed's flash and its temperature each halved a bracket 60 or 64 times
+  and evaluated the whole correlation at each. Newton's method or a secant now
+  finds two points either side of the root, **each read past it by more than
+  rounding can explain**; the same halvings are then run, a midpoint outside the
+  two answered by comparison and only the last few evaluated. The functions rise
+  (or fall) throughout, so a midpoint beyond a known point cannot have read
+  otherwise: the same midpoints, the same sides, the same bits. A poor guess
+  costs evaluations, never the answer. The fixed count stays the definition, for
+  the reasons `GAS_VALVE_BISECTIONS` gives.
+- **A tray's liquid reads only what moves with it**: the weir's crest and the
+  apron's loss. Each halving had rated the whole tray, flood and weeping included.
+- **A holding column's Jacobian keeps the other stages' rows.** Each of its
+  columns moves one unknown, and a stage's K-values and latent heats are its
+  temperature's alone; every column had worked out every stage's again. It also
+  stops at the residual, and the component sweeps (Thomas) run all cuts at once.
+- **`ThermoModel::k_values`**, a stage's whole row in one call: provided on the
+  trait as `k_value` cut by cut; `TroutonThermo`'s checks the state once.
+- **Rachford–Rice** divides four cuts together and sums them in their order; the
+  free-water form reads its sum, slope and rounding in one pass, not three.
+- **`corpus --jobs N --baseline`** starts the plants that took longest there
+  first, so none is left running alone at the end.
+
+| 1 000 ticks, release, before → after | game solver | Newton |
+|---|---|---|
+| `crude_unit_overhead` | 4.6 → 1.8 s | 4.6 → 1.8 s |
+| `crude_unit_hydrocracker` | 6.2 → 2.6 s | 5.7 → 2.3 s |
+| `hydrocracker_mixed` | 54 → 35 s | 10.8 → 10.2 s |
+| `hydrocracker_mixed_hot_gas` | 131 → 80 s | 10.4 → 9.8 s |
+| all 81 plants, their times added | 233 → 149 s | 55 → 42 s |
+
+Four cores, both corpora at once with two jobs each, so compare the pairs and not
+the numbers with other sections'.
+
+**Tried and left**: a tick's memo for the gas-and-liquid flash, as §74.1 gives the
+oil's (one question in eight is asked again, too few to pay); fewer codegen units
+for the test build (no faster).
+
+**Checked**: the full tier, 1 644 passed; every plant byte-identical, at 6 000 ticks on
+both solvers. Unit tests hold each search to the plain halvings' bits over thousands of
+cases (40 000 for the valve). The tests' own time, 305 of the scenario suite's timed
+both ways on four busy cores: 1 813 → 664 s; the whole tier 11 minutes there.
+**Mutations**: thirteen, twelve caught (a known point not checked against rounding, the
+halvings stopped early, the moved stage's rows kept, every stage at the top's pressure,
+the sweep's row above forgotten, a cut dropped, `C/R` an ulp off). The other, Rachford–Rice's
+rounding read off the signed sum, moves only when a search stops, and nothing noticed.
+
+**What is left**: on a mixed plant the flash itself, its rounds and its
+Rachford–Rice (B81); on a boiling one the line flash's.
+

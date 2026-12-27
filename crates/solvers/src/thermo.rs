@@ -283,6 +283,38 @@ impl ThermoModel for TroutonThermo {
         Ok(k)
     }
 
+    /// `k_value` for every cut, the state checked once and what the cuts share
+    /// worked out once: `C/R` is the same division for each.
+    fn k_values(
+        &self,
+        slate: &Slate,
+        temperature: Kelvin,
+        pressure: Pascal,
+        values: &mut Vec<f64>,
+    ) -> Result<(), SimError> {
+        values.clear();
+        if slate.is_empty() {
+            return Ok(());
+        }
+        check_state(slate, 0, temperature, pressure, "trouton")?;
+        let trouton = self.trouton_constant / R_GAS;
+        for component in 0..slate.len() {
+            let cut = slate.get(component);
+            let saturation = if cut.free_water || cut.dh_vap.is_some() {
+                self.saturation_pressure(slate, component, temperature)
+            } else {
+                P_ATM.value() * (trouton * (1.0 - cut.tb.value() / temperature.value())).exp()
+            };
+            let k = saturation / pressure.value();
+            if !k.is_finite() {
+                // `k_value` words the refusal.
+                self.k_value(slate, component, temperature, pressure)?;
+            }
+            values.push(k);
+        }
+        Ok(())
+    }
+
     /// Trouton's rule: `Δh_vap = C·tb` [J/mol].
     ///
     /// **`temperature` is ignored, and that is a consistency requirement rather
@@ -776,6 +808,46 @@ mod tests {
             .k_value(&slate, 0, Kelvin(380.0), P_ATM * 5.0)
             .unwrap();
         approx::assert_relative_eq!(at_five_atm * 5.0, at_one_atm, max_relative = 1e-12);
+    }
+
+    /// The whole row is each cut's own `k_value` to the bit, water's curve and a
+    /// declared latent heat among them, and refuses what it refuses.
+    #[test]
+    fn the_row_of_k_values_is_each_cuts_own_bits() {
+        let mut cuts: Vec<PseudoComponent> = [320.0, 450.0, 610.0, 890.0]
+            .iter()
+            .map(|tb| slate_with_tbs(&[*tb]).get(0).clone())
+            .collect();
+        for (i, cut) in cuts.iter_mut().enumerate() {
+            cut.name = format!("cut{i}");
+        }
+        cuts[1].dh_vap = Some(JPerMol(41_000.0));
+        cuts[2].free_water = true;
+        let slate = Slate::new(cuts).expect("a valid slate");
+        let model = TroutonThermo::new();
+        let mut row = vec![7.0];
+        for i in 0..500 {
+            let (t, p) = (
+                Kelvin(60.0 + 3.7 * f64::from(i)),
+                Pascal(2e3 * 1.02f64.powi(i)),
+            );
+            model.k_values(&slate, t, p, &mut row).expect("a row");
+            assert_eq!(row.len(), slate.len());
+            for (c, k) in row.iter().enumerate() {
+                let own = model.k_value(&slate, c, t, p).expect("a K");
+                assert_eq!(k.to_bits(), own.to_bits(), "cut {c} at {t:?}, {p:?}");
+            }
+        }
+        for (t, p) in [
+            (-1.0, 1e5),
+            (f64::NAN, 1e5),
+            (300.0, 0.0),
+            (300.0, f64::NAN),
+        ] {
+            assert!(model
+                .k_values(&slate, Kelvin(t), Pascal(p), &mut row)
+                .is_err());
+        }
     }
 
     /// The states a K-value is refused at, rather than answered wrongly (rule 5).

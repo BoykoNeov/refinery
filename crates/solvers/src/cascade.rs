@@ -1636,6 +1636,19 @@ pub(crate) fn mixture_dh_vap(
     for (c, x) in fractions.iter().enumerate() {
         total += x * thermo.dh_vap(slate, c, temperature)?.value();
     }
+    checked_mixture_dh_vap(total)
+}
+
+/// [`mixture_dh_vap`] of latent heats already read, one a cut [J/mol].
+pub(crate) fn mixture_of_dh_vap(fractions: &[f64], dh_vap: &[f64]) -> Result<f64, SimError> {
+    let mut total = 0.0;
+    for (x, latent) in fractions.iter().zip(dh_vap) {
+        total += x * latent;
+    }
+    checked_mixture_dh_vap(total)
+}
+
+fn checked_mixture_dh_vap(total: f64) -> Result<f64, SimError> {
     if !total.is_finite() || total <= 0.0 {
         return Err(SimError::Numerical(format!(
             "stage cascade: a mixture's heat of vaporization came out as {total:.4e} J/mol"

@@ -543,6 +543,29 @@ pub trait ThermoModel: Send {
         pressure: Pascal,
     ) -> Result<f64, SimError>;
 
+    /// Every component's `k_value` [-] at one state, in slate order, into
+    /// `values` (cleared first).
+    ///
+    /// **A model may work them out together, never differently**: the answers
+    /// are `k_value`'s to the bit, for a caller that wants the whole row — a
+    /// stage's or a flash's, asked for hundreds of times a tick.
+    ///
+    /// # Errors
+    /// The first component's that `k_value` refuses.
+    fn k_values(
+        &self,
+        slate: &Slate,
+        temperature: Kelvin,
+        pressure: Pascal,
+        values: &mut Vec<f64>,
+    ) -> Result<(), SimError> {
+        values.clear();
+        for component in 0..slate.len() {
+            values.push(self.k_value(slate, component, temperature, pressure)?);
+        }
+        Ok(())
+    }
+
     /// The heat of vaporization of one component [J/mol] — the latent heat a
     /// condenser removes and a reboiler supplies.
     ///

@@ -29,6 +29,7 @@
 //! - **[B]** Bolles, *AIChE J.* 22 (1976) 153–158: multipass flow distribution.
 
 use crate::cascade::Flows;
+use crate::replay::{bisect, Known, PAST_ROUNDING};
 use refinery_core::components::{Phase, Slate};
 use refinery_core::graph::{CascadeSpec, ColumnSteel, TraySection};
 use refinery_core::traits::TrayHydraulics;
@@ -139,6 +140,23 @@ impl TrayGeometry {
             passes: section.passes,
         }
     }
+
+    /// Francis's weir crest [mm of liquid] at a pass's liquid [kg/s] of density
+    /// `rho_l` [kg/m³]: h_ow = 750·(L_w/(ρL·l_w))^(2/3) mm ([S] eq. 11.85).
+    #[inline]
+    fn weir_crest_mm(&self, pass_liquid: f64, rho_l: f64) -> f64 {
+        750.0 * (pass_liquid / (rho_l * self.weir_length.value())).powf(2.0 / 3.0)
+    }
+
+    /// The head lost under the apron [mm of liquid], likewise:
+    /// h_dc = 166·(L_wd/(ρL·A_m))² mm, A_m the smaller of the clearance's area
+    /// and the downcomer's (Cicalese et al. 1947; [S] eq. 11.92).
+    #[inline]
+    fn apron_loss_mm(&self, pass_liquid: f64, rho_l: f64) -> f64 {
+        let apron =
+            (self.clearance.value() * self.weir_length.value()).min(self.downcomer_area.value());
+        166.0 * (pass_liquid / (rho_l * apron)).powi(2)
+    }
 }
 
 /// A section's areas [m²]: the column's, its trays' whole downcomer area
@@ -161,6 +179,15 @@ impl SectionAreas {
             active: column - 2.0 * downcomer,
         }
     }
+
+    /// [`tray_liquid`]'s mass [kg]: the weir, the crest over it and the
+    /// downcomers' backup [m of liquid] at density `rho_l` [kg/m³].
+    #[inline]
+    fn liquid(&self, weir: f64, crest: f64, backup: f64, rho_l: f64) -> f64 {
+        let deck = self.active * (weir + crest);
+        let downcomers = self.downcomer * backup;
+        rho_l * (deck + downcomers)
+    }
 }
 
 /// The chord of a circular segment holding `share` of the circle's area, over
@@ -170,15 +197,24 @@ impl SectionAreas {
 /// 0.727 at 10 %, 0.764 at 12 % — Sinnott's Fig. 11.31 reads 0.73 and 0.76;
 /// Nutter's tables to their four places ([L] Tables 10-52–10-53).
 fn chord_of_segment(share: f64) -> f64 {
-    let (mut low, mut high) = (0.0_f64, std::f64::consts::PI);
-    for _ in 0..60 {
-        let angle = 0.5 * (low + high);
-        if (angle - angle.sin()) / std::f64::consts::TAU < share {
-            low = angle;
-        } else {
-            high = angle;
+    let area = |angle: f64| (angle - angle.sin()) / std::f64::consts::TAU;
+    // Near the root by Newton's method from a half circle, where `θ − sin θ` is
+    // steepest; the bisection's bits do not depend on it (`replay`). `θ` and its
+    // sine cancel as `θ` shrinks, past what `replay` allows for, so a sliver of
+    // a segment is bisected outright.
+    let known = if (0.01..=0.45).contains(&share) {
+        let mut angle = std::f64::consts::PI;
+        for _ in 0..8 {
+            let (sin, cos) = angle.sin_cos();
+            angle -= (angle - sin - share * std::f64::consts::TAU) / (1.0 - cos);
         }
-    }
+        Known::round(angle, 1e-12, share, area)
+    } else {
+        Known::NOTHING
+    };
+    let (low, high) = bisect((0.0, std::f64::consts::PI), 60, known, |angle| {
+        area(angle) < share
+    });
     (0.25 * (low + high)).sin()
 }
 
@@ -271,6 +307,28 @@ impl SieveTray {
     }
 }
 
+/// The residual head times the liquid's density [mm·kg/m³] ([S] eq. 11.89).
+const RESIDUAL_MM_DENSITY: f64 = 12.5e3;
+
+/// The dry plate's head [mm of liquid] at a hole velocity [m/s] and the two
+/// densities [kg/m³] ([S] eq. 11.88).
+#[inline]
+fn dry_plate_mm(geometry: &TrayGeometry, hole_velocity: f64, rho_v: f64, rho_l: f64) -> f64 {
+    51.0 * (hole_velocity / geometry.orifice_coefficient).powi(2) * rho_v / rho_l
+}
+
+/// The tray's whole head from its parts ([S] eq. 11.90), any one unit.
+#[inline]
+fn tray_head_mm(dry: f64, weir: f64, crest: f64, residual: f64) -> f64 {
+    dry + weir + crest + residual
+}
+
+/// The downcomer's backup from its parts ([S] eq. 11.91), any one unit.
+#[inline]
+fn backup_head_mm(weir: f64, crest: f64, total: f64, apron: f64) -> f64 {
+    weir + crest + total + apron
+}
+
 /// One tray's hydraulics at its loads (§78.4.1). Every denominator is bounded
 /// away from zero by the loads' own contract (densities, surface tension > 0,
 /// liquid denser than vapour) and the loader's (every length > 0), so the
@@ -304,29 +362,23 @@ pub fn sieve_tray(geometry: &TrayGeometry, load: &TrayLoad) -> SieveTray {
     let weir_mm = geometry.weir_height.value() * 1000.0;
     let hole_mm = geometry.hole_diameter.value() * 1000.0;
     let pass_liquid = liquid / passes;
-    // Francis weir crest: h_ow = 750·(L_w/(ρL·l_w))^(2/3) mm ([S] eq. 11.85).
-    let crest_mm = 750.0 * (pass_liquid / (rho_l * geometry.weir_length.value())).powf(2.0 / 3.0);
+    let crest_mm = geometry.weir_crest_mm(pass_liquid, rho_l);
     // Weep point (Eduljee 1959): u_h,min = (K2 − 0.90·(25.4 − d_h))/√ρV
     // ([S] eq. 11.84), K2 Ogboja & Kuye's fit of [S] Fig. 11.30,
     // 23.48 + 1.66·ln(h_w + h_ow), mm ([S22] eq. 67).
     let k2 = 23.48 + 1.66 * (weir_mm + crest_mm).ln();
     let weep_velocity = (k2 - 0.90 * (25.4 - hole_mm)) / rho_v.sqrt();
     // Dry plate: h_d = 51·(u_h/C0)²·ρV/ρL mm ([S] eq. 11.88).
-    let dry_mm = 51.0 * (hole_velocity / geometry.orifice_coefficient).powi(2) * rho_v / rho_l;
+    let dry_mm = dry_plate_mm(geometry, hole_velocity, rho_v, rho_l);
     // Residual head: h_r = 12.5e3/ρL mm (Hunt et al. 1955; [S] eq. 11.89).
-    let residual_mm = 12.5e3 / rho_l;
+    let residual_mm = RESIDUAL_MM_DENSITY / rho_l;
     // The tray's whole head: h_t = h_d + (h_w + h_ow) + h_r ([S] eq. 11.90).
-    let total_mm = dry_mm + weir_mm + crest_mm + residual_mm;
-    // Under the apron: h_dc = 166·(L_wd/(ρL·A_m))² mm, A_m the smaller of the
-    // clearance's area and the downcomer's (Cicalese et al. 1947; [S]
-    // eq. 11.92).
-    let apron = (geometry.clearance.value() * geometry.weir_length.value())
-        .min(geometry.downcomer_area.value());
-    let downcomer_mm = 166.0 * (pass_liquid / (rho_l * apron)).powi(2);
+    let total_mm = tray_head_mm(dry_mm, weir_mm, crest_mm, residual_mm);
+    let downcomer_mm = geometry.apron_loss_mm(pass_liquid, rho_l);
     // The downcomer's backup: h_b = (h_w + h_ow) + h_t + h_dc ([S] eq. 11.91),
     // flooded past (TS + h_w)/2 — the froth in it at half the liquid's density
     // ([P] eqs. 14-92–14-93).
-    let backup_mm = weir_mm + crest_mm + total_mm + downcomer_mm;
+    let backup_mm = backup_head_mm(weir_mm, crest_mm, total_mm, downcomer_mm);
     let mm = |head: f64| Meter(head / 1000.0);
     SieveTray {
         flow_parameter,
@@ -354,9 +406,12 @@ pub fn sieve_tray(geometry: &TrayGeometry, load: &TrayLoad) -> SieveTray {
 /// out. On a flooded tray the heads read past their limits, and so does this.
 pub fn tray_liquid(section: &TraySection, tray: &SieveTray, liquid_density: KgPerM3) -> Kg {
     let areas = SectionAreas::of(section);
-    let deck = areas.active * (section.weir_height.value() + tray.weir_crest.value());
-    let downcomers = areas.downcomer * tray.backup.value();
-    Kg(liquid_density.value() * (deck + downcomers))
+    Kg(areas.liquid(
+        section.weir_height.value(),
+        tray.weir_crest.value(),
+        tray.backup.value(),
+        liquid_density.value(),
+    ))
 }
 
 /// Bisection steps on a flooded tray's vapour in [`capped_drop`]: 2^-60 of its
@@ -390,16 +445,30 @@ pub fn capped_drop(geometry: &TrayGeometry, load: &TrayLoad) -> Pascal {
     if flood <= 1.0 {
         return drop;
     }
-    // `low` at or under flood, `high` past it.
-    let (mut low, mut high) = (0.0, 1.0);
-    for _ in 0..CAP_BISECTIONS {
-        let middle = 0.5 * (low + high);
-        if at(middle).0 > 1.0 {
-            high = middle;
-        } else {
-            low = middle;
+    // Near flood by the secant method on the logarithms, nearly a straight line;
+    // the bisection's bits do not depend on it (`replay`).
+    let ln_flood = |ln_share: f64| at(ln_share.exp()).0.ln();
+    let (mut before, mut ln_before) = (0.0, flood.ln());
+    let mut ln_share = -ln_before;
+    for _ in 0..8 {
+        let ln_now = ln_flood(ln_share);
+        let step = -ln_now * (ln_share - before) / (ln_now - ln_before);
+        if !step.is_finite() {
+            break;
+        }
+        (before, ln_before) = (ln_share, ln_now);
+        ln_share += step;
+        if step.abs() <= 1e-9 {
+            break;
         }
     }
+    let share = ln_share.exp();
+    let known = Known::round(share, 4.0 * PAST_ROUNDING * share, 1.0, |share| at(share).0);
+    // `low` at or under flood, the bracket's top past it.
+    let (low, _) = bisect((0.0, 1.0), CAP_BISECTIONS, known, |share| {
+        let past = at(share).0 > 1.0;
+        !past
+    });
     at(low).1
 }
 
@@ -779,21 +848,28 @@ pub(crate) fn liquid_off_tray(
     vapour: KgPerSec,
     vapour_density: KgPerM3,
 ) -> Result<KgPerSec, SimError> {
-    let liquid_density = KgPerM3(liquid_density(slate, liquid, temperature.value()));
-    let surface_tension = NewtonPerMeter(surface_tension(slate, liquid, temperature.value()));
+    let rho_l = liquid_density(slate, liquid, temperature.value());
+    let rho_v = vapour_density.value();
     let geometry = TrayGeometry::of(section);
+    let areas = SectionAreas::of(section);
+    // `tray_liquid` of `sieve_tray` at a load, to the bit: of the heads they
+    // read, only the crest and the apron's loss move with the liquid.
+    let passes = f64::from(geometry.passes);
+    let weir_mm = geometry.weir_height.value() * 1000.0;
+    let hole_velocity = vapour.value() / rho_v / geometry.hole_area.value();
+    let dry_mm = dry_plate_mm(&geometry, hole_velocity, rho_v, rho_l);
+    let residual_mm = RESIDUAL_MM_DENSITY / rho_l;
     let holds = |load: f64| {
-        let tray = sieve_tray(
-            &geometry,
-            &TrayLoad {
-                vapour,
-                vapour_density,
-                liquid: KgPerSec(load),
-                liquid_density,
-                surface_tension,
-            },
-        );
-        tray_liquid(section, &tray, liquid_density).value()
+        let crest_mm = geometry.weir_crest_mm(load / passes, rho_l);
+        let total_mm = tray_head_mm(dry_mm, weir_mm, crest_mm, residual_mm);
+        let apron_mm = geometry.apron_loss_mm(load / passes, rho_l);
+        let backup_mm = backup_head_mm(weir_mm, crest_mm, total_mm, apron_mm);
+        areas.liquid(
+            section.weir_height.value(),
+            crest_mm / 1000.0,
+            backup_mm / 1000.0,
+            rho_l,
+        )
     };
     let target = held.value();
     if !target.is_finite() {
@@ -801,12 +877,37 @@ pub(crate) fn liquid_off_tray(
             "a tray holds {target} kg (docs/DESIGN.md §79.2)."
         )));
     }
-    if target <= holds(0.0) {
+    let at_rest = holds(0.0);
+    if target <= at_rest {
         return Ok(KgPerSec(0.0));
     }
+    // Near the root, to spare most of the evaluations below; their answer does
+    // not depend on it (`replay`). The liquid held over the unloaded tray's is
+    // `b·v + c·v³` in `v = load^(2/3)`, the crest's share and the apron's: convex
+    // in `v`, so Newton's method comes down to the root from above it.
+    let per_mm = rho_l / 1000.0;
+    let b = per_mm
+        * (areas.active + 2.0 * areas.downcomer)
+        * geometry.weir_crest_mm(1.0 / passes, rho_l);
+    let c = per_mm * areas.downcomer * geometry.apron_loss_mm(1.0 / passes, rho_l);
+    let over = target - at_rest;
+    let mut v = (over / b).min((over / c).cbrt());
+    let mut slope = b;
+    for _ in 0..12 {
+        slope = b + 3.0 * c * v * v;
+        let step = ((b + c * v * v) * v - over) / slope;
+        v -= step;
+        if step.abs() <= 1e-9 * v {
+            break;
+        }
+    }
+    // d(load)/dv = 1.5·√v.
+    let reach = 2.0 * PAST_ROUNDING * target / slope * 1.5 * v.sqrt();
+    let known = Known::round(v * v.sqrt(), reach, target, holds);
+    let is_below = |load: f64| holds(load) < target;
     let mut top = 1.0;
     let mut doublings = 0;
-    while holds(top) < target {
+    while known.below(top, is_below) {
         top *= 2.0;
         doublings += 1;
         if doublings > LIQUID_DOUBLINGS {
@@ -816,15 +917,7 @@ pub(crate) fn liquid_off_tray(
             )));
         }
     }
-    let mut bottom = 0.0;
-    for _ in 0..LIQUID_BISECTIONS {
-        let middle = 0.5 * (bottom + top);
-        if holds(middle) < target {
-            bottom = middle;
-        } else {
-            top = middle;
-        }
-    }
+    let (bottom, top) = bisect((0.0, top), LIQUID_BISECTIONS, known, is_below);
     Ok(KgPerSec(0.5 * (bottom + top)))
 }
 
@@ -1023,6 +1116,103 @@ fn check_geometry(section: &TraySection) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chord, a tray's liquid and a flooded tray's cut drop to the bit
+    /// against the plain halvings each is defined by.
+    #[test]
+    fn the_trays_searches_are_the_plain_bisections_bits() {
+        let halve = |(mut low, mut high): (f64, f64), below: &dyn Fn(f64) -> bool| {
+            for _ in 0..60 {
+                let middle = 0.5 * (low + high);
+                if below(middle) {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            (low, high)
+        };
+        for i in 1..2000 {
+            let share = f64::from(i) * 0.000_25;
+            let (low, high) = halve((0.0, std::f64::consts::PI), &|angle| {
+                (angle - angle.sin()) / std::f64::consts::TAU < share
+            });
+            let chord = (0.25 * (low + high)).sin();
+            assert_eq!(
+                chord_of_segment(share).to_bits(),
+                chord.to_bits(),
+                "{share}"
+            );
+        }
+        let slate = Slate::new(vec![refinery_core::components::PseudoComponent {
+            density: Some(KgPerM3(780.0)),
+            ..refinery_core::components::PseudoComponent::water()
+        }])
+        .unwrap();
+        let (mut flooded, mut loaded) = (0, 0);
+        for i in 0..4000_u32 {
+            let at = |step: f64| (f64::from(i) * step).fract();
+            let section = section(1 + i % 4);
+            let geometry = TrayGeometry::of(&section);
+            let mut load = load(120.0 * at(0.618_034), 0.0);
+            let temperature = Kelvin(320.0 + 250.0 * at(0.302_776));
+            load.liquid_density = KgPerM3(liquid_density(&slate, &[1.0], temperature.value()));
+            load.surface_tension =
+                NewtonPerMeter(surface_tension(&slate, &[1.0], temperature.value()));
+            let holds = |liquid: f64| {
+                let load = TrayLoad {
+                    liquid: KgPerSec(liquid),
+                    ..load
+                };
+                tray_liquid(&section, &sieve_tray(&geometry, &load), load.liquid_density).value()
+            };
+            let held = holds(0.0) * (1.0 + 10f64.powf(-12.0 + 13.0 * at(0.414_214)));
+            let mut top = 1.0;
+            while holds(top) < held {
+                top *= 2.0;
+            }
+            let (low, high) = halve((0.0, top), &|liquid| holds(liquid) < held);
+            let expected = if held <= holds(0.0) {
+                0.0
+            } else {
+                loaded += 1;
+                0.5 * (low + high)
+            };
+            let off = liquid_off_tray(
+                &slate,
+                &section,
+                Kg(held),
+                &[1.0],
+                temperature,
+                load.vapour,
+                load.vapour_density,
+            )
+            .unwrap();
+            assert_eq!(off.value().to_bits(), expected.to_bits(), "case {i}");
+
+            load.liquid = off;
+            let flood = |share: f64| {
+                let cut = TrayLoad {
+                    vapour: KgPerSec(load.vapour.value() * share),
+                    ..load
+                };
+                let tray = sieve_tray(&geometry, &cut);
+                (
+                    tray.net_velocity.value() / tray.flood_velocity.value(),
+                    tray.pressure_drop.value(),
+                )
+            };
+            let expected = if flood(1.0).0 <= 1.0 {
+                flood(1.0).1
+            } else {
+                flooded += 1;
+                flood(halve((0.0, 1.0), &|share| flood(share).0 <= 1.0).0).1
+            };
+            let drop = capped_drop(&geometry, &load).value();
+            assert_eq!(drop.to_bits(), expected.to_bits(), "case {i}");
+        }
+        assert!(flooded > 100 && loaded > 1000, "{flooded} {loaded}");
+    }
 
     fn section(passes: u32) -> TraySection {
         TraySection {

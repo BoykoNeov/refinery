@@ -48,6 +48,8 @@
 //! whatever the Newton tolerance (the column's books: feed − products =
 //! what it came to hold).
 
+use std::borrow::Cow;
+
 use refinery_core::components::{Composition, Slate};
 use refinery_core::error::SimError;
 use refinery_core::graph::{CascadeSpec, ColumnHoldup, HoldupState};
@@ -55,7 +57,7 @@ use refinery_core::traits::{HoldupReading, LevelLimit, SlopVessel, ThermoModel};
 use refinery_core::units::{Kelvin, Kg, KgPerSec, Pascal, Watt};
 
 use crate::bubble::bubble_temperature_unnormalized;
-use crate::cascade::{mixture_dh_vap, CascadePlan, DrawLocation, Flows};
+use crate::cascade::{mixture_of_dh_vap, CascadePlan, DrawLocation, Flows};
 use crate::column_newton::solve_dense;
 use crate::heat_balance::{equilibrium_vapour, liquid_enthalpy};
 use crate::molar::MoleFractions;
@@ -272,12 +274,44 @@ struct Evaluation {
     liquid: Vec<Vec<f64>>,
     drum_liquid: Vec<f64>,
     k: Vec<Vec<f64>>,
+    /// Each stage's cuts' latent heats at its temperature [J/mol].
+    dh_vap: Vec<Vec<f64>>,
     flows: Flows,
     drum_temperature: Kelvin,
     condenser_duty: f64,
     /// What the vent took past the top stage's vapour, off the drum [mol/s],
     /// and the top vapour's molar enthalpy [J/mol] (M75.3, §80.5).
     flashed: f64,
+    top_vapour_enthalpy: f64,
+}
+
+/// The two rows a stage's temperature alone decides, its cuts' K-values [-] and
+/// latent heats [J/mol]: read again from another evaluation where that
+/// temperature stands (`ColumnStep::residual_with`), else worked out.
+struct StageRows<'a> {
+    k: Cow<'a, [f64]>,
+    dh_vap: Cow<'a, [f64]>,
+}
+
+/// An evaluation as far as its residual, all a Jacobian's column needs.
+struct Residual<'a> {
+    residual: Vec<f64>,
+    x: Vec<Vec<f64>>,
+    x_drum: Vec<f64>,
+    liquid: Vec<Vec<f64>>,
+    drum_liquid: Vec<f64>,
+    rows: Vec<StageRows<'a>>,
+    liquid_in: Vec<f64>,
+    down: Vec<f64>,
+    held_next: Vec<f64>,
+    drum_held: f64,
+    drum_next: f64,
+    into: Vec<f64>,
+    out: Vec<f64>,
+    into_drum: f64,
+    flashed: f64,
+    drum_temperature: Kelvin,
+    reflux_enthalpy: f64,
     top_vapour_enthalpy: f64,
 }
 
@@ -418,7 +452,7 @@ impl ColumnStep<'_> {
                 return Err(self.unconverged(&evaluation, iterations));
             }
             iterations += 1;
-            let jacobian = self.jacobian(&u, &evaluation.residual, amounts, drum, set)?;
+            let jacobian = self.jacobian(&u, &evaluation, amounts, drum, set)?;
             let negated: Vec<f64> = evaluation.residual.iter().map(|r| -r).collect();
             let Some(mut delta) = solve_dense(jacobian, negated) else {
                 return Err(self.unconverged(&evaluation, iterations));
@@ -794,21 +828,71 @@ impl ColumnStep<'_> {
         drum: &[f64],
         set: &SetFlows,
     ) -> Result<Evaluation, SimError> {
-        self.evaluate_with(u, amounts, drum, set, 0.0)
+        let n = self.plan.stages;
+        let dt = self.holdup.tick.value();
+        let at = self.residual_with(u, amounts, drum, set, 0.0, None)?;
+        let amounts_next =
+            at.x.iter()
+                .zip(&at.held_next)
+                .map(|(row, h)| row.iter().map(|v| v * h).collect())
+                .collect();
+        let drum_amounts = at.x_drum.iter().map(|v| v * at.drum_next).collect();
+        // The condenser takes what the top vapour brings less what leaves the
+        // drum and what its liquid comes to hold. The drum's flash leaves as
+        // the top's vapour, its latent heat the condenser's to give (M75.3).
+        let condenser_duty = at.into_drum * at.top_vapour_enthalpy
+            - at.flashed * at.top_vapour_enthalpy
+            - (set.reflux + set.distillate) * at.reflux_enthalpy
+            - (at.drum_next * at.reflux_enthalpy - at.drum_held * set.drum_enthalpy) / dt;
+        let (k, dh_vap) = at
+            .rows
+            .into_iter()
+            .map(|rows| (rows.k.into_owned(), rows.dh_vap.into_owned()))
+            .unzip();
+        Ok(Evaluation {
+            residual: at.residual,
+            amounts: amounts_next,
+            drum_amounts,
+            x: at.x,
+            x_drum: at.x_drum,
+            liquid: at.liquid,
+            drum_liquid: at.drum_liquid,
+            k,
+            dh_vap,
+            flows: Flows {
+                liquid_in: at.liquid_in,
+                liquid_down: at.down,
+                liquid_drawn: set.drawn.clone(),
+                vapour: u[n..2 * n].to_vec(),
+                reflux: set.reflux,
+                circulation_in: at.into,
+                circulation_out: at.out,
+            },
+            drum_temperature: at.drum_temperature,
+            condenser_duty,
+            flashed: at.flashed,
+            top_vapour_enthalpy: at.top_vapour_enthalpy,
+        })
     }
 
-    /// [`Self::evaluate`], a stage or the drum allowed to end the tick short
-    /// by up to `slack` [mol], read as empty (M74.6, docs/DESIGN.md §79.16):
-    /// the Jacobian's difference on an empty stage's vapour, at its bound,
-    /// where any vapour empties it past nothing.
-    fn evaluate_with(
+    /// [`Self::evaluate`] as far as its residual, a stage or the drum allowed to
+    /// end the tick short by up to `slack` [mol], read as empty (M74.6,
+    /// docs/DESIGN.md §79.16): the Jacobian's difference on an empty stage's
+    /// vapour, at its bound, where any vapour empties it past nothing.
+    ///
+    /// `near`: an evaluation this one differs from in the one unknown named,
+    /// whose K-values and latent heats are read again on every stage that
+    /// unknown is not the temperature of — the same functions of the same state.
+    #[allow(clippy::too_many_arguments)]
+    fn residual_with<'e>(
         &self,
         u: &[f64],
         amounts: &[Vec<f64>],
         drum: &[f64],
         set: &SetFlows,
         slack: f64,
-    ) -> Result<Evaluation, SimError> {
+        near: Option<(&'e Evaluation, usize)>,
+    ) -> Result<Residual<'e>, SimError> {
         let plan = self.plan;
         let slate = self.slate;
         let n = plan.stages;
@@ -890,56 +974,93 @@ impl ColumnStep<'_> {
         }
         drum_next = drum_next.max(0.0);
 
-        let mut k = Vec::with_capacity(n);
+        let mut rows: Vec<StageRows<'e>> = Vec::with_capacity(n);
         for (j, t) in temperatures.iter().enumerate() {
-            let mut row = Vec::with_capacity(nc);
-            for c in 0..nc {
-                let value = self
-                    .thermo
-                    .k_value(slate, c, Kelvin(*t), self.stage_pressures[j])?;
-                if !value.is_finite() || value <= 0.0 {
-                    return Err(outside("a K-value left the physical region"));
+            if let Some((other, moved)) = near {
+                if moved != j {
+                    rows.push(StageRows {
+                        k: Cow::Borrowed(&other.k[j]),
+                        dh_vap: Cow::Borrowed(&other.dh_vap[j]),
+                    });
+                    continue;
                 }
-                row.push(value);
             }
-            k.push(row);
+            let mut k = Vec::with_capacity(nc);
+            self.thermo
+                .k_values(slate, Kelvin(*t), self.stage_pressures[j], &mut k)?;
+            if k.iter().any(|value| !value.is_finite() || *value <= 0.0) {
+                return Err(outside("a K-value left the physical region"));
+            }
+            let dh_vap: Vec<f64> = (0..nc)
+                .map(|c| Ok(self.thermo.dh_vap(slate, c, Kelvin(*t))?.value()))
+                .collect::<Result<_, SimError>>()?;
+            rows.push(StageRows {
+                k: Cow::Owned(k),
+                dh_vap: Cow::Owned(dh_vap),
+            });
         }
 
         // Each component down the column, the drum a row above the top stage
-        // (row 0), each row's end-of-tick moles over dt on its diagonal.
-        let rows = n + 1;
+        // (row 0), each row's end-of-tick moles over dt on its diagonal: the
+        // tridiagonal solve (Thomas), every component's at once, row by row.
+        let entering =
+            |j: usize, c: usize| amounts[j][c] / dt + feed_on(j) * self.feed.fractions()[c];
+        // An empty row's own (M74.6): it holds nothing with nothing coming or
+        // going (an empty stage, an empty drum), so it holds no moles.
+        let pivot_of = |lower: f64, diagonal: f64, upper: f64, rhs: f64| {
+            if diagonal == 0.0 && lower == 0.0 && upper == 0.0 && rhs == 0.0 {
+                1.0
+            } else {
+                diagonal
+            }
+        };
         let mut x = vec![vec![0.0; nc]; n];
         let mut x_drum = vec![0.0; nc];
-        for c in 0..nc {
-            let mut lower = vec![0.0; rows];
-            let mut diagonal = vec![0.0; rows];
-            let mut upper = vec![0.0; rows];
-            let mut rhs = vec![0.0; rows];
-            diagonal[0] = drum_next / dt + set.reflux + set.distillate + flashed;
-            upper[0] = -into_drum * k[0][c];
-            rhs[0] = drum[c] / dt;
-            for j in 0..n {
-                let r = j + 1;
-                lower[r] = -liquid_in[j];
-                diagonal[r] =
-                    held_next[j] / dt + down[j] + set.drawn[j] + out[j] + vapour[j] * k[j][c];
-                if j + 1 < n {
-                    upper[r] = -(vapour[j + 1] * k[j + 1][c] + into[j]);
-                }
-                rhs[r] = amounts[j][c] / dt + feed_on(j) * self.feed.fractions()[c];
+        // Each row's upper coefficient over its pivot, row 0 the drum's; the
+        // right-hand side goes straight into `x_drum` and `x`.
+        let mut over = vec![0.0; (n + 1) * nc];
+        let mut singular = false;
+        {
+            let diagonal = drum_next / dt + set.reflux + set.distillate + flashed;
+            for c in 0..nc {
+                let upper = -into_drum * rows[0].k[c];
+                let rhs = drum[c] / dt;
+                let pivot = pivot_of(0.0, diagonal, upper, rhs);
+                singular |= pivot == 0.0;
+                over[c] = upper / pivot;
+                x_drum[c] = rhs / pivot;
             }
-            // A row holding nothing with nothing coming or going (an empty
-            // stage, an empty drum) holds no moles (M74.6).
-            for r in 0..rows {
-                if diagonal[r] == 0.0 && lower[r] == 0.0 && upper[r] == 0.0 && rhs[r] == 0.0 {
-                    diagonal[r] = 1.0;
-                }
+        }
+        for j in 0..n {
+            let lower = -liquid_in[j];
+            let held_and_leaving = held_next[j] / dt + down[j] + set.drawn[j] + out[j];
+            let (solved, unsolved) = x.split_at_mut(j);
+            let previous: &[f64] = solved.last().map_or(&x_drum, Vec::as_slice);
+            let (before, here) = over.split_at_mut((j + 1) * nc);
+            let before = &before[j * nc..];
+            let row = &mut unsolved[0];
+            for c in 0..nc {
+                let diagonal = held_and_leaving + vapour[j] * rows[j].k[c];
+                let upper = if j + 1 < n {
+                    -(vapour[j + 1] * rows[j + 1].k[c] + into[j])
+                } else {
+                    0.0
+                };
+                let rhs = entering(j, c);
+                let pivot = pivot_of(lower, diagonal, upper, rhs) - lower * before[c];
+                singular |= pivot == 0.0;
+                here[c] = upper / pivot;
+                row[c] = (rhs - lower * previous[c]) / pivot;
             }
-            let solved = thomas(&lower, &diagonal, &upper, &rhs)
-                .ok_or_else(|| outside("a component's sweep is singular"))?;
-            x_drum[c] = solved[0];
-            for j in 0..n {
-                x[j][c] = solved[j + 1];
+        }
+        if singular {
+            return Err(outside("a component's sweep is singular"));
+        }
+        for j in (0..n).rev() {
+            let (upto, below) = x.split_at_mut(j);
+            let row: &mut [f64] = upto.last_mut().map_or(&mut x_drum, Vec::as_mut_slice);
+            for (c, value) in row.iter_mut().enumerate() {
+                *value -= over[j * nc + c] * below[0][c];
             }
         }
         if x.iter()
@@ -954,12 +1075,17 @@ impl ColumnStep<'_> {
         // the complementarity as a min-function, signed so a boiling stage's
         // residual is its bubble point's (M74.5, docs/DESIGN.md §79.9).
         let mut residual = Vec::with_capacity(2 * n);
-        for ((row, k_row), v) in x.iter().zip(&k).zip(vapour) {
-            let bubble = row.iter().zip(k_row).map(|(x, k)| x * k).sum::<f64>() - 1.0;
+        for ((row, stage), v) in x.iter().zip(&rows).zip(vapour) {
+            let bubble = row
+                .iter()
+                .zip(stage.k.iter())
+                .map(|(x, k)| x * k)
+                .sum::<f64>()
+                - 1.0;
             residual.push(bubble.max(-v / VAPOUR_SCALE_MOL_S));
         }
         let normalise = |row: &[f64]| -> Result<Vec<f64>, SimError> {
-            Ok(MoleFractions::from_amounts(row)?.fractions().to_vec())
+            Ok(MoleFractions::from_amounts(row)?.into_fractions())
         };
         // A row holding nothing reads its label (M74.6).
         let empty = |row: &[f64]| row.iter().sum::<f64>() == 0.0;
@@ -983,9 +1109,9 @@ impl ColumnStep<'_> {
         let mut big_h = Vec::with_capacity(n);
         for j in 0..n {
             let t = Kelvin(temperatures[j]);
-            let y = equilibrium_vapour(&liquid[j], &k[j])?;
+            let y = equilibrium_vapour(&liquid[j], &rows[j].k)?;
             h.push(liquid_enthalpy(slate, &liquid[j], t));
-            big_h.push(liquid_enthalpy(slate, &y, t) + mixture_dh_vap(slate, self.thermo, &y, t)?);
+            big_h.push(liquid_enthalpy(slate, &y, t) + mixture_of_dh_vap(&y, &rows[j].dh_vap)?);
         }
         // An empty drum keeps its temperature (M74.6).
         let drum_temperature = if empty(&x_drum) {
@@ -1029,41 +1155,24 @@ impl ColumnStep<'_> {
         if residual.iter().any(|r| !r.is_finite()) {
             return Err(outside("a residual is not finite"));
         }
-        let amounts_next: Vec<Vec<f64>> = x
-            .iter()
-            .zip(&held_next)
-            .map(|(row, h)| row.iter().map(|v| v * h).collect())
-            .collect();
-        let drum_amounts: Vec<f64> = x_drum.iter().map(|v| v * drum_next).collect();
-        // The condenser takes what the top vapour brings less what leaves the
-        // drum and what its liquid comes to hold. The drum's flash leaves as
-        // the top's vapour, its latent heat the condenser's to give (M75.3).
-        let condenser_duty = into_drum * big_h[0]
-            - flashed * big_h[0]
-            - (set.reflux + set.distillate) * reflux_enthalpy
-            - (drum_next * reflux_enthalpy - drum_held * set.drum_enthalpy) / dt;
-        let flows = Flows {
-            liquid_in,
-            liquid_down: down,
-            liquid_drawn: set.drawn.clone(),
-            vapour: vapour.to_vec(),
-            reflux: set.reflux,
-            circulation_in: into,
-            circulation_out: out,
-        };
-        Ok(Evaluation {
+        Ok(Residual {
             residual,
-            amounts: amounts_next,
-            drum_amounts,
             x,
             x_drum,
             liquid,
             drum_liquid,
-            k,
-            flows,
-            drum_temperature,
-            condenser_duty,
+            rows,
+            liquid_in,
+            down,
+            held_next,
+            drum_held,
+            drum_next,
+            into,
+            out,
+            into_drum,
             flashed,
+            drum_temperature,
+            reflux_enthalpy,
             top_vapour_enthalpy: big_h[0],
         })
     }
@@ -1071,7 +1180,7 @@ impl ColumnStep<'_> {
     fn jacobian(
         &self,
         u: &[f64],
-        base: &[f64],
+        base: &Evaluation,
         amounts: &[Vec<f64>],
         drum: &[f64],
         set: &SetFlows,
@@ -1092,13 +1201,16 @@ impl ColumnStep<'_> {
             // itself, read as empty (M74.6, docs/DESIGN.md §79.16).
             let dt = self.holdup.tick.value();
             let evaluation = self
-                .evaluate(&moved, amounts, drum, set)
-                .or_else(|_| self.evaluate_with(&moved, amounts, drum, set, 2.0 * step * dt))?;
+                .residual_with(&moved, amounts, drum, set, 0.0, Some((base, i)))
+                .or_else(|_| {
+                    let slack = 2.0 * step * dt;
+                    self.residual_with(&moved, amounts, drum, set, slack, Some((base, i)))
+                })?;
             columns.push(
                 evaluation
                     .residual
                     .iter()
-                    .zip(base)
+                    .zip(&base.residual)
                     .map(|(a, b)| (a - b) / step)
                     .collect::<Vec<f64>>(),
             );
@@ -1292,32 +1404,4 @@ fn norm(residual: &[f64]) -> f64 {
 /// The residuals' sum of squares.
 fn squares(residual: &[f64]) -> f64 {
     residual.iter().map(|r| r * r).sum()
-}
-
-/// The tridiagonal solve: `lower[i]·x[i−1] + diagonal[i]·x[i] + upper[i]·x[i+1]
-/// = rhs[i]` (Thomas). `None` on a zero pivot.
-fn thomas(lower: &[f64], diagonal: &[f64], upper: &[f64], rhs: &[f64]) -> Option<Vec<f64>> {
-    let rows = diagonal.len();
-    let mut c = vec![0.0; rows];
-    let mut d = vec![0.0; rows];
-    let mut pivot = diagonal[0];
-    if pivot == 0.0 {
-        return None;
-    }
-    c[0] = upper[0] / pivot;
-    d[0] = rhs[0] / pivot;
-    for i in 1..rows {
-        pivot = diagonal[i] - lower[i] * c[i - 1];
-        if pivot == 0.0 {
-            return None;
-        }
-        c[i] = upper[i] / pivot;
-        d[i] = (rhs[i] - lower[i] * d[i - 1]) / pivot;
-    }
-    let mut x = vec![0.0; rows];
-    x[rows - 1] = d[rows - 1];
-    for i in (0..rows - 1).rev() {
-        x[i] = d[i] - c[i] * x[i + 1];
-    }
-    Some(x)
 }

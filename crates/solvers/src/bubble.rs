@@ -229,10 +229,19 @@ pub(crate) fn bubble_temperature_unnormalized(
     // hopeful one, and that bound is why this function can return an answer
     // instead of an `Err` on a plant it has never seen. It buys a guarantee,
     // not a number.
+    if x.len() != slate.len() {
+        return Err(SimError::Numerical(format!(
+            "bubble point of {what}: {} mole fractions for a {}-component slate",
+            x.len(),
+            slate.len()
+        )));
+    }
+    let row = std::cell::RefCell::new(Vec::with_capacity(slate.len()));
     let ln_excess = |t: f64| -> Result<f64, SimError> {
+        let mut row = row.borrow_mut();
+        thermo.k_values(slate, Kelvin(t), pressure, &mut row)?;
         let mut sum = 0.0;
-        for (c, xc) in x.iter().enumerate() {
-            let k = thermo.k_value(slate, c, Kelvin(t), pressure)?;
+        for (c, (xc, &k)) in x.iter().zip(row.iter()).enumerate() {
             if !k.is_finite() || k <= 0.0 {
                 return Err(SimError::NonFiniteState {
                     location: format!(
