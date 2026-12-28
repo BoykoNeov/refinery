@@ -5,7 +5,7 @@
 //! One queue on `THREADS` threads (default 3), each case printed as it ends,
 //! none started after `CAP_MINUTES` (default 45). `ONLY` = keys | crude |
 //! pairs | walks (or a list) limits it, `SEEDS` (e.g. `8,36`) the walks,
-//! `MATCH` the cases whose name holds it. Commands go through the bridge's
+//! `MATCH` the cases whose name holds it (or one of several, `a|b`). Commands go through the bridge's
 //! `Session` as the screens send them, 0.5 s a tick.
 //!
 //! To run: a crate of its own (`refinery-godot-ext` and `serde_json` as
@@ -17,6 +17,10 @@
 //!   AUTO, 15 min held and 15 restored: what of them reaches the reactor.
 //! - `pairs`: the crude's feed against the reactor's keys.
 //! - `walks`: 30 min, a random key of either screen each minute.
+//! - `water` (M93, §91): the cooling water of both units cut together.
+//!
+//! On `crude_unit_hydrocracker_relief` (M93) it reads the separator's relief
+//! valve too: `psv` its most flow, what it sent to the flare, its first lift.
 
 use refinery_godot_ext::bridge::Session;
 use serde_json::Value;
@@ -91,6 +95,9 @@ struct Seen {
     drum: (f64, f64),
     diverted: f64,
     coils: (f64, f64),
+    /// The separator's relief valve: its most flow [kg/s], its first lift [tick],
+    /// what it sent to the flare [kg].
+    relief: (f64, Option<i64>, f64),
     top: f64,
     crude_drum: f64,
     trips: [Option<i64>; 2],
@@ -109,6 +116,7 @@ impl Seen {
             drum: none,
             diverted: 0.0,
             coils: (0.0, 0.0),
+            relief: (0.0, None, 0.0),
             top: 0.0,
             crude_drum: f64::MAX,
             trips: [None; 2],
@@ -134,6 +142,15 @@ impl Seen {
         wide(&mut self.drum, f(level));
         wide(&mut self.cracked, f(&node(BED)["reaction_heat_w"]) / 1e6);
         self.diverted = self.diverted.max(f(&s["edges"][29]["stream"]["mass_flow"]));
+        if let Some(e) = s["edges"].as_array().unwrap().iter().find(|e| e["name"] == "psv_flare_line") {
+            let q = f(&e["stream"]["mass_flow"]);
+            self.relief.0 = self.relief.0.max(q);
+            // Sampled every fourth tick of 0.5 s.
+            self.relief.2 += q * 2.0;
+            if q > 1e-6 && self.relief.1.is_none() {
+                self.relief.1 = Some(tick);
+            }
+        }
         let coil = |i: usize| f(&node(i)["kind"]["coil"]["temperature"]) - 273.15;
         self.coils = (self.coils.0.max(coil(CRUDE_FURNACE)), self.coils.1.max(coil(FEED_FURNACE)));
         for (i, name) in [(CRUDE_FURNACE, "CRUDE TUBES BURST"), (FEED_FURNACE, "FEED FURNACE TUBES BURST")] {
@@ -164,10 +181,10 @@ impl Seen {
     fn line(&self) -> String {
         let trip = |t: Option<i64>| t.map_or("-".into(), |t| t.to_string());
         format!(
-            "bed {:.1}..{:.1} C heat {:.2}..{:.2} MW, sep {:.1}..{:.1} bar {:.2}..{:.2} m, drum {:.2}..{:.2} m divert {:.1}, coils {:.0}/{:.0} C, top {:.2} ovhd {:.2} bar, trips {}/{} {}",
+            "bed {:.1}..{:.1} C heat {:.2}..{:.2} MW, sep {:.1}..{:.1} bar {:.2}..{:.2} m, drum {:.2}..{:.2} m divert {:.1}, coils {:.0}/{:.0} C, psv {:.2} kg/s {:.0} kg from {}, top {:.2} ovhd {:.2} bar, trips {}/{} {}",
             self.bed.0, self.bed.1, self.cracked.0, self.cracked.1, self.pressure.0, self.pressure.1,
             self.separator.0, self.separator.1, self.drum.0, self.drum.1, self.diverted, self.coils.0,
-            self.coils.1, self.top, self.crude_drum, trip(self.trips[0]), trip(self.trips[1]),
+            self.coils.1, self.relief.0, self.relief.2, trip(self.relief.1), self.top, self.crude_drum, trip(self.trips[0]), trip(self.trips[1]),
             self.events.join(", ")
         )
     }
@@ -407,6 +424,18 @@ fn main() {
     let only = std::env::var("ONLY").unwrap_or_default();
     let wants = |k: &str| only.is_empty() || only.split(',').any(|o| o == k);
     let mut cases = Vec::new();
+    if wants("water") {
+        let both = |w: f64| vec![water(COLUMN, w * 1000.0), water(COOLER, w * 300.0)];
+        for share in [0.0, 0.5] {
+            cases.push(case(format!("WATER both units at {share}"), both(share), both(1.0)));
+        }
+        cases.push(Case {
+            name: "WATER both units stopped 5 min".into(),
+            script: vec![(ON, both(0.0)), (840, both(1.0))],
+            ticks: 2400,
+        });
+        cases.push(case("WATER both stopped, furnaces by hand", [both(0.0), vec![mode(2, false), mode(8, false)]].concat(), [both(1.0), vec![mode(2, true), mode(8, true)]].concat()));
+    }
     if wants("keys") {
         cases.extend(keys());
     }
@@ -423,7 +452,7 @@ fn main() {
         }
     }
     if let Ok(m) = std::env::var("MATCH") {
-        cases.retain(|c| c.name.contains(&m));
+        cases.retain(|c| m.split('|').any(|m| c.name.contains(m)));
     }
     let begun = std::time::Instant::now();
     let cap = std::time::Duration::from_secs(env("CAP_MINUTES", 45) * 60);

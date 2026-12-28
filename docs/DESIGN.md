@@ -35974,3 +35974,68 @@ rounding read off the signed sum, moves only when a search stops, and nothing no
 **What is left**: on a mixed plant the flash itself, its rounds and its
 Rachford–Rice (B81); on a boiling one the line flash's.
 
+## 91. A relief valve where gas travels with oil (M93, 2026-12-28)
+
+The mixed plants' high-pressure separator had no relief valve (ledger C44): the joined
+plant's key range (§88.7) took it from 150 to 182 bar with its cooler's water stopped, 191
+with its level held at 4.5 m, 204 in a random walk.
+
+**What was refused, and why it need not be.** Where a gas is mixed into the oil,
+`"equilibrium_with_gases"` admitted no relief valve and `"none_with_gases"` only upstream of
+where the gas joins (§89.14), beside tanks, pumps and columns, which hold or lift a liquid
+and read no gas in it. A relief valve holds nothing. It compiles through the control valve's
+own arm of `compile_edge`: its opening comes from its inlet's pressure, and the flow law
+after that is the valve's, gas (ISA-75.01), two-phase or the haze between them (§88.7). So
+both refusals are lifted, and nothing else in the engine changes. `x_t` is asked of it as of
+a control valve: required where only gas reaches it, allowed where gas and liquid do. A
+**pop** valve (`blowdown_bar`) is still refused behind a separator: it wants a gas `vessel`
+at its inlet (§53).
+
+**The plant**: `crude_unit_hydrocracker_relief.toml`, a new file: `crude_unit_hydrocracker_mixed`
+with the valve and its two pipes and not a number else, which a test holds the two files to.
+The two screens' joined plant is this one now.
+
+| | | from |
+|---|---|---|
+| set | 165 bar | 10 % over the loop's 150, taken as the drum's design pressure |
+| full lift | 16.4 bar above | 10 % of the set gauge, one relief's accumulation (API RP-520) |
+| Kv | 2.5 | 0.6 kg/s choked at full lift, against the 0.22 the hardest case asked |
+| discharge | the crude unit's flare | the vent's, shared with the column's relief |
+
+Twice that Kv held the same seven cases 1–2 bar lower. It is a proportional valve, as a
+pilot-operated one is; it settles inside its band and does not chatter. It stands off the
+gas line 5 m from the tee, a separator having one gas outlet: what its spring reads is the
+drum's pressure less that line's friction.
+
+**What it does.** Every case of §88.7's that passed 164 bar, 33 of the 176, was run again, with
+four near ones and four of cooling water lost to both units (`m91_7/probe.rs`,
+`m93/results.txt`). In the rest the separator stayed under 164 bar, below where the valve
+opens.
+
+| | without | with |
+|---|---|---|
+| cooler's water stopped | 181.8 bar | 170.2 |
+| separator's level held at 4.5 m | 191.0 | 169.9 |
+| emergency stop, restarted at once | 180.6 | 169.2 |
+| walk 16 | 204.0 | **172.0**, the most of all |
+| walk 111 | 202.4 | 171.5 |
+
+It never opens more than two fifths of its way. 39 of the 41 ran; the two that stopped are
+walks 24 and 35, on §88.7's two refusals (the cooler on 50 kg/s, C38's vacuum), at the ticks
+they stopped at before. A pressure target over 165 bar only sends makeup to the flare.
+
+**A fault that reaches both units.** The cooling water lost to the column's condenser and to
+the effluent cooler together, as one failed main would, for five minutes: the separator's
+relief lifts 47 s on, the column's 60 s, and the one flare takes oil vapour and hydrogen at
+once. The separator stops at 170.3 bar (182 without the valve, and still rising). Water back,
+both shut; neither trip fires, on either solver. The screens have no one key for it: the
+column's `J` and the reactor's cooler key, one after the other, on the same running plant.
+
+**What it is not**: the flare is a boundary at atmosphere, so neither relief feels the other
+through a common header's back pressure, and what the flare burns is not counted against it.
+
+Tests: `gas_liquid_relief_reference.rs` (hydrogen against ISA by hand, within 0.03 %;
+gas and oil against the control valve that stands as open; shut under its set) and
+`crude_unit_hydrocracker_relief.rs`, both solvers; the reactor screen's story, whose
+restart now lifts the valve. Mutations, three, all caught:
+the valve refused again on either value, and its `x_t` refused where liquid comes too.

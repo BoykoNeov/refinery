@@ -18,7 +18,7 @@
 //! The plants are the shipped `hydrocracker_bed.toml`, `hydrocracker_trip.toml`,
 //! `hydrocracker_quench.toml`, `hydrocracker_wall_failure.toml`,
 //! `hydrocracker_hydrogen_wall.toml`, `hydrocracker_hydrogen_quench.toml` and
-//! `crude_unit_hydrocracker_mixed.toml`;
+//! `crude_unit_hydrocracker_relief.toml`;
 //! their physics is gated in `crates/scenarios/tests/`
 //! (`hydrocracker_reference.rs`, `bed_trip_reference.rs`, `quench_reference.rs`,
 //! `bed_wall_reference.rs`, `hydrogen_leak_reference.rs`,
@@ -739,11 +739,12 @@ fn slow_the_hydrogen_quench_timeline_vents_the_loop_and_wins_the_bed_back() {
 /// compressor stopped and started, the feed furnace pushed until the bed trips,
 /// the gas oil sent to its tank while the reactor is down, and the restart —
 /// which Newton refused, four ticks in, until the line search could open the
-/// letdown's shut check valve.
+/// letdown's shut check valve. Since M93 (§91) on the plant whose separator has
+/// a relief valve, which the restart lifts.
 #[test]
 fn slow_the_joined_timeline_trips_and_restarts_the_reactor() {
     let mut screen = Screen::load(
-        "crude_unit_hydrocracker_mixed.toml",
+        "crude_unit_hydrocracker_relief.toml",
         &[
             "feed_drum",
             "charge_pump",
@@ -758,6 +759,7 @@ fn slow_the_joined_timeline_trips_and_restarts_the_reactor() {
             "vent_valve",
             "cracked_oil",
             "gas_oil_tank",
+            "separator_psv",
         ],
         &["gas_oil_bed"],
     );
@@ -837,6 +839,24 @@ fn slow_the_joined_timeline_trips_and_restarts_the_reactor() {
     );
     screen.send(r#"{"cmd":"set_controller_mode","loop_id":4,"mode":"auto"}"#);
     screen.send(r#"{"cmd":"set_controller_mode","loop_id":8,"mode":"auto"}"#);
+
+    // The restart takes the separator to its relief valve, which holds it (175
+    // bar without) and shuts again.
+    let (mut top, mut vented, mut lifted_at) = (0.0_f64, 0.0_f64, 0);
+    for tick in 5403..=6600 {
+        screen.run_to(tick);
+        let venting = flow(&screen, "psv_flare_line");
+        if venting > 0.0 && lifted_at == 0 {
+            lifted_at = tick;
+        }
+        vented = vented.max(venting);
+        top = top.max(screen.bar("separator"));
+    }
+    println!("JOINED restart: relief from {lifted_at}, {vented:.3} kg/s, {top:.2} bar");
+    assert!((5650..5710).contains(&lifted_at), "{lifted_at}");
+    assert!((167.0..170.0).contains(&top), "{top}");
+    assert!(vented > 0.05, "{vented}");
+    assert_eq!(flow(&screen, "psv_flare_line"), 0.0);
 
     // 80 min: the bed back near its rest and cracking, nothing to the tank,
     // and the drum emptying through the bed what it kept.

@@ -30,13 +30,14 @@
 #           ahead of it, and a backup trip that DEPRESSURES the loop (opens the
 #           vent, shuts the makeup). D opens or closes the vent by hand.
 #
-#   joined  scenarios/crude_unit_hydrocracker_mixed.toml (M91.6) — the bed on a
+#   joined  scenarios/crude_unit_hydrocracker_relief.toml (M91.6, M93) — the bed on a
 #           crude unit's gas oil, its hydrogen IN the oil: a feed drum, a charge
 #           pump, a furnace, the bed, a cooler and a separator whose gas a
-#           compressor sends back into the oil ahead of the furnace. The crude
+#           compressor sends back into the oil ahead of the furnace, and a relief
+#           valve off the separator that lifts at 165 bar (M93, §91). The crude
 #           unit is on the column screen, the same running plant: Enter, the
-#           map, Enter pointing at the unit. Its keys' range is M91.7's to
-#           measure; until then the screen says so.
+#           map, Enter pointing at the unit. Its keys' range is measured (M91.7,
+#           §88.7; what the valve changes in it, §91).
 #
 # Since M58 every bed's wall can fail (docs/DESIGN.md §63): the calm plant's
 # runaway breaks its wall too, and its story patches and repairs it. Since M59
@@ -183,13 +184,13 @@ const PLANTS := {
 	# the crude unit, on the column screen's keys and not listed here.
 	"joined":
 	{
-		"scenario": "res://scenarios/crude_unit_hydrocracker_mixed.toml",
+		"scenario": "res://scenarios/crude_unit_hydrocracker_relief.toml",
 		"title": "The crude unit's gas oil cracked: its hydrogen travels in the oil, and one trip shuts the charge",
 		"unit":
 		[
 			"feed_drum", "charge_pump", "charge_valve", "oil_check", "divert_valve", "gas_oil_tank", "mix", "feed_furnace",
 			"gas_oil_bed", "effluent_cooler", "separator", "gas_tee", "compressor", "discharge_check", "loop_valve", "makeup",
-			"makeup_valve", "vent_valve", "letdown", "product_check", "cracked_oil",
+			"makeup_valve", "vent_valve", "letdown", "product_check", "cracked_oil", "separator_psv",
 		],
 		"elsewhere": ["column_pressure", "charge_flow", "outlet_temperature"],
 		"mixed": true,
@@ -220,6 +221,8 @@ const PLANTS := {
 		"recycle": "recycle_line",
 		"makeup_valve": "makeup_valve",
 		"vent_valve": "vent_valve",
+		"relief": "separator_psv",
+		"relief_pipe": "psv_flare_line",
 		"ticks_per_frame": 1,
 		"max_ticks_per_frame": 16,
 	},
@@ -311,8 +314,9 @@ const AUTO_H2QUENCH := {
 ## gas oil filling the drum and then going to its tank. At 35 min the bed's
 ## trip is reset and the vent shut, and the loop refills (the pressure's own
 ## trip refuses its reset until it has); at 45 min that is reset too, and the
-## charge and the fire go back to their loops at the old target. The drum
-## empties what it kept through the bed.
+## charge and the fire go back to their loops at the old target. The loop warms
+## past what its makeup can give up, and the separator's relief valve lifts for
+## six minutes (M93). The drum empties what it kept through the bed.
 const AUTO_JOINED := {
 	240: ["compressor_off"],
 	1200: ["compressor_on"],
@@ -338,7 +342,7 @@ const AUTO_SHOT_TICKS := {
 	"wall": [2700, 2760, 6000, 9000, 12000, 15000, 32999],
 	"hydrogen": [3000, 5400, 7200, 9000, 12000, 15000, 24000, 35999],
 	"h2quench": [1200, 5600, 9000, 13200, 18000, 35999],
-	"joined": [230, 1190, 2850, 4190, 5390, 9599],
+	"joined": [230, 1190, 2850, 4190, 5390, 5900, 9599],
 }
 ## Print a `t=` line every this much plant time in a recorded run [s].
 const PRINT_EVERY_S := 60.0
@@ -384,6 +388,9 @@ var gas_cooler_id := -1
 var gas_mix_id := -1
 var makeup_id := -1
 var vent_id := -1
+## The separator's relief valve and its pipe to the flare (M93); -1 on a plant with none.
+var relief_id := -1
+var relief_pipe_id := -1
 ## The joined plant's (M91.6): the crude unit's draw into the drum, the drum's
 ## way to the tank, the oil charged ahead of the mix, the oil leaving, the
 ## hydrogen going back to the mix; -1 elsewhere.
@@ -435,6 +442,7 @@ var seen_trips: Array = []
 var seen_modes: Array = []
 var seen_cold := ""
 var seen_walls: Array = []
+var seen_relief := false
 ## Wall time [µs] of the engine's ticks and of reading its snapshot, printed at
 ## the end of a recorded run: what sets each plant's speed (§62.13).
 var tick_usec_total := 0
@@ -473,6 +481,7 @@ func _load(key: String, fresh: bool = true) -> void:
 	seen_modes = []
 	seen_cold = ""
 	seen_walls = []
+	seen_relief = false
 	var plant: Dictionary = PLANTS[key]
 	ticks_per_frame = plant["ticks_per_frame"]
 	max_ticks_per_frame = plant["max_ticks_per_frame"]
@@ -500,6 +509,8 @@ func _load(key: String, fresh: bool = true) -> void:
 	gas_mix_id = sim.node_id(plant["gas_mix"]) if plant.has("gas_mix") else -1
 	makeup_id = sim.node_id(plant["makeup_valve"]) if plant.has("makeup_valve") else -1
 	vent_id = sim.node_id(plant["vent_valve"]) if plant.has("vent_valve") else -1
+	relief_id = sim.node_id(plant["relief"]) if plant.has("relief") else -1
+	relief_pipe_id = sim.edge_id(plant["relief_pipe"]) if plant.has("relief_pipe") else -1
 	feed_from_id = sim.edge_id(plant["feed_from"]) if plant.has("feed_from") else -1
 	divert_id = sim.edge_id(plant["divert"]) if plant.has("divert") else -1
 	charge_id = sim.edge_id(plant["charge"]) if plant.has("charge") else -1
@@ -510,7 +521,7 @@ func _load(key: String, fresh: bool = true) -> void:
 		["preheater", preheater_id], ["mix", mix_id], ["cooler", cooler_id], ["drum", drum_id],
 		["quench_pipe", quench_pipe_id], ["separator", separator_id], ["compressor", compressor_id],
 		["gas_heater", gas_heater_id], ["gas_cooler", gas_cooler_id], ["gas_mix", gas_mix_id],
-		["makeup_valve", makeup_id], ["vent_valve", vent_id], ["feed_from", feed_from_id], ["divert", divert_id],
+		["makeup_valve", makeup_id], ["vent_valve", vent_id], ["relief", relief_id], ["relief_pipe", relief_pipe_id], ["feed_from", feed_from_id], ["divert", divert_id],
 		["charge", charge_id], ["product_pipe", product_pipe_id], ["recycle", recycle_id],
 	]:
 		if plant.has(optional[0]) and int(optional[1]) < 0:
@@ -731,6 +742,12 @@ func _report_events(tick: int) -> void:
 				var name: String = _node(bed_ids[i])["name"]
 				_event(tick, "%s wall -> %s" % [name, "FAILED" if walls[i] else "repaired"], walls[i])
 	seen_walls = walls
+
+	if relief_id >= 0 and _solved():
+		var lifted := _flow(relief_pipe_id) > 0.0
+		if lifted != seen_relief:
+			_event(tick, "relief valve -> %s" % ("LIFTED, venting to the flare" if lifted else "shut"), lifted)
+		seen_relief = lifted
 
 
 func _event(tick: int, text: String, bad: bool) -> void:
@@ -1363,6 +1380,8 @@ func _readout(tick: int) -> String:
 			"  | loop=%7.2f bar makeup=%3d%% vent=%3d%%"
 			% [_pressure_pa(separator_id) / 1.0e5, roundi(_opening(makeup_id) * 100.0), roundi(_opening(vent_id) * 100.0)]
 		)
+		if relief_id >= 0:
+			line += " relief=%4.2f kg/s" % _flow(relief_pipe_id)
 		for i in bed_ids.size() if not _mixed() else 0:
 			line += "  %s=%7.2f bar %5.2f kg/s" % [_node(pass_ids[i])["name"], _pressure_pa(pass_ids[i]) / 1.0e5, _flow(pass_in_edges[i])]
 	for i in bed_ids.size():
@@ -1688,6 +1707,19 @@ func _draw_mixed_loop() -> void:
 		]),
 		dim, 3.0
 	)
+	# The relief valve (M93): off the gas line, over the separator, to the flare.
+	if relief_id >= 0:
+		var venting := _flow(relief_pipe_id)
+		var lifted := venting > 0.0
+		var ink := BAD if lifted else DIM
+		draw_line(Vector2(right, LINE_Y - 34), Vector2(right, LINE_Y - 100), BAD if lifted else dim, 2.0)
+		_draw_small_valve(Vector2(right, LINE_Y - 78), BAD if lifted else SHELL)
+		_text(Vector2(right + 14, LINE_Y - 82), "relief LIFTED" if lifted else "relief shut", ink, 13)
+		_text(
+			Vector2(right + 14, LINE_Y - 65),
+			"%.2f kg/s to flare" % venting if lifted else "opens at %.0f bar" % (float(_node(relief_id)["kind"]["set_pressure"]) / 1.0e5),
+			ink, 13
+		)
 	draw_circle(Vector2(gas_mix_x, LINE_Y), 7.0, PIPE)
 	_text(Vector2(gas_mix_x + 10, GAS_Y - 40), "hydrogen back", HYDROGEN, 13)
 	_text(Vector2(gas_mix_x + 10, GAS_Y - 24), "%.2f kg/s" % _flow(recycle_id) if _solved() else "-- kg/s", DIM, 13)

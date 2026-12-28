@@ -1715,7 +1715,7 @@ fn slow_the_overhead_plant_timeline() {
 #[test]
 fn slow_the_joined_plant_timeline() {
     let mut screen = Screen::load(
-        "crude_unit_hydrocracker_mixed.toml",
+        "crude_unit_hydrocracker_relief.toml",
         "furnace",
         "transfer_line",
         &[

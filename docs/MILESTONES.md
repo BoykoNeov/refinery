@@ -12,6 +12,23 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M93 is CLOSED (2026-12-28): a relief valve on the joined plant's high-pressure
+separator (DESIGN §91), the user's choice after M91.**
+- **The engine**: a relief valve may stand where a gas travels with the oil. It was
+  refused at load with the units that hold a liquid; it runs on the control valve's
+  own law, so the loader changed and no solver did. 82 shipped plants byte-identical on both.
+- **The plant**: `crude_unit_hydrocracker_relief`, the mixed joined plant with the valve
+  (165 bar, full lift 16.4 above, Kv 2.5) to the crude unit's flare, nothing else changed.
+- **What it does**: the separator's worst in the key range goes from 204 bar to 172. The
+  cooling water lost to both units lifts both reliefs into the one flare within a minute;
+  water back in five, both shut and nothing trips.
+- **The screens**: both draw this plant now; the reactor screen shows the valve and says
+  when it lifts, as it does in the recorded restart.
+- **Left open**: the older hydrocracker files keep no relief (C44); the flare is a boundary, with
+  no back pressure of its own; C45, C38, plan Level 2.0.
+
+---
+
 **M91 is CLOSED (2026-12-28): the first joined-up plant, a crude unit's gas oil
 feeding a hydrocracker (plan `docs/plans/crude-unit-hydrocracker.md`).** A fault in
 one unit can now be followed into the other.

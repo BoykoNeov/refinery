@@ -529,9 +529,10 @@ fn every_bed_in_the_repo_owns_a_wall_hole() {
     // Sixteen since M92.4e (§89.12): `hydrocracker_mixed.toml`'s three.
     // Nineteen since M92.4f (§89.13): `hydrocracker_mixed_hot_gas.toml`'s three.
     // Twenty since M92.5b (§89.15): `crude_unit_hydrocracker_mixed.toml`'s.
+    // Twenty-one since M93 (§91): `crude_unit_hydrocracker_relief.toml`'s.
     assert_eq!(
-        beds, 20,
-        "fourteen shipped hydrocracker plants, twenty beds"
+        beds, 21,
+        "fifteen shipped hydrocracker plants, twenty-one beds"
     );
     assert_eq!(hydrogen_holes, 3, "three passes declare a heating value");
     let engine = build_src(DEMO, "newton");

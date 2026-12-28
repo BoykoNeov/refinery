@@ -12274,3 +12274,13 @@ pressurised two-phase drum), D14, D16.
   its stop rule: room and stories both moved (`tools/steptime/prototypes/m92_5/FINDINGS.md`).
   **M92.5b landed 2026-12-27** (§89.15), the user's pick: shipped as drafted with its own
   stories, `crude_unit_hydrocracker_mixed.toml`. M92 closed.
+
+## M93 — a relief valve on the joined plant's separator (DONE)
+
+Taken 2026-12-28, the user's choice after M91's key range took the separator to 204 bar (C44).
+
+- [x] The loader admits a relief valve where a gas travels with the oil; no solver change.
+- [x] `crude_unit_hydrocracker_relief.toml`: the mixed joined plant and the valve, nothing
+  else; the cooling water lost to both units lifts both reliefs into one flare.
+- [x] Both screens draw that plant now; the reactor screen shows the valve and says when it
+  lifts. The key range's cases that passed 164 bar measured again (DESIGN §91).

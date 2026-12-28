@@ -85,6 +85,8 @@ mod crude_unit_cold_reference;
 mod crude_unit_hydrocracker;
 #[path = "crude_unit_hydrocracker_mixed.rs"]
 mod crude_unit_hydrocracker_mixed;
+#[path = "crude_unit_hydrocracker_relief.rs"]
+mod crude_unit_hydrocracker_relief;
 #[path = "crude_unit_loops.rs"]
 mod crude_unit_loops;
 #[path = "crude_unit_steam_reference.rs"]
@@ -141,6 +143,8 @@ mod gas_liquid_furnace;
 mod gas_liquid_line_reference;
 #[path = "gas_liquid_loop.rs"]
 mod gas_liquid_loop;
+#[path = "gas_liquid_relief_reference.rs"]
+mod gas_liquid_relief_reference;
 #[path = "gas_lock_reference.rs"]
 mod gas_lock_reference;
 #[path = "gas_pocket_reference.rs"]

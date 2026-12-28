@@ -1036,6 +1036,7 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                 | NodeDef::Junction
                 | NodeDef::Valve { .. }
                 | NodeDef::CheckValve { .. }
+                | NodeDef::ReliefValve { .. }
                 | NodeDef::Compressor { .. }
                 | NodeDef::Furnace { .. }
                 | NodeDef::Cooler { .. }
@@ -1045,22 +1046,19 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
         ) && !(still_oil
             && matches!(
                 def,
-                NodeDef::Tank { .. }
-                    | NodeDef::Pump { .. }
-                    | NodeDef::Column { .. }
-                    | NodeDef::ReliefValve { .. }
+                NodeDef::Tank { .. } | NodeDef::Pump { .. } | NodeDef::Column { .. }
             ))
         {
             let also = if still_oil {
-                "; and, where no gas reaches them, tanks, pumps, columns and relief valves"
+                "; and, where no gas reaches them, tanks, pumps and columns"
             } else {
                 ""
             };
             return refuse(format!(
                 "with '{name}': a plant carrying gas and liquid in one stream may hold only \
                  supplies, destinations, the atmosphere, junctions, control valves, check \
-                 valves, compressors, furnaces, coolers, catalyst beds and separators so \
-                 far{also}"
+                 valves, relief valves, compressors, furnaces, coolers, catalyst beds and \
+                 separators so far{also}"
             ));
         }
         // The flow solve gives every pump its inlet's two-phase push on a plant
@@ -1094,9 +1092,9 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
 }
 
 /// On `"none_with_gases"` (M92.5a, docs/DESIGN.md §89.14): the units that hold
-/// or lift a liquid and read no gas in it — tanks, pumps, columns, relief
-/// valves — stand only where no gas reaches them along the pipes' drawn
-/// direction (`gas_reaches`).
+/// or lift a liquid and read no gas in it — tanks, pumps, columns — stand only
+/// where no gas reaches them along the pipes' drawn direction (`gas_reaches`).
+/// A relief valve is a valve to whatever reaches it (M93, §91).
 pub(crate) fn require_no_gas_at_liquid_units(
     graph: &PlantGraph,
     gas: &[bool],
@@ -1106,15 +1104,12 @@ pub(crate) fn require_no_gas_at_liquid_units(
         if gas[id.0 as usize]
             && matches!(
                 node.kind,
-                NodeKind::Tank(_)
-                    | NodeKind::Pump { .. }
-                    | NodeKind::Column { .. }
-                    | NodeKind::ReliefValve { .. }
+                NodeKind::Tank(_) | NodeKind::Pump { .. } | NodeKind::Column { .. }
             )
         {
             return Err(SimError::Scenario(format!(
                 "line_flash = \"{GAS_IN_STILL_OIL}\" with '{}' where gas reaches it: a tank, a \
-                 pump, a column and a relief valve read a liquid with no gas in it, so they \
+                 pump and a column read a liquid with no gas in it, so they \
                  may stand only upstream of where the gas joins (docs/DESIGN.md §89.14)",
                 node.name
             )));
@@ -1828,7 +1823,9 @@ pub(crate) fn require_gas_valve_x_t(
                 if line_flash
                     && matches!(
                         node.kind,
-                        NodeKind::Valve { .. } | NodeKind::CheckValve { .. }
+                        NodeKind::Valve { .. }
+                            | NodeKind::CheckValve { .. }
+                            | NodeKind::ReliefValve { .. }
                     ) => {}
             (Phase::Liquid, Some(x)) => {
                 return Err(SimError::Scenario(format!(
