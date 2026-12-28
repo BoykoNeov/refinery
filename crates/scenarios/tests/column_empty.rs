@@ -228,6 +228,18 @@ impl Books {
 
     /// The worst component's imbalance [kg/s] and the heat's [W].
     pub(crate) fn close(&self, engine: &Engine, before: &HoldupState) -> (f64, f64) {
+        self.close_with(engine, before, &|_| 0.0)
+    }
+
+    /// [`Self::close`]'s components with `also(c)` [kg/s] of each leaving
+    /// besides, on a pipe it does not count (a drum's off-gas, M95.1,
+    /// docs/DESIGN.md §94); the heat is without it.
+    pub(crate) fn close_with(
+        &self,
+        engine: &Engine,
+        before: &HoldupState,
+        also: &dyn Fn(usize) -> f64,
+    ) -> (f64, f64) {
         let dt = 0.1;
         let after = state(engine);
         let snapshot = engine.snapshot();
@@ -245,7 +257,7 @@ impl Books {
         let (held_before, held_after) = (inventory(before), inventory(&after));
         let mut worst: f64 = 0.0;
         for c in 0..z.len() {
-            let mut balance = fed * z[c] - (held_after[c] - held_before[c]) / dt;
+            let mut balance = fed * z[c] - (held_after[c] - held_before[c]) / dt - also(c);
             for (id, _) in &self.draws {
                 let (drawn, w) = flow(*id);
                 balance -= drawn * w[c];

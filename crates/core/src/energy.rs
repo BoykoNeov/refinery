@@ -479,6 +479,28 @@ fn column_draw_at<'a>(
         })?;
         return Ok(Some((&cut.composition, cut.temperature)));
     }
+    // Its drum's off-gas vent carries what the drum let go (M95.1,
+    // docs/DESIGN.md §94), off the state the tick started from: the flow, the
+    // composition and the temperature one stream's. Before the column's first
+    // tick the distillate's cut stands in, at no flow.
+    if graph
+        .column_off_gas(upwind)
+        .is_some_and(|gas| gas.vent.line.contains(&edge))
+    {
+        if let Some(stream) = graph.off_gas_state(upwind) {
+            return Ok(Some((&stream.composition, stream.temperature)));
+        }
+        let cut = separations
+            .get(&upwind)
+            .and_then(|separation| separation.draws.first())
+            .ok_or_else(|| {
+                SimError::Numerical(format!(
+                    "internal: column '{}' has no distillate for its off-gas this tick",
+                    graph.node(upwind).name
+                ))
+            })?;
+        return Ok(Some((&cut.composition, cut.temperature)));
+    }
     // Its make-up gas's vent carries that gas, at its supply's temperature
     // (M94, docs/DESIGN.md §92).
     if let Some(gas) = graph

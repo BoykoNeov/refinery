@@ -87,7 +87,7 @@
 #               meets in the overhead line and the condenser; less vapour and
 #               the gap closes. The pressure plant's keys.
 #
-#   joined      scenarios/crude_unit_hydrocracker_nitrogen.toml — the drum plant
+#   joined      scenarios/crude_unit_hydrocracker_offgas.toml — the drum plant
 #               feeding a hydrocracker (M91.6, §88.6): its gas oil goes to the
 #               reactor's feed drum, its reactor to the same flare. The drum
 #               plant's keys, and beside the gas oil what the reactor does with
@@ -95,8 +95,10 @@
 #               plant (Enter, the map, Enter pointing at the unit). The keys'
 #               range is the drum plant's, measured again here (M91.7, §88.7).
 #               Nitrogen holds its overhead out of a vacuum (M94, §92): M, then
-#               L to 5 °C water. Its vent lets the gas out once the drum is past
-#               1.25 bar.
+#               L to 5 °C water. Its vent opens once the drum is past 1.25 bar
+#               and takes the drum's own vapour, any nitrogen with it, to the
+#               flare (M95.1, §94): N puts light gas into the crude, B takes it
+#               out again.
 #
 # Same rule as every screen: this script computes nothing physical. Every
 # number it draws is a snapshot field — the stage temperatures and vapour, the
@@ -545,7 +547,7 @@ const PLANTS := {
 	},
 	"joined":
 	{
-		"scenario": "res://scenarios/crude_unit_hydrocracker_nitrogen.toml",
+		"scenario": "res://scenarios/crude_unit_hydrocracker_offgas.toml",
 		"title": "The drum plant feeding a hydrocracker: push the crude unit and see what reaches the reactor",
 		"furnace": "furnace",
 		"feed_pipe": "transfer_line",
@@ -569,8 +571,13 @@ const PLANTS := {
 			"trip": "bed_high",
 			"divert": "divert_rundown",
 		},
-		# Its slate's two members the column never carries, left off the legend.
-		"absent": ["light_ends", "hydrogen"],
+		# Its slate's two members no product bar carries, left off the legend: the
+		# nitrogen has its own line on the panel.
+		"absent": ["hydrogen", "nitrogen"],
+		# The crude and its light gas [mass %] on N and B (M95.1, §94).
+		"crude": "crude_source",
+		"vent_pipe": "drum_vent_flare_line",
+		"light_gas_pct": [0.0, 3.0],
 		# The drum plant's keys and box, measured again with the reactor on its
 		# gas oil (M91.7, §88.7).
 		# Ticks of 0.5 s here, 0.1 s on the other crude units.
@@ -593,7 +600,7 @@ const PLANTS := {
 		"loop_flow": [0.0, 2.0],
 		"loop_return_k": [-60.0, 60.0],
 		"reboiler_mw": [0.0, 215.0],
-		"range_ref": "§87.4, §88.7",
+		"range_ref": "§87.4, §88.7, §94",
 	},
 }
 
@@ -807,12 +814,16 @@ const AUTO_OVERHEAD := {
 ## outlet goes up 20 K and the gas oil arrives hotter; the feed furnace's loop
 ## keeps it from the bed. Back at 12 min. At 22 min the feed is halved and the
 ## reboiler turned down with it, as the drum plant's story does: the gas oil
-## and the charge halve, and the oil stays longer in the bed.
+## and the charge halve, and the oil stays longer in the bed. All of it back at
+## 42 min; at 52 min the crude turns light, 2 % of it gas, and the reflux drum's
+## vent opens (M95.1, §94).
 const AUTO_JOINED := {
 	240: ["outlet_c_375"],
 	1440: ["outlet_c_355"],
 	2640: ["feed_share_0.5", "reboiler_mw_72.5"],
-	5040: ["quit"],
+	5040: ["feed_share_1.0", "reboiler_mw_86.7"],
+	6240: ["light_gas_2.0"],
+	7440: ["quit"],
 }
 ## The reboiler key pressed every `[2]` ticks from `[0]` to `[1]` on a timeline.
 const WALKS := {"cold": [510, 2390, 10]}
@@ -836,7 +847,7 @@ const AUTO_SHOT_TICKS := {
 	"pumps_lifted": [6000, 13200, 17400],
 	"pressure": [2400, 4800, 7800, 12000, 26400],
 	"overhead": [2400, 4800, 7800, 16200],
-	"joined": [200, 1400, 5000],
+	"joined": [200, 1400, 5000, 7400],
 }
 const PRINT_EVERY := 300
 
@@ -860,6 +871,8 @@ const WATER_STEP_K := 5.0
 const WATER_STEP := 0.25
 const FEED_STEP := 0.1
 const OUTLET_STEP_K := 5.0
+## The light gas in the crude [mass %] a press adds or takes (M95.1).
+const LIGHT_GAS_STEP := 0.5
 
 ## The one running plant (M84, demo/running.gd), and its simulator.
 @onready var running: Node = Screen.running(get_tree())
@@ -887,6 +900,10 @@ var design_loop_returns: Array = []
 var design_water := 0.0
 var design_charge := 0.0
 var charge_pipe_id := -1
+## The crude's source, on a plant whose light gas is on a key (M95.1); else -1.
+var crude_id := -1
+## The reflux drum's vent to the flare, on a plant that has one; else -1.
+var vent_pipe_id := -1
 var snapshot: Dictionary = {}
 ## Each product's pump, top-down as the draws (M86.5), on a plant whose
 ## product lines have them on keys; else empty.
@@ -968,8 +985,10 @@ func _load(key: String, fresh: bool = true) -> void:
 	steam_valve_id = sim.node_id(plant["steam_valve"]) if plant.has("steam_valve") else -1
 	steam_pipe_id = sim.edge_id(plant["steam_pipe"]) if plant.has("steam_pipe") else -1
 	charge_pipe_id = sim.edge_id(plant["charge_pipe"]) if plant.has("charge_pipe") else -1
+	crude_id = sim.node_id(plant["crude"]) if plant.has("crude") else -1
+	vent_pipe_id = sim.edge_id(plant["vent_pipe"]) if plant.has("vent_pipe") else -1
 	var steam_missing := plant.has("steam_valve") and (steam_valve_id < 0 or steam_pipe_id < 0)
-	if furnace_id < 0 or column_id < 0 or feed_pipe_id < 0 or draw_ids.has(-1) or pump_ids.has(-1) or steam_missing:
+	if furnace_id < 0 or column_id < 0 or feed_pipe_id < 0 or draw_ids.has(-1) or pump_ids.has(-1) or steam_missing or (plant.has("crude") and (crude_id < 0 or vent_pipe_id < 0)):
 		_halt("this scenario does not have the names the scene expects")
 		return
 
@@ -1144,6 +1163,10 @@ func _input(event: InputEvent) -> void:
 			_do("feed_up")
 		KEY_Z:
 			_do("feed_down")
+		KEY_N:
+			_do("crude_lighter")
+		KEY_B:
+			_do("crude_heavier")
 		KEY_M:
 			_do("pressure_auto" if _loop_manual("pressure_loop") else "pressure_manual")
 		KEY_H:
@@ -1222,6 +1245,9 @@ func _do(action: String) -> void:
 		return
 	if action.begins_with("water_share_"):
 		_set_water_share(float(action.substr(12)))
+		return
+	if action.begins_with("light_gas_"):
+		_set_light_gas(float(action.substr(10)))
 		return
 	if action.begins_with("feed_share_"):
 		_set_feed_share(float(action.substr(11)))
@@ -1380,6 +1406,8 @@ func _do(action: String) -> void:
 			_set_water_share(snappedf(_water_share() + (WATER_STEP if action == "water_more" else -WATER_STEP), WATER_STEP))
 		"feed_up", "feed_down":
 			_set_feed_share(snappedf(_feed_share() + (FEED_STEP if action == "feed_up" else -FEED_STEP), FEED_STEP))
+		"crude_lighter", "crude_heavier":
+			_set_light_gas(snappedf(_light_gas_pct() + (LIGHT_GAS_STEP if action == "crude_lighter" else -LIGHT_GAS_STEP), LIGHT_GAS_STEP))
 		"pressure_manual", "pressure_auto":
 			_set_loop_mode("pressure_loop", "manual" if action == "pressure_manual" else "auto")
 		"outlet_manual", "outlet_auto":
@@ -1483,6 +1511,24 @@ func _set_water_share(share: float) -> void:
 	if held <= 0.0:
 		what = "the cooling water stopped: its condenser condenses nothing"
 	_send(what, {"cmd": "set_cooling_water_flow", "node": column_id, "flow": held * design_water})
+
+
+## The crude's light gas (M95.1, §94), its cuts keeping their proportions.
+func _set_light_gas(percent: float) -> void:
+	if crude_id < 0:
+		_say("this plant's crude is not on a key", true)
+		return
+	var limits: Array = PLANTS[plant_key]["light_gas_pct"]
+	var held := clampf(percent, limits[0], limits[1])
+	if not is_equal_approx(held, percent) and is_equal_approx(held, _light_gas_pct()):
+		_hold("the crude's light gas", "%.1f %%" % held)
+		return
+	var now: Array = _node(crude_id)["kind"]["composition"]["mass_fractions"]
+	var gas := _light_gas_index()
+	var fractions := []
+	for c in now.size():
+		fractions.append(held / 100.0 if c == gas else float(now[c]) / (1.0 - float(now[gas])) * (1.0 - held / 100.0))
+	_send("light gas in the crude: %.1f %% of its mass" % held, {"cmd": "set_source_composition", "node": crude_id, "composition": {"mass_fractions": fractions}})
 
 
 func _set_feed_share(share: float) -> void:
@@ -2143,6 +2189,20 @@ func _water_share() -> float:
 	return float(flow) / design_water if flow != null and design_water > 0.0 else 0.0
 
 
+## The light gas's place in the slate, and its share of the crude [mass %].
+func _light_gas_index() -> int:
+	for c in snapshot["slate"].size():
+		if snapshot["slate"][c]["name"] == "light_ends":
+			return c
+	return -1
+
+
+func _light_gas_pct() -> float:
+	if crude_id < 0:
+		return 0.0
+	return float(_node(crude_id)["kind"]["composition"]["mass_fractions"][_light_gas_index()]) * 100.0
+
+
 ## The charge loop's setpoint as a share of the file's.
 func _feed_share() -> float:
 	var charge := _loop("charge_loop")
@@ -2343,6 +2403,9 @@ func _readout(tick: int) -> String:
 				line += "  N2=%.2f kg %.0f%% of tubes in %.3f out %.3f" % [
 					float(gas_ran["held_kg"]), float(gas_ran["covered_share"]) * 100.0, float(gas_ran["supply_kg_s"]), float(gas_ran["vent_kg_s"])
 				]
+			var off = ran.get("off_gas")
+			if off is Dictionary:
+				line += "  vent %.0f%% %.2f kg/s off-gas, light gas %.1f%%" % [float(off["opening"]) * 100.0, float(off["oil_kg_s"]), _light_gas_pct()]
 			if PLANTS[plant_key].has("pressure_loop"):
 				var water = ran.get("water")
 				line += "  tubes %.1f%% free%s  water %.0f C %.0f%% out %.1f C%s  feed %.2f kg/s  outlet %.2f C%s  coil %.1f C" % [
@@ -2460,6 +2523,8 @@ func _draw() -> void:
 	var keys := "Up/Down furnace   W/S reflux   E/D pumparounds   Space pause   [ ] speed"
 	if PLANTS[plant_key].has("pressure_loop"):
 		keys = "Up/Down furnace  O/L U/J water  A/Z feed  M H loops  W/S reflux  E/D R/F loops  T/G Y reboiler  C X V  Space [ ]"
+		if crude_id >= 0:
+			keys = keys.replace("A/Z feed", "A/Z feed  N/B light gas")
 	elif PLANTS[plant_key].has("overhead"):
 		keys = "Up/Down furnace   W/S reflux   E/D loops' flow   R/F loops' return   T/G reboiler   Y free it   C cooling   X total reflux   V drain   Space pause   [ ] speed"
 	elif not pump_ids.is_empty():
@@ -2536,18 +2601,26 @@ func _draw_overhead() -> void:
 	draw_colored_polygon(PackedVector2Array([arrow + Vector2(-8, -6), arrow + Vector2(-8, 6), arrow + Vector2(2, 0)]), line_color)
 	# The stack, the gas rising inside it to burn at the tip.
 	draw_line(stack_foot + Vector2(0, 2), stack_tip, SHELL, 6.0)
+	# The drum's off-gas burns here too, by a line of its own (M95.1, §94).
+	var off = _condenser_ran().get("off_gas")
+	var vented := float(off["vent_kg_s"]) if off is Dictionary else 0.0
+	var burning := venting + vented
 	var height := 6.0
-	if venting > 0.0:
-		height = 12.0 + 30.0 * clampf(venting / 80.0, 0.0, 1.0)
+	if burning > 0.0:
+		height = 12.0 + 30.0 * clampf(burning / 80.0, 0.0, 1.0)
 	_draw_flame(stack_tip, height)
 	# What it does, in words, and what it is burning.
 	var words := Vector2(stack_tip.x + 18, stack_tip.y - 12)
 	_text(words, "FLARE", INK, 13)
 	_text(words + Vector2(0, 15), "burns the vapour the", DIM, 12)
 	_text(words + Vector2(0, 29), "condenser can't take", DIM, 12)
-	if venting > 0.0:
-		_text(words + Vector2(0, 45), "%.1f kg/s burning" % venting, FLAME, 13)
+	if burning > 0.0:
+		_text(words + Vector2(0, 45), "%.1f kg/s burning" % burning, FLAME, 13)
 		var fractions: Array = relief.get("composition", {}).get("mass_fractions", [])
+		if vented > 0.0:
+			_text(words + Vector2(0, 76), "the drum's off-gas" if venting <= 0.0 else "%.1f of it off-gas" % vented, DIM, 12)
+			if venting <= 0.0:
+				fractions = _edge(vent_pipe_id)["stream"]["composition"]["mass_fractions"]
 		var bar := Rect2(words + Vector2(0, 52), Vector2(120, 8))
 		var x := bar.position.x
 		for c in fractions.size():
@@ -2615,6 +2688,13 @@ func _draw_overhead_panel(y: float) -> float:
 	if gas is Dictionary and float(gas["held_kg"]) > 0.0 and state in ["", "  VACUUM: UNTESTED"]:
 		state = "  NITROGEN IN"
 		color = WARN
+	# Its vent carrying the drum's vapour (M95.1, §94): the condenser has all
+	# its tubes and the vent has the pressure.
+	var off = ran.get("off_gas")
+	var off_kg_s := float(off["oil_kg_s"]) if off is Dictionary else 0.0
+	if off_kg_s > 0.0 and state in ["", "  PRESSURE HIGH", "  NITROGEN IN"]:
+		state = "  VENTING"
+		color = WARN
 	if line is Dictionary:
 		_text(Vector2(PANEL_X, y), "drum %.2f bar (set %.2f)%s" % [held_pa / 1.0e5, float(ran["set_pressure_pa"]) / 1.0e5, state], color)
 		y += 20
@@ -2636,7 +2716,12 @@ func _draw_overhead_panel(y: float) -> float:
 	else:
 		_text(Vector2(PANEL_X, y), "condenser can take %.1f MW%s" % [float(ran["capacity_w"]) / 1.0e6, ": COOLING LOST" if lost else ""], BAD if lost else INK, 14)
 		y += 18
-	_text(Vector2(PANEL_X, y), "relief %.0f %% open, %.1f kg/s to the flare" % [float(relief.get("opening", 0.0)) * 100.0, venting], BAD if venting > 0.0 else INK, 14)
+	var out := "relief %.0f %% open, %.1f kg/s to the flare" % [float(relief.get("opening", 0.0)) * 100.0, venting]
+	if off is Dictionary:
+		out = "relief %.0f %% open, %.1f kg/s   off-gas vent %.0f %%, %.1f kg/s" % [
+			float(relief.get("opening", 0.0)) * 100.0, venting, float(off["opening"]) * 100.0, off_kg_s
+		]
+	_text(Vector2(PANEL_X, y), out, BAD if venting > 0.0 else (WARN if off_kg_s > 0.0 else INK), 14)
 	y += 18
 	var flooded := float(ran.get("flooded_share", 0.0))
 	# What nitrogen is in it takes the drain's line, unless that has news.
@@ -2724,7 +2809,10 @@ func _draw_furnace() -> void:
 	var out := Vector2(FURNACE_RECT.end.x, FURNACE_RECT.position.y + 40)
 	draw_polyline(PackedVector2Array([out, Vector2(260, out.y), Vector2(260, feed_y), Vector2(COLUMN_RECT.position.x, feed_y)]), PIPE, 6.0)
 	_text(FURNACE_RECT.position + Vector2(0, FURNACE_RECT.size.y + 20), "feed %s, %.0f kg/s" % [_c(_feed_k()), _feed_kg_s()], INK, 14)
-	_text(FURNACE_RECT.position + Vector2(0, FURNACE_RECT.size.y + 38), "%.0f %% flashes in the column" % (_flash() * 100.0), WARN if _flash() > 0.0 else DIM, 13)
+	var flashes := "%.0f %% flashes in the column" % (_flash() * 100.0)
+	if crude_id >= 0:
+		flashes = "%.0f %% flashes   light gas %.1f %%" % [_flash() * 100.0, _light_gas_pct()]
+	_text(FURNACE_RECT.position + Vector2(0, FURNACE_RECT.size.y + 38), flashes, WARN if _flash() > 0.0 else DIM, 13)
 	_draw_feed_loops()
 
 
@@ -3252,9 +3340,10 @@ func _draw_panel() -> void:
 			plant["reboiler_mw"][0], plant["reboiler_mw"][1]
 		], DIM, 14)
 		y += 18
-		_text(Vector2(PANEL_X, y), "water %.0f–%.0f °C, %.0f–%.0f %% of its flow   feed %.0f–%.0f %%" % [
+		_text(Vector2(PANEL_X, y), "water %.0f–%.0f °C, %.0f–%.0f %% of its flow   feed %.0f–%.0f %%%s" % [
 			plant["water_c"][0], plant["water_c"][1], plant["water_share"][0] * 100.0, plant["water_share"][1] * 100.0,
-			plant["feed_share"][0] * 100.0, plant["feed_share"][1] * 100.0
+			plant["feed_share"][0] * 100.0, plant["feed_share"][1] * 100.0,
+			"  gas %.0f–%.0f %%" % plant["light_gas_pct"] if crude_id >= 0 else ""
 		], DIM, 14)
 		return
 	if not region.is_empty():

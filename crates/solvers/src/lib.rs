@@ -44,6 +44,7 @@ pub mod line_flash;
 pub mod molar;
 pub mod network;
 pub mod newton_flow;
+mod off_gas;
 pub mod reactor;
 mod replay;
 pub mod separation;

@@ -39,7 +39,7 @@ const DT: f64 = 0.1;
 const COMPONENT: &str = "[[components]]\nname = \"nitrogen\"\nphase = \"gas\"\ntb_c = -195.8\n\
      molar_mass_kg_per_mol = 0.0280134\ncp_j_per_kg_k = 1040.0\n\n[fidelity]";
 
-const DEVICES: &str = r#"
+pub(crate) const DEVICES: &str = r#"
 
 [nodes.nitrogen_main]
 type = "source"
@@ -89,7 +89,7 @@ length_m = 80.0
 diameter_m = 0.1
 "#;
 
-fn with_gas() -> String {
+pub(crate) fn with_gas() -> String {
     let relief = "relief = { valve = \"column_psv\" } }";
     assert_eq!(PLANT.matches(relief).count(), 1);
     PLANT.replace("[fidelity]", COMPONENT).replace(
@@ -103,7 +103,7 @@ fn engine(src: &str, solver: &str) -> Engine {
     engine_of(&on_solver(src, solver)).unwrap()
 }
 
-fn condenser(s: &Snapshot) -> CondenserOperation {
+pub(crate) fn condenser(s: &Snapshot) -> CondenserOperation {
     reading(s).condenser.unwrap()
 }
 
@@ -111,11 +111,11 @@ fn gas(s: &Snapshot) -> MakeUpGasOperation {
     condenser(s).make_up_gas.expect("the column declares it")
 }
 
-fn drum(s: &Snapshot) -> f64 {
+pub(crate) fn drum(s: &Snapshot) -> f64 {
     condenser(s).overhead.unwrap().drum_pressure_pa
 }
 
-fn pipe<'a>(s: &'a Snapshot, name: &str) -> &'a refinery_core::stream::Stream {
+pub(crate) fn pipe<'a>(s: &'a Snapshot, name: &str) -> &'a refinery_core::stream::Stream {
     &s.edges.iter().find(|e| e.name == name).unwrap().stream
 }
 
@@ -128,7 +128,7 @@ fn held(engine: &Engine) -> MakeUpGasState {
 }
 
 /// The pressure loop's mode and the cooling water's inlet [°C].
-fn operate(engine: &mut Engine, mode: ControlMode, water_c: f64) {
+pub(crate) fn operate(engine: &mut Engine, mode: ControlMode, water_c: f64) {
     let node = engine.graph.find_node("column").unwrap();
     engine
         .apply(Command::SetControllerMode {
@@ -287,7 +287,7 @@ fn valve(kv: f64, opening: f64, p1: f64, p2: f64) -> f64 {
 /// (M90.3, `column_overhead_plant.rs`).
 const STORE: f64 = 9.5e3;
 
-fn smooth(t: f64) -> f64 {
+pub(crate) fn smooth(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

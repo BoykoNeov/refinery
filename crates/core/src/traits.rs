@@ -993,6 +993,22 @@ pub struct CondenserReading {
     /// The make-up gas this pass (M94, docs/DESIGN.md §92), where the
     /// condenser declares it.
     pub make_up_gas: Option<MakeUpGasReading>,
+    /// The drum's off-gas this pass (M95.1, docs/DESIGN.md §94), where the
+    /// condenser declares its vent.
+    pub off_gas: Option<OffGasReading>,
+}
+
+/// A reflux drum's off-gas as its vent ran a pass (M95.1, docs/DESIGN.md §94).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OffGasReading {
+    /// The vent's opening [-], 0 (shut) to 1.
+    pub opening: f64,
+    /// The oil's vapour it passed, and all it passed, any make-up gas counted
+    /// [kg/s].
+    pub oil: KgPerSec,
+    pub flow: KgPerSec,
+    /// The temperature it left at [K].
+    pub temperature: Kelvin,
 }
 
 /// A column's make-up gas as it ran a pass (M94, docs/DESIGN.md §92).

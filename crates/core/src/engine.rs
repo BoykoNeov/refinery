@@ -3442,6 +3442,21 @@ impl Engine {
             }
         }
 
+        // Its drum's off-gas likewise (M95.1, docs/DESIGN.md §94), on the
+        // stream the tick started from.
+        for (column, vent) in self.graph.drum_vents() {
+            let Some(latent) = self
+                .graph
+                .off_gas_state(column)
+                .map(|stream| (stream.flow.value() > 0.0).then_some(stream.latent))
+            else {
+                continue;
+            };
+            for edge in vent.line {
+                self.graph.pipe_mut(edge).stream.latent = latent;
+            }
+        }
+
         // 4. Validation: nothing non-finite escapes a tick.
         for eid in self.graph.edge_ids() {
             if !self.graph.pipe(eid).stream.all_finite() {
@@ -5074,6 +5089,14 @@ impl Engine {
                                                 supply_kg_s: gas.supply.value(),
                                                 vent_kg_s: gas.vent.value(),
                                                 covered_share: gas.covered_share,
+                                            }
+                                        }),
+                                        off_gas: condenser.off_gas.map(|gas| {
+                                            crate::snapshot::OffGasOperation {
+                                                opening: gas.opening,
+                                                oil_kg_s: gas.oil.value(),
+                                                vent_kg_s: gas.flow.value(),
+                                                temperature_k: gas.temperature.value(),
                                             }
                                         }),
                                     }

@@ -38,8 +38,8 @@ use refinery_core::traits::{
     CascadeProfile, ColumnPass, ColumnPressureLevel, ColumnPressureModel, CondenserRating,
     CondenserRatingModel, CondenserReading, CondenserWater, CondensingSide, CoolingWater,
     CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun,
-    MakeUpGasReading, OverheadReading, PressureBalance, PressureTrials, ReliefVent, Separation,
-    SeparationModel, ShortDraw, SlopFlow, SlopVessel, ThermoModel, STOPPED_DRAW_SHARE,
+    MakeUpGasReading, OffGasReading, OverheadReading, PressureBalance, PressureTrials, ReliefVent,
+    Separation, SeparationModel, ShortDraw, SlopFlow, SlopVessel, ThermoModel, STOPPED_DRAW_SHARE,
 };
 use refinery_core::units::{
     CubicMeter, Kelvin, Kg, KgPerM3, KgPerSec, Pascal, PerMeter4, Seconds, Watt, WattPerKelvin,
@@ -60,6 +60,7 @@ use crate::condenser_rating::OneTemperatureRating;
 use crate::flash::{flash_isothermal, FlashResult};
 use crate::line_flash::flash_on_the_line;
 use crate::molar::MoleFractions;
+use crate::off_gas::{next_off_gas, DrumVapour, GasInDrum, PartlyCondensed};
 
 /// How far a column that holds liquid lets its trays' pressure drops lag what
 /// their loads ask [s] (M74, docs/DESIGN.md §79.4): the time the vapour held
@@ -1205,6 +1206,7 @@ impl HeatBalanceCascade {
                         x: &x,
                         pressure: setup.condenser_pressure,
                         bubble: condenser_t,
+                        uncondensed: None,
                     };
                     let ua = condenser_ua(
                         condenser,
@@ -1217,6 +1219,21 @@ impl HeatBalanceCascade {
                     state.column_pressure = Some(pass.pressure);
                     // Its overhead starts with no gas in it (M94, §92).
                     state.make_up_gas = condenser.make_up_gas.map(|_| MakeUpGasState::EMPTY);
+                    // Its vent stands at the set's opening, shut (M95.1, §94).
+                    state.off_gas = condenser
+                        .off_gas
+                        .map(|vent| {
+                            next_off_gas(
+                                slate,
+                                setup.thermo,
+                                &vent,
+                                state,
+                                setup.condenser_pressure,
+                                declared.tick,
+                                None,
+                            )
+                        })
+                        .transpose()?;
                     // The overhead line sized on the vapour the column settled
                     // on (M90.1, docs/DESIGN.md §87): `G = Δp₀·ρ₀/ṁ₀²`.
                     let overhead = match condenser.running_drop() {
@@ -1282,6 +1299,12 @@ impl HeatBalanceCascade {
                             supply: KgPerSec(0.0),
                             vent: KgPerSec(0.0),
                             covered_share: 0.0,
+                        }),
+                        off_gas: state.off_gas.as_ref().map(|stream| OffGasReading {
+                            opening: stream.opening,
+                            oil: stream.flow,
+                            flow: stream.flow,
+                            temperature: stream.temperature,
                         }),
                     })
                 }
@@ -1430,6 +1453,7 @@ fn starting_holdup(
         overhead_resistance: None,
         pressure_slope: None,
         make_up_gas: None,
+        off_gas: None,
     })
 }
 
@@ -1500,6 +1524,11 @@ pub struct DrumSide<'s> {
     x: &'s MoleFractions,
     pressure: Pascal,
     bubble: Kelvin,
+    /// What leaves uncondensed at `bubble` (M95.1, docs/DESIGN.md §94), as a
+    /// share of the moles sent and its composition; `None` from a total
+    /// condenser. With some, `x` is all it was sent and `bubble` the drum's
+    /// temperature, where the curve stops short of that `x`'s bubble point.
+    uncondensed: Option<(f64, &'s [f64])>,
 }
 
 impl<'s> DrumSide<'s> {
@@ -1518,6 +1547,7 @@ impl<'s> DrumSide<'s> {
             x,
             pressure,
             bubble,
+            uncondensed: None,
         }
     }
 }
@@ -1548,7 +1578,14 @@ impl CondensingSide for DrumSide<'_> {
         let enthalpy = |t: f64, vapour: f64, y: &[f64]| -> Result<f64, SimError> {
             Ok(cp * (t - bottom) + vapour * mixture_dh_vap(self.slate, self.thermo, y, Kelvin(t))?)
         };
-        let at_dew = enthalpy(top, 1.0, self.x.fractions())?;
+        let mut at_dew = enthalpy(top, 1.0, self.x.fractions())?;
+        // Of a partial condenser, what it gives up down to the drum: the
+        // latent heat of what leaves uncondensed stays in it (M95.1, §94).
+        let kept = match self.uncondensed {
+            Some((share, y)) => enthalpy(bottom, share, y)?,
+            None => 0.0,
+        };
+        at_dew -= kept;
         if !(at_dew.is_finite() && at_dew > 0.0 && top >= bottom) {
             return Err(SimError::Numerical(format!(
                 "the column's condensing curve cannot be read: dew point {:.2} °C, bubble point                  {:.2} °C, {at_dew:.4e} J/mol to condense (docs/DESIGN.md §86.2)",
@@ -1567,7 +1604,8 @@ impl CondensingSide for DrumSide<'_> {
             } else {
                 let flash =
                     flash_isothermal(self.x, self.slate, self.thermo, Kelvin(t), self.pressure)?;
-                (at_dew - enthalpy(t, flash.vapour_fraction, flash.vapour.fractions())?) / at_dew
+                (at_dew - (enthalpy(t, flash.vapour_fraction, flash.vapour.fractions())? - kept))
+                    / at_dew
             };
             if !(share.is_finite() && share >= last && share <= 1.0) {
                 return Err(SimError::Numerical(format!(
@@ -1697,6 +1735,10 @@ struct Balance {
 /// sent at `pressure`, so the books are the step's: the uncondensed vapour
 /// is a pressure, not a stock.
 ///
+/// `off_gas` is the oil's vapour the drum's vent takes (M95.1, §94), where it
+/// takes any, beside what the relief takes off the top before the condenser
+/// [mol/s]: the duty has already left its heat out.
+///
 /// `flooded` [-] is the share of the tubes the drum's liquid has backed up
 /// into, its drain shut (M75.2, docs/DESIGN.md §80.3): the capacity is the
 /// rest's, `C(P)·(1 − flooded)`. Read off the start-of-tick drum, the same
@@ -1714,6 +1756,7 @@ fn condenser_balance(
     previous: Pascal,
     tick: Seconds,
     gas: Option<&OverheadGas>,
+    off_gas: Option<(&DrumVapour, f64)>,
 ) -> Result<Balance, SimError> {
     let (Some(next), Some(profile), Some(duty)) = (
         separation.holdup.as_ref(),
@@ -1728,12 +1771,31 @@ fn condenser_balance(
     };
     let x = MoleFractions::from_mass(&next.drum_composition, slate)?;
     let bubble = bubble_temperature(slate, thermo, &x, pressure, "the column's condensate")?;
+    // With off-gas leaving, the condenser stops at the drum's temperature with
+    // that much uncondensed (M95.1, docs/DESIGN.md §94).
+    let partial = match off_gas {
+        Some((vapour, vented)) => {
+            let sent = profile.vapour.first().copied().unwrap_or(0.0);
+            Some(PartlyCondensed::of(
+                slate,
+                thermo,
+                &x,
+                (bubble, pressure),
+                sent - vented.min(sent),
+                vapour.total,
+            )?)
+        }
+        None => None,
+    };
     let side = DrumSide {
         slate,
         thermo,
-        x: &x,
+        x: partial.as_ref().map_or(&x, |partial| &partial.sent),
         pressure,
         bubble,
+        uncondensed: partial
+            .as_ref()
+            .map(|partial| (partial.uncondensed, partial.vapour.as_slice())),
     };
     let (mut capacity, mut boiling) = tube_capacity(condenser, ua, rating, &side)?;
     if condenser.coolant_lost {
@@ -1816,6 +1878,20 @@ struct OverheadGas {
     vent: KgPerSec,
 }
 
+/// The oil's vapour `state`'s off-gas takes this tick, `None` where nothing
+/// leaves (M95.1, docs/DESIGN.md §94).
+fn drum_vapour(
+    slate: &Slate,
+    condenser: &ColumnCondenser,
+    state: &HoldupState,
+) -> Option<DrumVapour> {
+    let gas = condenser
+        .make_up_gas
+        .map(|gas| (gas.component, gas.temperature.value()));
+    let stream = state.off_gas.as_ref()?;
+    Some(DrumVapour::of(slate, stream, gas)).filter(|vapour| vapour.total > 0.0)
+}
+
 impl OverheadGas {
     fn new(
         slate: &Slate,
@@ -1879,15 +1955,14 @@ impl OverheadGas {
         let pure = Composition::pure(slate.len(), declared.component);
         let gamma = crate::network::vapour_gamma(slate, &pure);
         let flow = |valve: &GasValve, opening: f64, inlet: f64, outlet: f64| {
-            if opening < crate::network::OPEN_EPS || inlet <= outlet {
-                return 0.0;
-            }
-            // Ideal gas at the inlet: ρ = P·M/(R·T).
-            let density = inlet * self.molar_mass / (R_GAS * self.temperature);
-            let cv = valve.cv_max * opening;
-            let alpha = (density / crate::network::RHO_WATER_REF) / (cv * cv);
-            let x_choke = crate::elements::specific_heat_ratio_factor(gamma) * valve.x_t;
-            density * crate::elements::gas_valve_flow(alpha, inlet - outlet, inlet, x_choke, 0.0)
+            crate::off_gas::gas_valve_mass_flow(
+                valve,
+                opening,
+                (inlet, outlet),
+                self.molar_mass,
+                self.temperature,
+                gamma,
+            )
         };
         let drum = drum.value();
         let header = declared.supply_pressure.value();
@@ -2009,7 +2084,7 @@ fn stepped_pass(
     feed_vapour_fraction: f64,
 ) -> Result<Separation, SimError> {
     let (Some(condenser), Some(ua)) = (&holdup.condenser, state.condenser_ua) else {
-        return stepped_pass_at(setup, holdup, state, feed_vapour_fraction, None);
+        return stepped_pass_at(setup, holdup, state, feed_vapour_fraction, None, None);
     };
     let set = condenser.set_pressure.value();
     let design = condenser.design_pressure.value();
@@ -2060,6 +2135,7 @@ fn stepped_pass(
         upper,
         line,
         gas,
+        off_gas: drum_vapour(setup.pass.slate, condenser, state),
         tried: Vec::new(),
     };
     let solved = pressure.top_pressure(&mut trials)?.value();
@@ -2088,6 +2164,35 @@ fn stepped_pass(
         if let (Some(declared), Some(gas)) = (&condenser.make_up_gas, &trials.gas) {
             next.make_up_gas =
                 Some(gas.next(setup.pass.slate, declared, Pascal(drum), holdup.tick)?);
+        }
+        if let Some(declared) = &condenser.off_gas {
+            // Its vent on what the drum now holds, any make-up gas mixed in
+            // by its share of the space (M95.1, docs/DESIGN.md §94).
+            let mixed = match (&condenser.make_up_gas, &trials.gas) {
+                (Some(made_up), Some(gas)) => Some(GasInDrum {
+                    component: made_up.component,
+                    temperature: gas.temperature,
+                    share: gas.covered_share(Pascal(drum)),
+                    held: gas.held,
+                }),
+                _ => None,
+            };
+            let stream = next_off_gas(
+                setup.pass.slate,
+                setup.thermo,
+                declared,
+                next,
+                Pascal(drum),
+                holdup.tick,
+                mixed.as_ref(),
+            )?;
+            if let (Some(gas), Some(mixed)) = (next.make_up_gas.as_mut(), &mixed) {
+                // What of the stream is that gas, in place of the vent of it
+                // alone.
+                gas.vent =
+                    KgPerSec(stream.flow.value() * stream.composition.fractions()[mixed.component]);
+            }
+            next.off_gas = Some(stream);
         }
     }
     let reading = CondenserReading {
@@ -2119,6 +2224,18 @@ fn stepped_pass(
         overhead,
         overhead_unread: overhead_unread(condenser),
         make_up_gas: trials.gas.as_ref().map(|gas| gas.reading(Pascal(drum))),
+        off_gas: state.off_gas.as_ref().map(|stream| {
+            let oil = trials
+                .off_gas
+                .as_ref()
+                .map_or(0.0, |vapour| vapour.mass(setup.pass.slate));
+            OffGasReading {
+                opening: stream.opening,
+                oil: KgPerSec(oil),
+                flow: stream.flow,
+                temperature: stream.temperature,
+            }
+        }),
     };
     separation.holdup_reading = separation.holdup_reading.map(|before| HoldupReading {
         condenser: Some(reading),
@@ -2192,6 +2309,9 @@ struct ColumnTrials<'s, 'a> {
     line: Option<(PerMeter4, f64)>,
     /// The make-up gas in its overhead, where it declares some (M94, §92).
     gas: Option<OverheadGas>,
+    /// The oil's vapour its drum's vent takes this tick (M95.1, §94), the
+    /// same at every trial; `None` while it takes none.
+    off_gas: Option<DrumVapour>,
     /// Each trial: its top pressure [Pa], its step, its balance and, with a
     /// drop, its overhead line.
     tried: Vec<(f64, Separation, Balance, Option<OverheadReading>)>,
@@ -2228,6 +2348,7 @@ impl ColumnTrials<'_, '_> {
             self.state,
             self.feed_vapour_fraction,
             venting,
+            self.off_gas.as_ref(),
         )
     }
 
@@ -2473,6 +2594,7 @@ impl PressureTrials for ColumnTrials<'_, '_> {
                         self.state,
                         self.feed_vapour_fraction,
                         venting,
+                        self.off_gas.as_ref(),
                     )?
                 } else {
                     self.step_at(pressure, pressure, venting)?
@@ -2507,6 +2629,9 @@ impl PressureTrials for ColumnTrials<'_, '_> {
             Pascal(drum_before),
             self.holdup.tick,
             self.gas.as_ref(),
+            self.off_gas
+                .as_ref()
+                .map(|vapour| (vapour, venting.map_or(0.0, |venting| venting.mol_s))),
         )?;
         let reading = PressureBalance {
             residual: Watt(balance.residual),
@@ -2525,6 +2650,7 @@ fn stepped_pass_at(
     state: &HoldupState,
     feed_vapour_fraction: f64,
     venting: Option<Venting>,
+    off_gas: Option<&DrumVapour>,
 ) -> Result<Separation, SimError> {
     let pass = setup.pass;
     let slate = pass.slate;
@@ -2574,6 +2700,7 @@ fn stepped_pass_at(
         energy_scale,
         tolerance: setup.tolerance,
         vent: venting.map_or(0.0, |venting| venting.mol_s),
+        off_gas,
         limits: &limits,
     };
     // The last tick's answer is where Newton starts — a hint; failing one,

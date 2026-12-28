@@ -18,7 +18,7 @@
 //! The plants are the shipped `hydrocracker_bed.toml`, `hydrocracker_trip.toml`,
 //! `hydrocracker_quench.toml`, `hydrocracker_wall_failure.toml`,
 //! `hydrocracker_hydrogen_wall.toml`, `hydrocracker_hydrogen_quench.toml` and
-//! `crude_unit_hydrocracker_nitrogen.toml`;
+//! `crude_unit_hydrocracker_offgas.toml`;
 //! their physics is gated in `crates/scenarios/tests/`
 //! (`hydrocracker_reference.rs`, `bed_trip_reference.rs`, `quench_reference.rs`,
 //! `bed_wall_reference.rs`, `hydrogen_leak_reference.rs`,
@@ -744,7 +744,7 @@ fn slow_the_hydrogen_quench_timeline_vents_the_loop_and_wins_the_bed_back() {
 #[test]
 fn slow_the_joined_timeline_trips_and_restarts_the_reactor() {
     let mut screen = Screen::load(
-        "crude_unit_hydrocracker_nitrogen.toml",
+        "crude_unit_hydrocracker_offgas.toml",
         &[
             "feed_drum",
             "charge_pump",

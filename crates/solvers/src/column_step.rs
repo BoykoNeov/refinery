@@ -107,7 +107,9 @@ const VAPOUR_SCALE_MOL_S: f64 = 500.0;
 const EMPTY_SLOPE_KG: f64 = 1.0;
 
 /// Newton steps before a tick's step is refused.
-const MAX_ITERATIONS: u32 = 40;
+/// 40 until M95.1 (docs/DESIGN.md §94): the cooling water back after a quarter
+/// of an hour without, the feed stage takes 46 short ones on one tick.
+const MAX_ITERATIONS: u32 = 80;
 
 /// Times a tick is solved again with a draw past its line's limit scaled
 /// back to it (M86.5, docs/DESIGN.md §84.5): one lands within round-off.
@@ -153,6 +155,10 @@ pub(crate) struct ColumnStep<'a> {
     /// shut. What it takes past the top stage's vapour flashes off the
     /// drum's liquid.
     pub(crate) vent: f64,
+    /// The oil's vapour its drum's off-gas takes this tick (M95.1,
+    /// docs/DESIGN.md §94), set before the step: out of the drum beside the
+    /// reflux and the distillate. `None` without one or shut.
+    pub(crate) off_gas: Option<&'a crate::off_gas::DrumVapour>,
     /// The most each draw's line delivers [kg/s], by the plan's draw, or
     /// empty where no line is short (M86.2, docs/DESIGN.md §84.2): a draw
     /// runs at no more, and what it cannot take stays — on its tray, in the
@@ -840,10 +846,14 @@ impl ColumnStep<'_> {
         // The condenser takes what the top vapour brings less what leaves the
         // drum and what its liquid comes to hold. The drum's flash leaves as
         // the top's vapour, its latent heat the condenser's to give (M75.3).
-        let condenser_duty = at.into_drum * at.top_vapour_enthalpy
+        let mut condenser_duty = at.into_drum * at.top_vapour_enthalpy
             - at.flashed * at.top_vapour_enthalpy
             - (set.reflux + set.distillate) * at.reflux_enthalpy
             - (at.drum_next * at.reflux_enthalpy - at.drum_held * set.drum_enthalpy) / dt;
+        if let Some(off_gas) = self.off_gas {
+            // The off-gas leaves a vapour: its heat is not the condenser's.
+            condenser_duty -= off_gas.heat;
+        }
         let (k, dh_vap) = at
             .rows
             .into_iter()
@@ -966,6 +976,9 @@ impl ColumnStep<'_> {
             };
             return Err(outside(&format!("{which} ran out of liquid")));
         }
+        if let Some(off_gas) = self.off_gas {
+            drum_next -= dt * off_gas.total;
+        }
         if drum_next.is_nan() || drum_next < -slack {
             return Err(outside("the reflux drum ran out of liquid"));
         }
@@ -1024,7 +1037,10 @@ impl ColumnStep<'_> {
             let diagonal = drum_next / dt + set.reflux + set.distillate + flashed;
             for c in 0..nc {
                 let upper = -into_drum * rows[0].k[c];
-                let rhs = drum[c] / dt;
+                let mut rhs = drum[c] / dt;
+                if let Some(off_gas) = self.off_gas {
+                    rhs -= off_gas.moles[c];
+                }
                 let pivot = pivot_of(0.0, diagonal, upper, rhs);
                 singular |= pivot == 0.0;
                 over[c] = upper / pivot;
@@ -1376,6 +1392,8 @@ impl ColumnStep<'_> {
             pressure_slope: state.pressure_slope,
             // Moved with the pressure (M94, `heat_balance::OverheadGas`).
             make_up_gas: state.make_up_gas,
+            // Moved with it too (M95.1, `off_gas::next_off_gas`).
+            off_gas: state.off_gas.clone(),
         };
         Ok(Stepped {
             temperatures: u[..n].to_vec(),

@@ -1013,6 +1013,24 @@ pub struct CondenserOperation {
     /// serialized, on a condenser that declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub make_up_gas: Option<MakeUpGasOperation>,
+    /// What the reflux drum's off-gas vent passed (M95.1, docs/DESIGN.md §94).
+    /// Absent, not serialized, on a condenser that declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_gas: Option<OffGasOperation>,
+}
+
+/// A reflux drum's off-gas as it ran — see `CondenserOperation::off_gas`. Its
+/// composition is its pipes'.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OffGasOperation {
+    /// The vent's opening [-], 0 (shut) to 1.
+    pub opening: f64,
+    /// The oil's vapour in what it passed [kg/s].
+    pub oil_kg_s: f64,
+    /// All it passed, the make-up gas counted [kg/s].
+    pub vent_kg_s: f64,
+    /// The temperature it left at [K].
+    pub temperature_k: f64,
 }
 
 /// A column's make-up gas as it ran — see `CondenserOperation::make_up_gas`.

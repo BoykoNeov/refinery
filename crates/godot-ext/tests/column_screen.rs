@@ -1711,11 +1711,12 @@ fn slow_the_overhead_plant_timeline() {
 /// unit upstream of a reactor. The crude furnace's outlet 20 K up at 240 and
 /// back at 1 440, which the feed furnace's loop keeps from the bed; at 2 640
 /// the feed halved and the reboiler turned down, and the reactor's charge
-/// halves with the gas oil behind the drum.
+/// halves with the gas oil behind the drum; all of it back at 5 040, and at
+/// 6 240 the crude turns light, 2 % of it gas (M95.1, §94): the drum's vent opens.
 #[test]
 fn slow_the_joined_plant_timeline() {
     let mut screen = Screen::load(
-        "crude_unit_hydrocracker_nitrogen.toml",
+        "crude_unit_hydrocracker_offgas.toml",
         "furnace",
         "transfer_line",
         &[
@@ -1773,4 +1774,29 @@ fn slow_the_joined_plant_timeline() {
     assert!(half.0 < 0.6 * full.0, "the gas oil follows the feed");
     assert!(half.1 < 0.6 * full.1, "and the charge follows the gas oil");
     assert!((bed_k(&screen) - rest).abs() < 8.0);
+
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":1,"value":{"kg_per_s":103.5692,"variable":"flow"}}"#,
+    );
+    screen.send(&format!(
+        r#"{{"cmd":"set_reboiler_duty","duty":86700000.0,"node":{column}}}"#
+    ));
+    screen.run_to(6240);
+    let vent = |screen: &Screen| {
+        let c =
+            &screen.snapshot()["nodes"][column as usize]["column_operation"]["holdup"]["condenser"];
+        (
+            c["off_gas"]["oil_kg_s"].as_f64().unwrap(),
+            c["overhead"]["drum_pressure_pa"].as_f64().unwrap() / 1e5,
+        )
+    };
+    assert_eq!(vent(&screen).0, 0.0, "shut on ordinary crude");
+    let source = screen.session.node_id("crude_source");
+    screen.send(&format!(
+        r#"{{"cmd":"set_source_composition","composition":{{"mass_fractions":[0.0784,0.1372,0.1568,0.196,0.1372,0.2744,0.02,0.0,0.0]}},"node":{source}}}"#
+    ));
+    screen.run_to(7440);
+    let (off_gas, drum) = vent(&screen);
+    println!("JOINED light crude: {off_gas} kg/s of off-gas, drum {drum} bar");
+    assert!(off_gas > 2.0 && drum < 1.35, "{off_gas} {drum}");
 }

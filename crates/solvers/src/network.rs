@@ -934,13 +934,15 @@ pub fn validate_degrees(graph: &PlantGraph) -> Result<(), SimError> {
                     .as_ref()
                     .map_or(0, |spec| spec.loops.iter().filter(|l| !l.line.is_empty()).count());
                 let relief = usize::from(graph.column_relief(nid).is_some());
-                // Its make-up gas's supply in and vent out (M94, §92).
+                // Its make-up gas's supply in (M94, §92), and its drum's vent
+                // out, that gas's or its off-gas's (M95.1, §94).
                 let gas = usize::from(graph.column_make_up_gas(nid).is_some());
+                let vent = usize::from(graph.drum_vent(nid).is_some());
                 Some((
                     1 + usize::from(cascade.as_ref().is_some_and(|spec| spec.steam.is_some()))
                         + loops
                         + gas,
-                    draws.len() + loops + relief + gas,
+                    draws.len() + loops + relief + vent,
                 ))
             }
             _ => None,
@@ -5968,11 +5970,14 @@ pub fn march_draw_lines(
             line_stage_pressure(graph, previous_states, column, None)?,
         );
     }
-    // Its make-up gas's two valves the same way (M94, docs/DESIGN.md §92):
-    // each pinned at its inlet, the supply's pressure and the drum's.
-    for (column, gas) in graph.make_up_gases() {
+    // Its make-up gas's supply and its drum's vent the same way (M94, M95.1,
+    // docs/DESIGN.md §92, §94): each pinned at its inlet, the supply's
+    // pressure and the drum's.
+    for (_, gas) in graph.make_up_gases() {
         pins.pressure
             .insert(gas.supply.valve, gas.supply_pressure.value());
+    }
+    for (column, vent) in graph.drum_vents() {
         let drum = match &graph.node(column).kind {
             NodeKind::Column {
                 cascade: Some(spec),
@@ -5985,7 +5990,7 @@ pub fn march_draw_lines(
             _ => None,
         };
         pins.pressure.insert(
-            gas.vent.valve,
+            vent.valve,
             match drum {
                 Some(drum) => drum.value(),
                 None => line_stage_pressure(graph, previous_states, column, None)?,
