@@ -12,6 +12,26 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M94 is CLOSED (2026-12-28): nitrogen keeps the crude column out of a vacuum
+(DESIGN §92), the user's choice after M93.**
+- **The engine**: `condenser_limit.make_up_gas = { supply, vent }`: a gas that does not
+  condense comes in through a check valve as the reflux drum's pressure falls, covers condenser
+  tubes while it is held, and leaves by a vent to the flare. 83 shipped plants
+  byte-identical on both solvers.
+- **The plant**: `crude_unit_hydrocracker_nitrogen`, M93's joined plant with the gas, nothing
+  else changed.
+- **What it does**: the cold fault that took the drum to 0.23 bar and stopped the plant when
+  the feed came back now stops at 1.041, and the plant runs on. 118 of 120 cases of the key
+  range ran, every vacuum corner among them; the two stops are a water cooler left almost dry.
+- **For the operator**: gas left under the vent's 1.25 bar keeps its tubes covered; raising the
+  pressure target to 1.32 bar for five minutes sends it to the flare.
+- **The screens**: both draw this plant now; the column screen shows the gas and says when it
+  is in.
+- **Left open**: the older crude units have none (C38); the vent passes the gas alone (C46);
+  C45, C37, plan Level 2.0.
+
+---
+
 **M93 is CLOSED (2026-12-28): a relief valve on the joined plant's high-pressure
 separator (DESIGN §91), the user's choice after M91.**
 - **The engine**: a relief valve may stand where a gas travels with the oil. It was

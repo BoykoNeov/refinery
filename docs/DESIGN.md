@@ -36039,3 +36039,93 @@ gas and oil against the control valve that stands as open; shut under its set) a
 `crude_unit_hydrocracker_relief.rs`, both solvers; the reactor screen's story, whose
 restart now lifts the valve. Mutations, three, all caught:
 the valve refused again on either value, and its `x_t` refused where liquid comes too.
+
+## 92. Make-up gas: a column kept out of a vacuum (M94, 2026-12-28)
+
+With its pressure loop in manual, cold water and little vapour, a crude column's condenser
+goes on condensing and pulls the overhead into a vacuum: 0.30–0.46 bar on the pressure
+plant, 0.21 on the drum plant, 0.23 on the joined one (ledger C38). The plant stops when
+the feed comes back at once: the overhead line then drops more than the top has. A real
+unit is kept out of it with a gas that does not condense, let into the overhead as the
+pressure falls (Kister, *Distillation Operation*, §17.2). This section adds it.
+
+**What is declared.** `condenser_limit.make_up_gas = { supply, vent }` names two valves on
+the map. `supply` is a `check_valve`, one pipe into it from a `source` of one pure gas, one
+out of it into the column. `vent` is a `relief_valve`, one pipe from the column, one to a
+flare. Both read the reflux drum. As with the column's relief (§80.6), each node is its
+valve's datasheet, the column owns the flows, and all four pipes are prescribed. The
+loader refuses, each by name: a valve of another kind, a line of another shape, a supply
+that would flow at rest or is not one gas, a vent set at or below the drum's own pressure
+or above the design pressure, a pop valve, no `x_t`.
+
+**The model.** The gas does not condense, so the vapour sweeps it to the condenser's far
+end and into the drum's vapour space, where it covers tubes (Rose, *Distillation Design in
+Practice*, ch. 8, on inert blanketing). It is one number, the mass held `m`:
+
+```text
+dm/dt   = supply − vent
+covered = min(1, (m/M)·R·T/P_drum / (condenser shell + drum − drum's liquid))
+capacity × (1 − covered)
+balance −= (net mol/s)·(T/T_top)·λ      the gas let in fills the overhead as vapour does
+```
+
+- Both valves run on laws the engine has: a check's opening, a relief's opening, the ISA
+  gas valve (ISA-75.01), pipe losses neglected as the relief's are.
+- Their flows are worked out at the end of a tick from the drum's pressure and stand for
+  the next one. The lag is stable: by hand, one tick's flow moves the drum by about 3 % of
+  what would make it swing.
+- The gas stays at its supply's temperature, apart from the oil: it joins no stage, no
+  liquid and no product, and the oil's mass and heat balances close as they did.
+
+**The plant**: `crude_unit_hydrocracker_nitrogen.toml`, a new file: `_relief` (§91) with
+nitrogen, its two valves and four pipes, and not a number else, which a test holds the two
+files to. Both screens' joined plant is this one now.
+
+| | | from |
+|---|---|---|
+| main | 1.15 bar, 25 °C | below the drum's 1.23, so shut at rest; above the atmosphere |
+| vent | from 1.25 bar, full open at 1.35 | just over the drum's set |
+| Kv, both | 100 | 0.05 kg/s at a twentieth of a bar, against 8 kg held |
+
+**What it does.** The fault that stopped the plant: furnace out, half the feed, 5 °C water,
+the loop in manual, then everything put back at once.
+
+| drum plant's own cold story (§87.3) | without | with |
+|---|---|---|
+| drum's lowest | 0.675 bar | 1.059 bar |
+
+| joined plant | without | with |
+|---|---|---|
+| drum's lowest | 0.227 bar | 1.041 bar |
+| the feed put back at once | stops | runs |
+
+The key range (`m91_7/probe.rs`, `m94/results.txt`): 120 cases, 118 ran. All 24
+corners that put the column on cold water with its loop in manual (5, 15, 25 °C, furnace lit
+or out, four ways back) ran, the drum never below 1.041 bar; so did the 24 of ordinary crude
+upsets, in which no nitrogen flowed; 70 of 72 random walks ran, 25 of them with gas in, the
+lowest 0.991 bar for a moment, and walk 35, C38's stop, among them. The two that stopped are
+walks 24 and 104 on one refusal, a water cooler left with 50 kg/s against 15 MW (§88.7).
+
+**The gas has to be let out again.** Under the vent's 1.25 bar whatever is left stays, and
+its tubes stay covered: ten minutes after the return the drum stands at 1.255 bar, 3.2 kg
+left, over its 1.23 with a condenser that has nothing to spare. That is what an operator
+meets, and what one does about it works: the loop's target raised to 1.32 bar for five
+minutes sends the gas to the flare, and back at 1.23 the drum stands on it.
+
+**Two gaps closed on the way.** `SetReservoirPressure` on a flare did not reach the copy a
+column's relief keeps of it (since §80.6); it does now, and the same for the supply and
+the vent. The supply's temperature and composition are refused as commands, since the
+overhead holds one gas at one temperature.
+
+**What it is not**: the vent passes the gas alone, where a real one takes vapour with it
+once the gas thins (ledger C46); the relief, upstream of the condenser, carries no
+nitrogen; a vacuum breaker that lets in air is not modelled, and on oil would not be wanted.
+
+Tests: `column_make_up_gas.rs` (the drum plant with the gas declared inline: refusals, at
+rest, both flows by hand every tick within 1e-6 kg/s, the gas's own balance, the oil's
+books, the covered share, the main lost) and `crude_unit_hydrocracker_nitrogen.rs`, both
+solvers. Mutations: seven, all caught: the tubes left uncovered, the gas's own volume
+left out, the drum's room not counted, a vent not held to what there is, the gas drawn off
+into the oil, the flare's pressure not followed, the supply's temperature movable. The second
+and fourth survived at first; the by-hand fall of the drum (vapour and gas, within 12 Pa of
+1130) and the count of what left were added for them.

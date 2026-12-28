@@ -934,10 +934,13 @@ pub fn validate_degrees(graph: &PlantGraph) -> Result<(), SimError> {
                     .as_ref()
                     .map_or(0, |spec| spec.loops.iter().filter(|l| !l.line.is_empty()).count());
                 let relief = usize::from(graph.column_relief(nid).is_some());
+                // Its make-up gas's supply in and vent out (M94, §92).
+                let gas = usize::from(graph.column_make_up_gas(nid).is_some());
                 Some((
                     1 + usize::from(cascade.as_ref().is_some_and(|spec| spec.steam.is_some()))
-                        + loops,
-                    draws.len() + loops + relief,
+                        + loops
+                        + gas,
+                    draws.len() + loops + relief + gas,
                 ))
             }
             _ => None,
@@ -4088,7 +4091,7 @@ fn relief_states(graph: &PlantGraph, pressures: &BTreeMap<NodeId, f64>) -> BTree
             relief_opening_at(kind, 0.0)?;
             // A column's relief opens on the column's pressure solve, never
             // on the network's (M75.3.2, docs/DESIGN.md §80.6).
-            if graph.relief_valve_column(nid).is_some() {
+            if graph.relief_valve_column(nid).is_some() || graph.gas_valve_column(nid).is_some() {
                 return None;
             }
             let open = pressures
@@ -5963,6 +5966,30 @@ pub fn march_draw_lines(
         pins.pressure.insert(
             relief.valve,
             line_stage_pressure(graph, previous_states, column, None)?,
+        );
+    }
+    // Its make-up gas's two valves the same way (M94, docs/DESIGN.md §92):
+    // each pinned at its inlet, the supply's pressure and the drum's.
+    for (column, gas) in graph.make_up_gases() {
+        pins.pressure
+            .insert(gas.supply.valve, gas.supply_pressure.value());
+        let drum = match &graph.node(column).kind {
+            NodeKind::Column {
+                cascade: Some(spec),
+                ..
+            } => spec
+                .holdup
+                .as_ref()
+                .and_then(|holdup| holdup.state.as_ref())
+                .and_then(|state| state.drum_pressure),
+            _ => None,
+        };
+        pins.pressure.insert(
+            gas.vent.valve,
+            match drum {
+                Some(drum) => drum.value(),
+                None => line_stage_pressure(graph, previous_states, column, None)?,
+            },
         );
     }
     Ok(pins)

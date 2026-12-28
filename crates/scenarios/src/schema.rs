@@ -1012,6 +1012,26 @@ pub struct CondenserDef {
     /// at the column's design pressure.
     #[serde(default)]
     pub relief: Option<ReliefDef>,
+    /// Make-up gas on the overhead (M94, docs/DESIGN.md §92):
+    /// `make_up_gas = { supply = "nitrogen_check", vent = "drum_vent" }`,
+    /// naming a `check_valve` and a `relief_valve` on the map. Absent, nothing
+    /// stops the column from falling into a vacuum.
+    #[serde(default)]
+    pub make_up_gas: Option<MakeUpGasDef>,
+}
+
+/// A column's make-up gas (M94, docs/DESIGN.md §92): the two valves it is, by
+/// name. `supply`, a `check_valve` with one pipe into it from a `source` of one
+/// gas and one out of it into the column: the source's pressure is where it
+/// starts to flow, and must stand below the column's own. `vent`, a
+/// `relief_valve` with one pipe into it from the column and one out of it to
+/// the flare, set above the column's own pressure. Both declare `x_t`; both
+/// read the reflux drum. **`deny_unknown_fields`**.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MakeUpGasDef {
+    pub supply: String,
+    pub vent: String,
 }
 
 /// A column's relief valve (M75.3.2, docs/DESIGN.md §80.6): the

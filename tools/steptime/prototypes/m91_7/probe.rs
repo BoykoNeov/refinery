@@ -17,8 +17,10 @@
 //!   AUTO, 15 min held and 15 restored: what of them reaches the reactor.
 //! - `pairs`: the crude's feed against the reactor's keys.
 //! - `walks`: 30 min, a random key of either screen each minute.
+//! - `vacuum` (M94, §92): the crude column's pressure loop in MANUAL on cold water.
 //! - `water` (M93, §91): the cooling water of both units cut together.
 //!
+//! On `crude_unit_hydrocracker_nitrogen` (M94) it reads the column's make-up gas.
 //! On `crude_unit_hydrocracker_relief` (M93) it reads the separator's relief
 //! valve too: `psv` its most flow, what it sent to the flare, its first lift.
 
@@ -100,6 +102,9 @@ struct Seen {
     relief: (f64, Option<i64>, f64),
     top: f64,
     crude_drum: f64,
+    /// The column's make-up gas (M94): the most held [kg], the most of the
+    /// tubes it covered [-], and what is held at the last reading [kg].
+    nitrogen: (f64, f64, f64),
     trips: [Option<i64>; 2],
     cracked: (f64, f64),
     /// In the order seen: "tubes burst (feed furnace)", …
@@ -119,6 +124,7 @@ impl Seen {
             relief: (0.0, None, 0.0),
             top: 0.0,
             crude_drum: f64::MAX,
+            nitrogen: (0.0, 0.0, 0.0),
             trips: [None; 2],
             cracked: none,
             events: Vec::new(),
@@ -173,6 +179,11 @@ impl Seen {
         let c = &node(COLUMN)["column_operation"]["holdup"]["condenser"];
         self.top = self.top.max(f(&c["pressure_pa"]) / 1e5);
         self.crude_drum = self.crude_drum.min(f(&c["overhead"]["drum_pressure_pa"]) / 1e5);
+        let gas = &c["make_up_gas"];
+        if !gas.is_null() {
+            let held = f(&gas["held_kg"]);
+            self.nitrogen = (self.nitrogen.0.max(held), self.nitrogen.1.max(f(&gas["covered_share"])), held);
+        }
         if c["at_ceiling"] == true {
             self.event(tick, "TOP AT CEILING");
         }
@@ -181,10 +192,10 @@ impl Seen {
     fn line(&self) -> String {
         let trip = |t: Option<i64>| t.map_or("-".into(), |t| t.to_string());
         format!(
-            "bed {:.1}..{:.1} C heat {:.2}..{:.2} MW, sep {:.1}..{:.1} bar {:.2}..{:.2} m, drum {:.2}..{:.2} m divert {:.1}, coils {:.0}/{:.0} C, psv {:.2} kg/s {:.0} kg from {}, top {:.2} ovhd {:.2} bar, trips {}/{} {}",
+            "bed {:.1}..{:.1} C heat {:.2}..{:.2} MW, sep {:.1}..{:.1} bar {:.2}..{:.2} m, drum {:.2}..{:.2} m divert {:.1}, coils {:.0}/{:.0} C, psv {:.2} kg/s {:.0} kg from {}, top {:.2} ovhd {:.3} bar, N2 {:.1} kg {:.2} of the tubes, {:.2} kg left, trips {}/{} {}",
             self.bed.0, self.bed.1, self.cracked.0, self.cracked.1, self.pressure.0, self.pressure.1,
             self.separator.0, self.separator.1, self.drum.0, self.drum.1, self.diverted, self.coils.0,
-            self.coils.1, self.relief.0, self.relief.2, trip(self.relief.1), self.top, self.crude_drum, trip(self.trips[0]), trip(self.trips[1]),
+            self.coils.1, self.relief.0, self.relief.2, trip(self.relief.1), self.top, self.crude_drum, self.nitrogen.0, self.nitrogen.1, self.nitrogen.2, trip(self.trips[0]), trip(self.trips[1]),
             self.events.join(", ")
         )
     }
@@ -329,6 +340,29 @@ fn crude() -> Vec<Case> {
     v
 }
 
+/// The crude column's pressure loop taken to MANUAL on cold water (C38): held
+/// 15 min, then put back all at once, or the feed alone first.
+fn vacuum() -> Vec<Case> {
+    let mut v = Vec::new();
+    for sea in [5.0, 15.0, 25.0] {
+        for fired in [true, false] {
+            for (name, back) in [
+                ("feed", vec![feed(1.0)]),
+                ("water", vec![water_c(35.0)]),
+                ("auto", vec![mode(0, true)]),
+                ("all", vec![water_c(35.0), mode(0, true), feed(1.0), mode(2, true)]),
+            ] {
+                let mut on = vec![mode(0, false), water_c(sea), feed(0.5)];
+                if !fired {
+                    on.extend([mode(2, false), fire(CRUDE_FURNACE, 0.0)]);
+                }
+                v.push(case(format!("VACUUM water {sea} fired {fired} back {name}"), on, back));
+            }
+        }
+    }
+    v
+}
+
 fn pairs() -> Vec<Case> {
     let mut v = Vec::new();
     for share in [0.5, 1.0] {
@@ -441,6 +475,9 @@ fn main() {
     }
     if wants("crude") {
         cases.extend(crude());
+    }
+    if wants("vacuum") {
+        cases.extend(vacuum());
     }
     if wants("pairs") {
         cases.extend(pairs());

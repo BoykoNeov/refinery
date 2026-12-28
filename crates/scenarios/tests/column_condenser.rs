@@ -78,6 +78,7 @@ fn the_condenser_limit_is_read_as_written() {
             free_share: 1.0,
             declared: refinery_core::traits::ColumnPressureLevel::Limit,
             water_flow: None,
+            make_up_gas: None,
             overhead_drop: None,
         })
     );

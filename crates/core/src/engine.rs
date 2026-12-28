@@ -962,6 +962,7 @@ impl Engine {
                 match &mut self.graph.node_mut(node).kind {
                     NodeKind::Source { pressure: p, .. } | NodeKind::Sink { pressure: p, .. } => {
                         *p = pressure;
+                        self.graph.follow_reservoir(node, pressure);
                         Ok(())
                     }
                     // Unreachable: the match above returned for every other kind.
@@ -981,6 +982,7 @@ impl Engine {
                     )));
                 }
                 let name = self.graph.node(node).name.clone();
+                self.refuse_make_up_gas(node, "temperature")?;
                 match &self.graph.node(node).kind {
                     NodeKind::Source {
                         pressure,
@@ -1038,6 +1040,7 @@ impl Engine {
                 let composition = Composition::from_weights(fractions)
                     .map_err(|e| SimError::InvalidCommand(e.to_string()))?;
                 let name = self.graph.node(node).name.clone();
+                self.refuse_make_up_gas(node, "composition")?;
                 match &self.graph.node(node).kind {
                     NodeKind::Source {
                         pressure,
@@ -2371,6 +2374,10 @@ impl Engine {
                 if self.graph.relief_line_column(eid) == Some(nid) {
                     continue;
                 }
+                // Nor its make-up gas's, in or out (M94, §92): written below.
+                if self.graph.gas_line_column(eid) == Some(nid) {
+                    continue;
+                }
                 if let Some(idx) = draws.iter().position(|d| d.outlet == other) {
                     // +1 when the column is the edge's source (graph-direction
                     // flow leaves the column), −1 when it is the target.
@@ -2454,6 +2461,9 @@ impl Engine {
                 draw_writes.extend(relief.line.iter().map(|&edge| (edge, flow)));
             }
         }
+        // Every column's make-up gas, in and out: the flows the sweep carried
+        // (M94, docs/DESIGN.md §92).
+        draw_writes.extend(self.graph.gas_line_flows());
         for (eid, flow) in draw_writes {
             self.graph.pipe_mut(eid).stream.mass_flow = KgPerSec(flow);
             // Keep the hydraulic solution consistent with the streams, so any
@@ -3501,6 +3511,10 @@ impl Engine {
             // criterion — reading the slate's declared phases — would call a
             // boiling liquid (M75.3.2, docs/DESIGN.md §80.6).
             if self.graph.relief_valve_column(nid).is_some() {
+                continue;
+            }
+            // Nor does its make-up gas (M94, §92), before its first flow.
+            if self.graph.gas_valve_column(nid).is_some() {
                 continue;
             }
             let (Some(pressure), Some(temperature), Some(composition)) = (
@@ -4817,6 +4831,21 @@ impl Engine {
         }
     }
 
+    /// A column's make-up gas is one gas at one temperature, which its
+    /// overhead holds it at (M94, docs/DESIGN.md §92): its supply's pressure
+    /// may move, its temperature and composition may not.
+    fn refuse_make_up_gas(&self, node: NodeId, what: &str) -> Result<(), SimError> {
+        match self.graph.gas_supply_column(node) {
+            None => Ok(()),
+            Some(column) => Err(SimError::InvalidCommand(format!(
+                "'{}' supplies column '{}' with its make-up gas, which its overhead holds as one \
+                 gas at one temperature: its {what} cannot be moved, its pressure can",
+                self.graph.node(node).name,
+                self.graph.node(column).name
+            ))),
+        }
+    }
+
     /// The two guards a loop-owned DUTY actuator gets, shared by
     /// `SetCoolerDuty` and `SetFurnaceDuty`: refused while the owning loop is in
     /// AUTO, and refused above the loop's range in either mode. `unit` names the
@@ -5039,6 +5068,14 @@ impl Engine {
                                             }
                                         }),
                                         overhead_unread: condenser.overhead_unread,
+                                        make_up_gas: condenser.make_up_gas.map(|gas| {
+                                            crate::snapshot::MakeUpGasOperation {
+                                                held_kg: gas.held.value(),
+                                                supply_kg_s: gas.supply.value(),
+                                                vent_kg_s: gas.vent.value(),
+                                                covered_share: gas.covered_share,
+                                            }
+                                        }),
                                     }
                                 }),
                             }),

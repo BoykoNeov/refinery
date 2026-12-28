@@ -1537,6 +1537,11 @@ pub(crate) fn validate_topology(graph: &PlantGraph, slate: &Slate) -> Result<(),
             if graph.relief_line_column(eid).is_some() {
                 continue;
             }
+            // Its make-up gas's vent (M94, §92), checked whole too
+            // (`resolve_make_up_gas`).
+            if graph.gas_line_column(eid).is_some() {
+                continue;
+            }
             match outlet_hits.get_mut(&other) {
                 Some(count) => *count += 1,
                 None => {
@@ -1798,6 +1803,10 @@ pub(crate) fn require_gas_valve_x_t(
         if graph.relief_valve_column(nid).is_some() {
             continue;
         }
+        // Nor its make-up gas's two valves (M94, `resolve_make_up_gas`).
+        if graph.gas_valve_column(nid).is_some() {
+            continue;
+        }
         // All three valve kinds, for one reason: they reach the same compressible
         // law through `compile_edge` (`fold_gas_service`), so they must share the
         // same requirement or one of them could reach the gas branch with no
@@ -1932,6 +1941,12 @@ pub(crate) fn plant_phases(graph: &PlantGraph, slate: &Slate) -> Result<Vec<Phas
         if outside(a) || outside(b) {
             continue;
         }
+        // Nor does a column's make-up gas join its liquids (M94, §92).
+        if matches!(graph.node(b).kind, NodeKind::Column { .. })
+            && graph.gas_line_column(eid).is_some()
+        {
+            continue;
+        }
         uf_union(&mut parent, a.0 as usize, b.0 as usize);
     }
     // Per component root: the phase voted so far, and the node that voted it —
@@ -2050,6 +2065,13 @@ fn supply_reach(graph: &PlantGraph, own: &[Option<Phase>], phase: Phase) -> Vec<
         reached[id.0 as usize] = true;
         for eid in graph.edge_ids() {
             let (from, to) = graph.endpoints(eid);
+            // A column's make-up gas stays in its overhead, out of its liquids
+            // (M94, docs/DESIGN.md §92): its supply ends at the column.
+            if matches!(graph.node(to).kind, NodeKind::Column { .. })
+                && graph.gas_line_column(eid).is_some()
+            {
+                continue;
+            }
             let parted = matches!(&graph.node(id).kind,
                 NodeKind::Separator(drum)
                     if phase == Phase::Liquid && eid != drum.liquid_outlet);

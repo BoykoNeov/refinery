@@ -1009,6 +1009,22 @@ pub struct CondenserOperation {
     /// level that reads it — said so. Absent, not serialized, while off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub overhead_unread: bool,
+    /// The make-up gas in the overhead (M94, docs/DESIGN.md §92). Absent, not
+    /// serialized, on a condenser that declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub make_up_gas: Option<MakeUpGasOperation>,
+}
+
+/// A column's make-up gas as it ran — see `CondenserOperation::make_up_gas`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MakeUpGasOperation {
+    /// The gas held in the condenser and the drum at the end of the tick [kg].
+    pub held_kg: f64,
+    /// What came in and what was vented this tick [kg/s].
+    pub supply_kg_s: f64,
+    pub vent_kg_s: f64,
+    /// The share of the condenser's tubes the gas covered [-], 0 to 1.
+    pub covered_share: f64,
 }
 
 /// A column's overhead line's faceplate (M90.1, docs/DESIGN.md §87) — see

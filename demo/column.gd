@@ -87,13 +87,16 @@
 #               meets in the overhead line and the condenser; less vapour and
 #               the gap closes. The pressure plant's keys.
 #
-#   joined      scenarios/crude_unit_hydrocracker_relief.toml — the drum plant
+#   joined      scenarios/crude_unit_hydrocracker_nitrogen.toml — the drum plant
 #               feeding a hydrocracker (M91.6, §88.6): its gas oil goes to the
 #               reactor's feed drum, its reactor to the same flare. The drum
 #               plant's keys, and beside the gas oil what the reactor does with
 #               it; the reactor screen draws that up close on the same running
 #               plant (Enter, the map, Enter pointing at the unit). The keys'
 #               range is the drum plant's, measured again here (M91.7, §88.7).
+#               Nitrogen holds its overhead out of a vacuum (M94, §92): M, then
+#               L to 5 °C water. Its vent lets the gas out once the drum is past
+#               1.25 bar.
 #
 # Same rule as every screen: this script computes nothing physical. Every
 # number it draws is a snapshot field — the stage temperatures and vapour, the
@@ -542,7 +545,7 @@ const PLANTS := {
 	},
 	"joined":
 	{
-		"scenario": "res://scenarios/crude_unit_hydrocracker_relief.toml",
+		"scenario": "res://scenarios/crude_unit_hydrocracker_nitrogen.toml",
 		"title": "The drum plant feeding a hydrocracker: push the crude unit and see what reaches the reactor",
 		"furnace": "furnace",
 		"feed_pipe": "transfer_line",
@@ -1520,7 +1523,10 @@ func _set_loop_mode(key: String, mode: String) -> void:
 	var what := ""
 	match [key, mode]:
 		["pressure_loop", "manual"]:
-			what = "the pressure loop to MANUAL: its condenser's tubes held %.0f %% free (untested on cold water: a vacuum, %s)" % [float(control["output"]) * 100.0, PLANTS[plant_key]["range_ref"]]
+			var cold := "untested on cold water: a vacuum, %s" % PLANTS[plant_key]["range_ref"]
+			if _condenser_ran().get("make_up_gas") is Dictionary:
+				cold = "on cold water nitrogen holds it out of a vacuum, §92"
+			what = "the pressure loop to MANUAL: its condenser's tubes held %.0f %% free (%s)" % [float(control["output"]) * 100.0, cold]
 		["pressure_loop", "auto"]:
 			what = "the pressure loop to AUTO: it takes the tubes from where they stand"
 		["outlet_loop", "manual"]:
@@ -2332,6 +2338,11 @@ func _readout(tick: int) -> String:
 			var line_ran = ran.get("overhead")
 			if line_ran is Dictionary:
 				line += "  drum=%.4f bar  drop=%.4f bar" % [float(line_ran["drum_pressure_pa"]) / 1.0e5, float(line_ran["drop_pa"]) / 1.0e5]
+			var gas_ran = ran.get("make_up_gas")
+			if gas_ran is Dictionary:
+				line += "  N2=%.2f kg %.0f%% of tubes in %.3f out %.3f" % [
+					float(gas_ran["held_kg"]), float(gas_ran["covered_share"]) * 100.0, float(gas_ran["supply_kg_s"]), float(gas_ran["vent_kg_s"])
+				]
 			if PLANTS[plant_key].has("pressure_loop"):
 				var water = ran.get("water")
 				line += "  tubes %.1f%% free%s  water %.0f C %.0f%% out %.1f C%s  feed %.2f kg/s  outlet %.2f C%s  coil %.1f C" % [
@@ -2598,6 +2609,12 @@ func _draw_overhead_panel(y: float) -> float:
 		# real column under a vacuum it was not built for.
 		state = "  VACUUM: UNTESTED"
 		color = WARN
+	# Make-up gas in the overhead (M94, §92): it holds the pressure up while
+	# its valve feeds it, and what stays afterwards still covers tubes.
+	var gas = ran.get("make_up_gas")
+	if gas is Dictionary and float(gas["held_kg"]) > 0.0 and state in ["", "  VACUUM: UNTESTED"]:
+		state = "  NITROGEN IN"
+		color = WARN
 	if line is Dictionary:
 		_text(Vector2(PANEL_X, y), "drum %.2f bar (set %.2f)%s" % [held_pa / 1.0e5, float(ran["set_pressure_pa"]) / 1.0e5, state], color)
 		y += 20
@@ -2622,6 +2639,15 @@ func _draw_overhead_panel(y: float) -> float:
 	_text(Vector2(PANEL_X, y), "relief %.0f %% open, %.1f kg/s to the flare" % [float(relief.get("opening", 0.0)) * 100.0, venting], BAD if venting > 0.0 else INK, 14)
 	y += 18
 	var flooded := float(ran.get("flooded_share", 0.0))
+	# What nitrogen is in it takes the drain's line, unless that has news.
+	if gas is Dictionary and float(gas["held_kg"]) > 0.0 and not (_drain_shut() or _total_reflux() or flooded > 0.0):
+		var way := "both its valves shut"
+		if float(gas["supply_kg_s"]) > 0.0:
+			way = "%.3f kg/s in" % float(gas["supply_kg_s"])
+		elif float(gas["vent_kg_s"]) > 0.0:
+			way = "%.3f kg/s out" % float(gas["vent_kg_s"])
+		_text(Vector2(PANEL_X, y), "nitrogen %.1f kg on %.0f %% of the tubes, %s" % [float(gas["held_kg"]), float(gas["covered_share"]) * 100.0, way], WARN, 14)
+		return y
 	_text(
 		Vector2(PANEL_X, y),
 		"drain %s   total reflux %s%s" % ["SHUT" if _drain_shut() else "open", "ON" if _total_reflux() else "off", "   condenser %.0f %% backed up" % (flooded * 100.0) if flooded > 0.0 else ""],

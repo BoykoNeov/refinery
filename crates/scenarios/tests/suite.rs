@@ -45,6 +45,8 @@ mod column_drain;
 mod column_empty;
 #[path = "column_holdup.rs"]
 mod column_holdup;
+#[path = "column_make_up_gas.rs"]
+mod column_make_up_gas;
 #[path = "column_overfill.rs"]
 mod column_overfill;
 #[path = "column_overhead_drop.rs"]
@@ -85,6 +87,8 @@ mod crude_unit_cold_reference;
 mod crude_unit_hydrocracker;
 #[path = "crude_unit_hydrocracker_mixed.rs"]
 mod crude_unit_hydrocracker_mixed;
+#[path = "crude_unit_hydrocracker_nitrogen.rs"]
+mod crude_unit_hydrocracker_nitrogen;
 #[path = "crude_unit_hydrocracker_relief.rs"]
 mod crude_unit_hydrocracker_relief;
 #[path = "crude_unit_loops.rs"]

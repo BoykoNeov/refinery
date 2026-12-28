@@ -1374,6 +1374,8 @@ impl ColumnStep<'_> {
             drum_pressure: state.drum_pressure,
             overhead_resistance: state.overhead_resistance,
             pressure_slope: state.pressure_slope,
+            // Moved with the pressure (M94, `heat_balance::OverheadGas`).
+            make_up_gas: state.make_up_gas,
         };
         Ok(Stepped {
             temperatures: u[..n].to_vec(),

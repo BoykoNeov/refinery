@@ -479,6 +479,22 @@ fn column_draw_at<'a>(
         })?;
         return Ok(Some((&cut.composition, cut.temperature)));
     }
+    // Its make-up gas's vent carries that gas, at its supply's temperature
+    // (M94, docs/DESIGN.md §92).
+    if let Some(gas) = graph
+        .column_make_up_gas(upwind)
+        .filter(|gas| gas.vent.line.contains(&edge))
+    {
+        let (supply, _) = graph.endpoints(gas.supply.line[0]);
+        let NodeKind::Source { composition, .. } = &graph.node(supply).kind else {
+            return Err(SimError::Numerical(format!(
+                "internal: column '{}' has make-up gas from '{}', which is no source",
+                graph.node(upwind).name,
+                graph.node(supply).name
+            )));
+        };
+        return Ok(Some((composition, gas.temperature)));
+    }
     // The upwind node is a column, so this edge leaves it: it must be a draw.
     let draw = draw_index_for_edge(graph, edge, upwind, draws)?;
     let separation = separations.get(&upwind).ok_or_else(|| {
@@ -1041,6 +1057,10 @@ fn mixed_inflow_edges(
     // Nor a pumparound loop's return (M72.2, docs/DESIGN.md §77.2): the column
     // took that liquid into its own stage balances.
     inflows.retain(|(edge, _, _)| graph.loop_return(*edge).is_none());
+    // Nor its make-up gas (M94, §92), which stays in the overhead.
+    if matches!(graph.node(node).kind, NodeKind::Column { .. }) {
+        inflows.retain(|(edge, _, _)| graph.gas_line_column(*edge).is_none());
+    }
     inflows
 }
 
@@ -1690,6 +1710,14 @@ pub fn resolve_node_states(
                 .any(|(_, relief)| relief.line.contains(&edge))
     };
     let mut flows: Cow<BTreeMap<EdgeId, f64>> = Cow::Borrowed(edge_mass_flow);
+    // A column's make-up gas (M94, docs/DESIGN.md §92): the solve wrote its
+    // pipes zero, and what they carry was settled at the end of last tick.
+    let gas_flows = graph.gas_line_flows();
+    if !gas_flows.is_empty() {
+        flows.to_mut().extend(gas_flows);
+    }
+    let known_flows = flows.clone();
+    let edge_mass_flow: &BTreeMap<EdgeId, f64> = &known_flows;
 
     // 1. Inertial nodes are the roots of the sweep: known before it starts.
     //    Both fields are seeded from the SAME node, so the two boundary helpers

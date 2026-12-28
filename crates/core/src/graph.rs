@@ -1211,6 +1211,61 @@ pub struct ColumnCondenser {
     /// `None`, and not serialized, on a condenser that declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overhead_drop: Option<OverheadDrop>,
+    /// Make-up gas on its overhead (M94, docs/DESIGN.md §92): what keeps the
+    /// column out of a vacuum, and the vent that lets it out again. `None`,
+    /// and not serialized, on a condenser that declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub make_up_gas: Option<MakeUpGas>,
+}
+
+/// Make-up gas on a column's overhead (M94, docs/DESIGN.md §92; Kister,
+/// *Distillation Operation*, §17.2: inert gas let in on low pressure and
+/// vented on high). A supply held at one pressure by its regulator feeds the
+/// reflux drum through a check valve, so gas comes in by itself once the drum
+/// falls below the supply; a spring valve on the drum vents it to a flare
+/// once the pressure stands above its set.
+///
+/// The gas never enters the column's stages or its liquids: it does not
+/// condense, so the vapour sweeps it into the condenser and the drum's vapour
+/// space, where it covers tubes ([`HoldupState::make_up_gas`]). It is held at
+/// the temperature it is supplied at, so it carries no heat in or out of the
+/// books.
+///
+/// Both valves are nodes on the map, their datasheets copied here by the
+/// loader; their own laws never run, the column's do, and all four pipes are
+/// prescribed (as a column's relief, §80.6).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MakeUpGas {
+    /// The gas, by its index in the slate.
+    pub component: usize,
+    /// The supply's temperature [K], the gas's throughout.
+    pub temperature: Kelvin,
+    /// The supply's pressure [Pa]: the drum's pressure it starts to flow at.
+    pub supply_pressure: Pascal,
+    /// The supply's check valve.
+    pub supply: GasValve,
+    /// Its drive at full opening [Pa] (`NodeKind::CheckValve::full_open`).
+    pub full_open: Pascal,
+    /// The vent's valve.
+    pub vent: GasValve,
+    /// The drum's pressure the vent starts to open at [Pa], and its band to
+    /// full opening [Pa] (`NodeKind::ReliefValve`'s).
+    pub vent_set: Pascal,
+    pub vent_accumulation: Pascal,
+    /// The pressure it vents against [Pa]: the node its line ends at.
+    pub flare_pressure: Pascal,
+}
+
+/// One of a [`MakeUpGas`]'s valves: its size and where it stands on the map.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GasValve {
+    /// Its flow coefficient fully open, in the element's SI form [m²].
+    pub cv_max: f64,
+    /// Its critical pressure-drop ratio `x_T` [-], in (0, 1].
+    pub x_t: f64,
+    pub valve: NodeId,
+    /// The pipe into it, then the pipe out of it.
+    pub line: [EdgeId; 2],
 }
 
 /// A condenser's overhead drop as its file declares it (M90.1,
@@ -1387,6 +1442,32 @@ pub struct HoldupState {
     /// elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure_slope: Option<WattPerPascal>,
+    /// The make-up gas in the overhead and what its two valves pass (M94,
+    /// docs/DESIGN.md §92). `None`, and not serialized, on a condenser that
+    /// declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub make_up_gas: Option<MakeUpGasState>,
+}
+
+/// The make-up gas a column's overhead holds (M94, docs/DESIGN.md §92).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MakeUpGasState {
+    /// The gas in the condenser and the drum's vapour space [kg].
+    pub held: Kg,
+    /// What the supply and the vent pass through the coming tick [kg/s]:
+    /// read off the drum's pressure as the last tick left it, so every trial
+    /// pressure and every pipe of the tick reads one flow.
+    pub supply: KgPerSec,
+    pub vent: KgPerSec,
+}
+
+impl MakeUpGasState {
+    /// No gas held and none moving: a column before it has needed any.
+    pub const EMPTY: Self = Self {
+        held: Kg(0.0),
+        supply: KgPerSec(0.0),
+        vent: KgPerSec(0.0),
+    };
 }
 
 /// The pressure a column runs at [Pa] (M75.1, docs/DESIGN.md §80.1): its
@@ -3754,6 +3835,8 @@ impl PlantGraph {
                 | NodeKind::CheckValve { .. }
                 | NodeKind::Furnace { .. }
                 | NodeKind::BedReactor { .. }
+                // A make-up gas's supply (M94, §92).
+                | NodeKind::Source { .. }
         ) || (matches!(node.kind, NodeKind::Junction)
             && node.name.ends_with("__leak_point")
             && !matches!(self.pipe(edge).leak, LeakRole::Orifice { .. }));
@@ -3762,6 +3845,10 @@ impl PlantGraph {
         }
         // A column's relief line (M75.3.2, docs/DESIGN.md §80.6).
         if self.relief_line_column(edge).is_some() {
+            return true;
+        }
+        // Its make-up gas's two lines (M94, §92).
+        if self.gas_line_column(edge).is_some() {
             return true;
         }
         self.node_ids().any(|id| match &self.node(id).kind {
@@ -3839,6 +3926,135 @@ impl PlantGraph {
         }
         self.node_ids()
             .find(|&id| self.column_relief(id).is_some_and(|r| r.valve == node))
+    }
+
+    /// `column`'s make-up gas (M94, docs/DESIGN.md §92), or `None` on any
+    /// other node.
+    pub fn column_make_up_gas(&self, column: NodeId) -> Option<MakeUpGas> {
+        match &self.node(column).kind {
+            NodeKind::Column {
+                cascade: Some(spec),
+                ..
+            } => spec.holdup.as_ref()?.condenser?.make_up_gas,
+            _ => None,
+        }
+    }
+
+    /// Every column's make-up gas (M94), ascending by column; empty on every
+    /// plant without one.
+    pub fn make_up_gases(&self) -> Vec<(NodeId, MakeUpGas)> {
+        self.node_ids()
+            .filter_map(|id| Some((id, self.column_make_up_gas(id)?)))
+            .collect()
+    }
+
+    /// A reservoir's pressure moved to `pressure` [Pa]: the columns whose relief
+    /// or make-up gas ends or starts there read it from the next tick on (M94,
+    /// docs/DESIGN.md §92). Their valves' laws are the column's, on its own copy
+    /// of what the valves stand against.
+    pub fn follow_reservoir(&mut self, reservoir: NodeId, pressure: Pascal) {
+        for column in self.node_ids().collect::<Vec<_>>() {
+            let relief = self
+                .column_relief(column)
+                .is_some_and(|relief| self.endpoints(relief.line[1]).1 == reservoir);
+            let (supply, flare) = self
+                .column_make_up_gas(column)
+                .map_or((false, false), |gas| {
+                    (
+                        self.endpoints(gas.supply.line[0]).0 == reservoir,
+                        self.endpoints(gas.vent.line[1]).1 == reservoir,
+                    )
+                });
+            if !(relief || supply || flare) {
+                continue;
+            }
+            let NodeKind::Column {
+                cascade: Some(spec),
+                ..
+            } = &mut self.node_mut(column).kind
+            else {
+                continue;
+            };
+            let Some(condenser) = spec.holdup.as_mut().and_then(|h| h.condenser.as_mut()) else {
+                continue;
+            };
+            if let Some(declared) = condenser.relief.as_mut().filter(|_| relief) {
+                declared.flare_pressure = pressure;
+            }
+            if let Some(gas) = condenser.make_up_gas.as_mut() {
+                if supply {
+                    gas.supply_pressure = pressure;
+                }
+                if flare {
+                    gas.flare_pressure = pressure;
+                }
+            }
+        }
+    }
+
+    /// The column whose make-up gas `node` supplies (M94).
+    pub fn gas_supply_column(&self, node: NodeId) -> Option<NodeId> {
+        self.make_up_gases()
+            .into_iter()
+            .find(|(_, gas)| self.endpoints(gas.supply.line[0]).0 == node)
+            .map(|(column, _)| column)
+    }
+
+    /// The column whose make-up gas `edge` carries, in or out (M94): all four
+    /// pipes prescribed, carrying what its state says ([`Self::gas_line_flows`]).
+    pub fn gas_line_column(&self, edge: EdgeId) -> Option<NodeId> {
+        let (from, _) = self.endpoints(edge);
+        if !matches!(
+            self.node(from).kind,
+            NodeKind::Column { .. }
+                | NodeKind::Source { .. }
+                | NodeKind::CheckValve { .. }
+                | NodeKind::ReliefValve { .. }
+        ) {
+            return None;
+        }
+        self.node_ids().find(|&id| {
+            self.column_make_up_gas(id)
+                .is_some_and(|gas| gas.supply.line.contains(&edge) || gas.vent.line.contains(&edge))
+        })
+    }
+
+    /// The column whose make-up gas's supply or vent `node` is the valve of
+    /// (M94): its opening is the column's, never its own law's.
+    pub fn gas_valve_column(&self, node: NodeId) -> Option<NodeId> {
+        if !matches!(
+            self.node(node).kind,
+            NodeKind::CheckValve { .. } | NodeKind::ReliefValve { .. }
+        ) {
+            return None;
+        }
+        self.node_ids().find(|&id| {
+            self.column_make_up_gas(id)
+                .is_some_and(|gas| gas.supply.valve == node || gas.vent.valve == node)
+        })
+    }
+
+    /// Every make-up gas pipe's flow this tick [kg/s] (M94), off its column's
+    /// state; nothing before the column's first tick.
+    pub fn gas_line_flows(&self) -> Vec<(EdgeId, f64)> {
+        let mut flows = Vec::new();
+        for (column, gas) in self.make_up_gases() {
+            let state = match &self.node(column).kind {
+                NodeKind::Column {
+                    cascade: Some(spec),
+                    ..
+                } => spec
+                    .holdup
+                    .as_ref()
+                    .and_then(|holdup| holdup.state.as_ref())
+                    .and_then(|state| state.make_up_gas),
+                _ => None,
+            }
+            .unwrap_or(MakeUpGasState::EMPTY);
+            flows.extend(gas.supply.line.map(|edge| (edge, state.supply.value())));
+            flows.extend(gas.vent.line.map(|edge| (edge, state.vent.value())));
+        }
+        flows
     }
 
     /// The column and loop whose line `edge` brings back INTO its column — a

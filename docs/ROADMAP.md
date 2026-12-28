@@ -12284,3 +12284,14 @@ Taken 2026-12-28, the user's choice after M91's key range took the separator to 
   else; the cooling water lost to both units lifts both reliefs into one flare.
 - [x] Both screens draw that plant now; the reactor screen shows the valve and says when it
   lifts. The key range's cases that passed 164 bar measured again (DESIGN §91).
+
+## M94 — make-up gas on the crude column's overhead (DONE)
+
+Taken 2026-12-28, the user's choice after M93: the vacuum that stopped the joined plant (C38).
+
+- [x] `condenser_limit.make_up_gas`: a supply through a check valve, a vent to the flare, the
+  gas covering condenser tubes while it is held. Refusals by name.
+- [x] `crude_unit_hydrocracker_nitrogen.toml`: `_relief` and the gas, nothing else; it runs
+  through the fault that stopped that plant, on both solvers.
+- [x] Both screens draw that plant now; the column screen shows the gas. The key range's
+  vacuum corners and walks measured again (DESIGN §92).

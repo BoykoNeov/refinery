@@ -990,6 +990,21 @@ pub struct CondenserReading {
     /// level that reads it (`"controlled"` and `[fidelity] overhead_drop =
     /// "lumped"`), said so.
     pub overhead_unread: bool,
+    /// The make-up gas this pass (M94, docs/DESIGN.md §92), where the
+    /// condenser declares it.
+    pub make_up_gas: Option<MakeUpGasReading>,
+}
+
+/// A column's make-up gas as it ran a pass (M94, docs/DESIGN.md §92).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MakeUpGasReading {
+    /// The gas held at the end of the pass [kg].
+    pub held: Kg,
+    /// What the supply and the vent passed [kg/s].
+    pub supply: KgPerSec,
+    pub vent: KgPerSec,
+    /// The share of the condenser's tubes the gas covered [-], 0 to 1.
+    pub covered_share: f64,
 }
 
 /// A column's overhead line as it ran a pass (M90.1, docs/DESIGN.md §87).

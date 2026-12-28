@@ -214,6 +214,8 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // flare (M75.3.2, docs/DESIGN.md §80.6) — before the topology is
     // validated, which counts the line's pipe at its column.
     resolve_column_reliefs(&mut graph, scenario)?;
+    // And its make-up gas's two valves and their lines (M94, §92).
+    resolve_make_up_gas(&mut graph, &slate, scenario)?;
 
     // Step 2b: thermally pair the exchanger sides, after every node exists so
     // both ends of a coupling can be resolved regardless of file order.
@@ -301,7 +303,13 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
         } else {
             phases[src.0 as usize]
         };
-        let index = seed_component_index(&slate, phase);
+        // A column's make-up gas stands in its own lines (M94, §92).
+        let index = match graph.gas_line_column(eid) {
+            Some(column) => graph
+                .column_make_up_gas(column)
+                .map_or(0, |gas| gas.component),
+            None => seed_component_index(&slate, phase),
+        };
         graph.pipe_mut(eid).stream.composition = Composition::pure(slate.len(), index);
     }
 
@@ -5648,6 +5656,8 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                             // every node and pipe exists
                             // (`resolve_column_reliefs`, M75.3.2).
                             relief: None,
+                            // Likewise (`resolve_make_up_gas`, M94).
+                            make_up_gas: None,
                             // Running; only a command cuts it (M75.4).
                             coolant_lost: false,
                             // All free, no loop yet: `build_controls` builds
@@ -6093,6 +6103,266 @@ fn resolve_column_reliefs(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Re
         }
     }
     Ok(())
+}
+
+/// Each column's make-up gas on the map (M94, docs/DESIGN.md §92): the
+/// `check_valve` its supply comes through and the `relief_valve` that vents
+/// it, `condenser_limit.make_up_gas` naming both. Each is its own datasheet,
+/// copied onto the column, which owns the flows: the nodes' laws never run and
+/// all four pipes are prescribed, as a column's relief's are
+/// ([`resolve_column_reliefs`]).
+///
+/// Refused, each by name: a valve that is no node or not of its kind; no
+/// `x_t`, or one outside (0, 1]; a vent that pops (`blowdown_bar`, C32); a
+/// line of any other shape; a supply that is not one pure gas; a supply at or
+/// above the drum's pressure at rest, or at or below nothing; a vent set at or
+/// below it or above the column's design pressure, or venting to a pressure at
+/// or above its set; a valve named twice.
+fn resolve_make_up_gas(
+    graph: &mut PlantGraph,
+    slate: &Slate,
+    scenario: &ScenarioFile,
+) -> Result<(), SimError> {
+    use refinery_core::graph::{GasValve, MakeUpGas};
+    let mut claimed: BTreeMap<NodeId, String> = BTreeMap::new();
+    for (name, def) in &scenario.nodes {
+        let NodeDef::Column {
+            cascade: Some(cascade),
+            ..
+        } = def
+        else {
+            continue;
+        };
+        let Some(declared) = cascade
+            .condenser_limit
+            .as_ref()
+            .and_then(|condenser| condenser.make_up_gas.as_ref())
+        else {
+            continue;
+        };
+        let says = |key: &str, valve: &str, why: String| {
+            SimError::Scenario(format!(
+                "column '{name}' declares condenser_limit.make_up_gas.{key} = '{valve}': {why} \
+                 (docs/DESIGN.md §92)."
+            ))
+        };
+        let supply_says = |why: String| says("supply", &declared.supply, why);
+        let vent_says = |why: String| says("vent", &declared.vent, why);
+        let column = graph.find_node(name).ok_or_else(|| {
+            SimError::Scenario(format!("internal: column '{name}' was not built"))
+        })?;
+        let condenser = match &graph.node(column).kind {
+            NodeKind::Column {
+                cascade: Some(spec),
+                ..
+            } => spec.holdup.as_ref().and_then(|holdup| holdup.condenser),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            SimError::Scenario(format!(
+                "internal: column '{name}' declares make-up gas and was built without its \
+                 condenser"
+            ))
+        })?;
+        let bar = |pascal: f64| pascal / 1e5;
+        // Both read the drum, which stands at the set at rest.
+        let at_rest = condenser.set_pressure.value();
+
+        let supply = graph
+            .find_node(&declared.supply)
+            .ok_or_else(|| supply_says("no node has that name".into()))?;
+        let NodeKind::CheckValve {
+            cv_max,
+            full_open,
+            x_t,
+        } = graph.node(supply).kind
+        else {
+            return Err(supply_says(
+                "it is not a `check_valve`, which lets gas in and none back".into(),
+            ));
+        };
+        let supply_x_t = gas_x_t(x_t).map_err(supply_says)?;
+        let (into, out) = one_pipe_through(graph, supply)
+            .filter(|(_, out)| out.1 == column)
+            .ok_or_else(|| {
+                supply_says(
+                    "its line is one pipe into it, declared from a `source`, and one out of it, \
+                     declared to the column — nothing between"
+                        .into(),
+                )
+            })?;
+        let NodeKind::Source {
+            pressure,
+            temperature,
+            composition,
+        } = &graph.node(into.1).kind
+        else {
+            return Err(supply_says(format!(
+                "its line starts at '{}', which is no `source`",
+                graph.node(into.1).name
+            )));
+        };
+        let component = composition
+            .fractions()
+            .iter()
+            .position(|share| *share == 1.0)
+            .filter(|&i| slate.get(i).phase == Phase::Gas)
+            .ok_or_else(|| {
+                supply_says(format!(
+                    "its supply '{}' is not one pure gas",
+                    graph.node(into.1).name
+                ))
+            })?;
+        let supply_pressure = *pressure;
+        if supply_pressure.value() >= at_rest {
+            return Err(supply_says(format!(
+                "its supply stands at {:.5} bar, not below the {:.5} bar the column's pressure is \
+                 held at: it would flow at rest",
+                bar(supply_pressure.value()),
+                bar(at_rest)
+            )));
+        }
+        let gas_supply = GasValve {
+            cv_max,
+            x_t: supply_x_t,
+            valve: supply,
+            line: [into.0, out.0],
+        };
+        let temperature = *temperature;
+
+        let vent = graph
+            .find_node(&declared.vent)
+            .ok_or_else(|| vent_says("no node has that name".into()))?;
+        let NodeKind::ReliefValve {
+            cv_max,
+            set_pressure,
+            accumulation,
+            x_t,
+            blowdown,
+        } = &graph.node(vent).kind
+        else {
+            return Err(vent_says(
+                "it is not a `relief_valve`, which opens as the drum's pressure rises".into(),
+            ));
+        };
+        if blowdown.is_some() {
+            return Err(vent_says(
+                "it declares blowdown_bar, a pop valve, and the vent opens gradually".into(),
+            ));
+        }
+        let (cv_max, vent_set, vent_accumulation) = (*cv_max, *set_pressure, *accumulation);
+        let vent_x_t = gas_x_t(*x_t).map_err(vent_says)?;
+        let (into, out) = one_pipe_through(graph, vent)
+            .filter(|(into, _)| into.1 == column)
+            .ok_or_else(|| {
+                vent_says(
+                    "its line is one pipe into it, declared from the column, and one out of it, \
+                     declared to the flare — nothing between"
+                        .into(),
+                )
+            })?;
+        let flare_pressure = match &graph.node(out.1).kind {
+            NodeKind::Sink { pressure, .. } => *pressure,
+            NodeKind::Atmosphere => refinery_core::units::P_ATM,
+            _ => {
+                return Err(vent_says(format!(
+                    "its line ends at '{}'; a flare is a `sink` or the atmosphere",
+                    graph.node(out.1).name
+                )))
+            }
+        };
+        if vent_set.value() <= at_rest || vent_set.value() > condenser.design_pressure.value() {
+            return Err(vent_says(format!(
+                "its set, {:.5} bar, is not above the {:.5} bar the column's pressure is held at \
+                 and within its design pressure, {:.5} bar",
+                bar(vent_set.value()),
+                bar(at_rest),
+                bar(condenser.design_pressure.value())
+            )));
+        }
+        if flare_pressure.value() >= vent_set.value() {
+            return Err(vent_says(format!(
+                "its flare '{}' stands at {:.5} bar, not below its set, {:.5} bar",
+                graph.node(out.1).name,
+                bar(flare_pressure.value()),
+                bar(vent_set.value())
+            )));
+        }
+        if condenser.relief.is_some_and(|relief| relief.valve == vent) {
+            return Err(vent_says("it is the column's relief valve already".into()));
+        }
+        for (key, valve, says) in [
+            (
+                "supply",
+                supply,
+                &supply_says as &dyn Fn(String) -> SimError,
+            ),
+            ("vent", vent, &vent_says),
+        ] {
+            if let Some(other) = claimed.insert(valve, name.clone()) {
+                return Err(says(format!(
+                    "column '{other}' names it too; each column's {key} is its own"
+                )));
+            }
+        }
+        let gas = MakeUpGas {
+            component,
+            temperature,
+            supply_pressure,
+            supply: gas_supply,
+            full_open,
+            vent: GasValve {
+                cv_max,
+                x_t: vent_x_t,
+                valve: vent,
+                line: [into.0, out.0],
+            },
+            vent_set,
+            vent_accumulation,
+            flare_pressure,
+        };
+        if let NodeKind::Column {
+            cascade: Some(spec),
+            ..
+        } = &mut graph.node_mut(column).kind
+        {
+            if let Some(condenser) = spec.holdup.as_mut().and_then(|h| h.condenser.as_mut()) {
+                condenser.make_up_gas = Some(gas);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A valve's `x_t` where what it passes is a gas: declared, in (0, 1].
+fn gas_x_t(x_t: Option<f64>) -> Result<f64, String> {
+    match x_t {
+        Some(x_t) if x_t.is_finite() && x_t > 0.0 && x_t <= 1.0 => Ok(x_t),
+        Some(x_t) => Err(format!(
+            "its x_t = {x_t} is outside (0, 1], the critical pressure-drop ratio"
+        )),
+        None => Err(
+            "it declares no x_t: it passes a gas, on the ISA gas law, which reads the \
+                     critical pressure-drop ratio"
+                .into(),
+        ),
+    }
+}
+
+/// The one pipe into `node` and the one out of it, each with its far end;
+/// `None` where it has any others.
+#[allow(clippy::type_complexity)]
+fn one_pipe_through(
+    graph: &PlantGraph,
+    node: NodeId,
+) -> Option<((EdgeId, NodeId), (EdgeId, NodeId))> {
+    let incident = graph.incident(node);
+    let mut into = incident.iter().filter(|(_, _, incoming)| *incoming);
+    let mut out = incident.iter().filter(|(_, _, incoming)| !*incoming);
+    match (into.next(), into.next(), out.next(), out.next()) {
+        (Some(&(a, from, _)), None, Some(&(b, to, _)), None) => Some(((a, from), (b, to))),
+        _ => None,
+    }
 }
 
 /// Resolve each pumparound loop into its LINE — the pipes from its column

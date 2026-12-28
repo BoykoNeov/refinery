@@ -31,14 +31,15 @@ use refinery_core::components::{Composition, Slate};
 use refinery_core::energy::{COOLING_WATER_BOILING, COOLING_WATER_CP, T_REF};
 use refinery_core::error::SimError;
 use refinery_core::graph::{
-    CascadeSpec, ColumnCondenser, ColumnHoldup, ColumnRelief, HoldupState, Pumparound,
+    CascadeSpec, ColumnCondenser, ColumnHoldup, ColumnRelief, GasValve, HoldupState, MakeUpGas,
+    MakeUpGasState, Pumparound,
 };
 use refinery_core::traits::{
     CascadeProfile, ColumnPass, ColumnPressureLevel, ColumnPressureModel, CondenserRating,
     CondenserRatingModel, CondenserReading, CondenserWater, CondensingSide, CoolingWater,
-    CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun, OverheadReading,
-    PressureBalance, PressureTrials, ReliefVent, Separation, SeparationModel, ShortDraw, SlopFlow,
-    SlopVessel, ThermoModel, STOPPED_DRAW_SHARE,
+    CutBackDraw, DeclinedHold, DrawSeparation, HoldupReading, LevelLimit, LoopRun,
+    MakeUpGasReading, OverheadReading, PressureBalance, PressureTrials, ReliefVent, Separation,
+    SeparationModel, ShortDraw, SlopFlow, SlopVessel, ThermoModel, STOPPED_DRAW_SHARE,
 };
 use refinery_core::units::{
     CubicMeter, Kelvin, Kg, KgPerM3, KgPerSec, Pascal, PerMeter4, Seconds, Watt, WattPerKelvin,
@@ -1214,6 +1215,8 @@ impl HeatBalanceCascade {
                     )?;
                     state.condenser_ua = Some(ua);
                     state.column_pressure = Some(pass.pressure);
+                    // Its overhead starts with no gas in it (M94, §92).
+                    state.make_up_gas = condenser.make_up_gas.map(|_| MakeUpGasState::EMPTY);
                     // The overhead line sized on the vapour the column settled
                     // on (M90.1, docs/DESIGN.md §87): `G = Δp₀·ρ₀/ṁ₀²`.
                     let overhead = match condenser.running_drop() {
@@ -1274,6 +1277,12 @@ impl HeatBalanceCascade {
                             .flatten(),
                         overhead,
                         overhead_unread: overhead_unread(condenser),
+                        make_up_gas: condenser.make_up_gas.map(|_| MakeUpGasReading {
+                            held: Kg(0.0),
+                            supply: KgPerSec(0.0),
+                            vent: KgPerSec(0.0),
+                            covered_share: 0.0,
+                        }),
                     })
                 }
                 None => None,
@@ -1420,6 +1429,7 @@ fn starting_holdup(
         drum_pressure: None,
         overhead_resistance: None,
         pressure_slope: None,
+        make_up_gas: None,
     })
 }
 
@@ -1703,6 +1713,7 @@ fn condenser_balance(
     pressure: Pascal,
     previous: Pascal,
     tick: Seconds,
+    gas: Option<&OverheadGas>,
 ) -> Result<Balance, SimError> {
     let (Some(next), Some(profile), Some(duty)) = (
         separation.holdup.as_ref(),
@@ -1744,6 +1755,10 @@ fn condenser_balance(
         // *Distillation Operation*, §13.3).
         capacity *= 1.0 - flooded;
     }
+    if let Some(gas) = gas {
+        // Nor do the tubes its make-up gas covers (M94, docs/DESIGN.md §92).
+        capacity *= 1.0 - gas.covered_share(pressure);
+    }
     let top = profile.temperatures[0];
     let latent = mixture_dh_vap(slate, thermo, x.fractions(), top)?;
     if latent.is_nan() || latent <= 0.0 {
@@ -1755,7 +1770,13 @@ fn condenser_balance(
     }
     // Ideal gas in the overhead: joules left uncondensed per pascal.
     let store = condenser.overhead_volume.value() * latent / (R_GAS * top.value() * tick.value());
-    let residual = store * (pressure.value() - previous.value()) - (duty.value() - capacity);
+    let mut residual = store * (pressure.value() - previous.value()) - (duty.value() - capacity);
+    if let Some(gas) = gas {
+        // The gas let in fills the overhead as vapour left uncondensed does,
+        // and what is vented makes room: its moles as so many of vapour at
+        // the top's temperature, `λ` joules each (M94, §92).
+        residual -= gas.net_moles * (gas.temperature / top.value()) * latent;
+    }
     if !residual.is_finite() {
         return Err(SimError::Numerical(format!(
             "the column's condenser balance read {residual} W at {:.4} bar (docs/DESIGN.md \
@@ -1769,6 +1790,137 @@ fn condenser_balance(
         store,
         boiling,
     })
+}
+
+/// A column's make-up gas through one tick (M94, docs/DESIGN.md §92): what the
+/// overhead holds once this tick's flows are in, the same at every trial
+/// pressure.
+///
+/// The gas does not condense, so the vapour sweeps it to the condenser's far
+/// end and into the drum's vapour space behind it (Rose, *Distillation Design
+/// in Practice*, ch. 8: the inert gas held back blankets part of the
+/// condenser). It stands there unmixed, at the drum's pressure and its supply's
+/// temperature, spread evenly over both spaces, and the tubes it covers
+/// condense nothing.
+struct OverheadGas {
+    /// The gas held at the end of the tick [kg], and its molar mass [kg/mol].
+    held: f64,
+    molar_mass: f64,
+    /// The gas's temperature [K].
+    temperature: f64,
+    /// What this tick brings less what it vents [mol/s].
+    net_moles: f64,
+    /// The condenser's shell and the drum's vapour space [m³].
+    space: f64,
+    supply: KgPerSec,
+    vent: KgPerSec,
+}
+
+impl OverheadGas {
+    fn new(
+        slate: &Slate,
+        holdup: &ColumnHoldup,
+        state: &HoldupState,
+        ua: WattPerKelvin,
+        declared: &MakeUpGas,
+        before: &MakeUpGasState,
+    ) -> Result<Self, SimError> {
+        let molar_mass = slate.get(declared.component).molar_mass.value();
+        let net = before.supply.value() - before.vent.value();
+        let drum = MoleFractions::from_mass(&state.drum_composition, slate)?;
+        let density =
+            crate::trays::hot_liquid_density(slate, drum.fractions(), state.drum_temperature);
+        // A drum past full leaves the condenser's shell alone.
+        let vapour_space =
+            (holdup.drum_volume.value() - state.drum_liquid.value() / density.value()).max(0.0);
+        Ok(Self {
+            // The vent is sized below never to pass more than is held; the
+            // floor is rounding's.
+            held: (before.held.value() + net * holdup.tick.value()).max(0.0),
+            molar_mass,
+            temperature: declared.temperature.value(),
+            net_moles: net / molar_mass,
+            space: condenser_liquid_volume(ua).value() + vapour_space,
+            supply: before.supply,
+            vent: before.vent,
+        })
+    }
+
+    /// The share of the condenser's tubes it covers at the drum's `pressure`
+    /// [-]: its volume, `n·R·T/P` (ideal gas), over the space it fills.
+    fn covered_share(&self, pressure: Pascal) -> f64 {
+        let volume = self.held / self.molar_mass * R_GAS * self.temperature / pressure.value();
+        (volume / self.space).min(1.0)
+    }
+
+    fn reading(&self, drum: Pascal) -> MakeUpGasReading {
+        MakeUpGasReading {
+            held: Kg(self.held),
+            supply: self.supply,
+            vent: self.vent,
+            covered_share: self.covered_share(drum),
+        }
+    }
+
+    /// What it leaves the next tick: the gas held, and what the two valves
+    /// pass with the drum at `drum`. Each on the engine's own laws, the
+    /// opening off its pressure (`elements::check_opening`,
+    /// `elements::relief_opening`) and the ISA gas valve through it
+    /// (`elements::gas_valve_flow`, ISA-75.01), the pipes' losses neglected
+    /// as the relief's are (§80.5). The vent draws on the gas alone, never
+    /// more in a tick than there is.
+    fn next(
+        &self,
+        slate: &Slate,
+        declared: &MakeUpGas,
+        drum: Pascal,
+        tick: Seconds,
+    ) -> Result<MakeUpGasState, SimError> {
+        let pure = Composition::pure(slate.len(), declared.component);
+        let gamma = crate::network::vapour_gamma(slate, &pure);
+        let flow = |valve: &GasValve, opening: f64, inlet: f64, outlet: f64| {
+            if opening < crate::network::OPEN_EPS || inlet <= outlet {
+                return 0.0;
+            }
+            // Ideal gas at the inlet: ρ = P·M/(R·T).
+            let density = inlet * self.molar_mass / (R_GAS * self.temperature);
+            let cv = valve.cv_max * opening;
+            let alpha = (density / crate::network::RHO_WATER_REF) / (cv * cv);
+            let x_choke = crate::elements::specific_heat_ratio_factor(gamma) * valve.x_t;
+            density * crate::elements::gas_valve_flow(alpha, inlet - outlet, inlet, x_choke, 0.0)
+        };
+        let drum = drum.value();
+        let header = declared.supply_pressure.value();
+        let supply = flow(
+            &declared.supply,
+            crate::elements::check_opening(header - drum, declared.full_open.value()),
+            header,
+            drum,
+        );
+        let vent = flow(
+            &declared.vent,
+            crate::elements::relief_opening(
+                drum,
+                declared.vent_set.value(),
+                declared.vent_accumulation.value(),
+            ),
+            drum,
+            declared.flare_pressure.value(),
+        )
+        .min(self.held / tick.value());
+        if !supply.is_finite() || !vent.is_finite() {
+            return Err(SimError::Numerical(format!(
+                "the column's make-up gas read {supply} kg/s in and {vent} kg/s out with its \
+                 drum at {:.4} bar (docs/DESIGN.md §92).",
+                drum / 1.0e5
+            )));
+        }
+        Ok(MakeUpGasState {
+            held: Kg(self.held),
+            supply: KgPerSec(supply),
+            vent: KgPerSec(vent),
+        })
+    }
 }
 
 /// A column's settled first-tick state emptied (M74.6, docs/DESIGN.md
@@ -1884,6 +2036,17 @@ fn stepped_pass(
                 state.drum_pressure.map_or(previous, Pascal::value),
             )
         });
+    let gas = match (&condenser.make_up_gas, &state.make_up_gas) {
+        (Some(declared), Some(held)) => Some(OverheadGas::new(
+            setup.pass.slate,
+            holdup,
+            state,
+            ua,
+            declared,
+            held,
+        )?),
+        _ => None,
+    };
     let mut trials = ColumnTrials {
         setup,
         holdup,
@@ -1896,6 +2059,7 @@ fn stepped_pass(
         previous,
         upper,
         line,
+        gas,
         tried: Vec::new(),
     };
     let solved = pressure.top_pressure(&mut trials)?.value();
@@ -1920,6 +2084,10 @@ fn stepped_pass(
         if overhead.is_some() {
             next.drum_pressure = Some(Pascal(drum));
             next.pressure_slope = slope;
+        }
+        if let (Some(declared), Some(gas)) = (&condenser.make_up_gas, &trials.gas) {
+            next.make_up_gas =
+                Some(gas.next(setup.pass.slate, declared, Pascal(drum), holdup.tick)?);
         }
     }
     let reading = CondenserReading {
@@ -1950,6 +2118,7 @@ fn stepped_pass(
             .flatten(),
         overhead,
         overhead_unread: overhead_unread(condenser),
+        make_up_gas: trials.gas.as_ref().map(|gas| gas.reading(Pascal(drum))),
     };
     separation.holdup_reading = separation.holdup_reading.map(|before| HoldupReading {
         condenser: Some(reading),
@@ -2021,6 +2190,8 @@ struct ColumnTrials<'s, 'a> {
     /// The overhead's drop where the column runs one (M90.1, docs/DESIGN.md
     /// §87): the line's resistance, and the drum's pressure last tick [Pa].
     line: Option<(PerMeter4, f64)>,
+    /// The make-up gas in its overhead, where it declares some (M94, §92).
+    gas: Option<OverheadGas>,
     /// Each trial: its top pressure [Pa], its step, its balance and, with a
     /// drop, its overhead line.
     tried: Vec<(f64, Separation, Balance, Option<OverheadReading>)>,
@@ -2335,6 +2506,7 @@ impl PressureTrials for ColumnTrials<'_, '_> {
             Pascal(drum),
             Pascal(drum_before),
             self.holdup.tick,
+            self.gas.as_ref(),
         )?;
         let reading = PressureBalance {
             residual: Watt(balance.residual),
