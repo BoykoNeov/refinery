@@ -12,6 +12,32 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M91 is CLOSED (2026-12-28): the first joined-up plant, a crude unit's gas oil
+feeding a hydrocracker (plan `docs/plans/crude-unit-hydrocracker.md`).** A fault in
+one unit can now be followed into the other.
+- **The parts** (M91.1–M91.3, DESIGN §88.1–§88.3): a cracker over the crude's own
+  cuts, furnaces and beds on a column's draw line, hydrogen beside the crude.
+- **The first plant** (M91.4, M91.5, §88.4, §88.5): `crude_unit_hydrocracker`, an
+  8 m³ bed, its hydrogen loop with its own flare. Joining the flares was refused,
+  which opened M92 and gave the second, `crude_unit_hydrocracker_mixed`.
+- **The screens** (M91.6, §88.6), on the mixed plant: the column screen (`K`) and
+  the reactor screen (`7`) each draw their unit of the one running plant, and Enter
+  on the map opens the one pointed at.
+- **The key range** (M91.7, §88.7): 176 cases, 172 ran. The feed furnace's target
+  trips the bed from 400 °C, by hand from 14 MW; under 105 bar the loop trips; the
+  cooler on 50 kg/s of water stops the plant. No upset of the crude unit tried
+  trips the reactor. The reactor screen marks these; nothing is locked.
+- **Seven engine faults** the restart and the range found, all fixed, no shipped
+  plant moved: a valve opening behind a shut check valve (M91.6), a dry tank fed by
+  a draw, the valve law's step at 0.1 % condensed (B74), several dead ends at once
+  (B83), Newton stalled on a let-down reactor, a coil at rest heated by rounding,
+  and a vented loop whose answer ceases to exist.
+- **Left open**: the high-pressure separator has no relief valve and reached
+  204 bar in a walk (C44); the charge pump's "cavitating" flag on the calm day
+  (C45); the column's vacuum (C38); plan Level 2.0, the light-ends probe.
+
+---
+
 **M92 is CLOSED (2026-12-27): hydrogen mixed into the oil — gas and liquid in one
 stream, as a part a plant selects (plan `docs/plans/hydrogen-mixed-into-oil.md`).**
 No plant shipped before it changed; three new ones use it.

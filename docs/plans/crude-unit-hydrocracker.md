@@ -186,7 +186,7 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   their unit inside the joined plant, Enter on the map handing the running
   plant between them (M84); the map's layout file. Unmeasured keys marked,
   not locked (the user's rule).
-- **M91.7 the key range** on `crude_unit_hydrocracker_mixed` (probes printing each case as
+- **M91.7 the key range** — landed 2026-12-28 (DESIGN §88.7) — on `crude_unit_hydrocracker_mixed` (probes printing each case as
   it ends, under the hour; DESIGN section, the screens' marks).
   *Known from M91.5 (§88.5)*: the line's pump stopped with its furnace still
   firing bursts the furnace's tubes 24 minutes later (no trip on that

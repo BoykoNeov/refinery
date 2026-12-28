@@ -257,6 +257,39 @@ impl NewtonFlowSolver {
         previous_states: &NodeStates,
         dt: Seconds,
     ) -> AnchorPass {
+        let again = prep.clone();
+        let first = self.descend(prep, graph, slate, previous_states, dt, false);
+        if !matches!(first.result, Err(SimError::SolverDiverged { .. })) {
+            return first;
+        }
+        let guarded = self.descend(again, graph, slate, previous_states, dt, true);
+        if guarded.result.is_ok() {
+            guarded
+        } else {
+            first
+        }
+    }
+
+    /// `pass`'s one descent from its seed. `guarded` is the second, made only
+    /// where the first gave up (M91.7, docs/DESIGN.md §88.7), so a solve that
+    /// needs neither guard is untouched by them:
+    ///
+    /// - its steps start short of taking any pressure below a tenth of itself
+    ///   (`vacuum_cut`);
+    /// - an iterate whose ladder ran out takes its direction once more, from
+    ///   the slopes on the far side of its shortest rung. A line at rest between
+    ///   a gas and a liquid flows by one's density forward and the other's back,
+    ///   so its slope is another a hair past the turn, and the step set by the
+    ///   near side's climbs on the far one's however short it is cut.
+    fn descend(
+        &self,
+        prep: Prepared,
+        graph: &PlantGraph,
+        slate: &Slate,
+        previous_states: &NodeStates,
+        dt: Seconds,
+        guarded: bool,
+    ) -> AnchorPass {
         let anchored = &prep.anchored;
         let free = &prep.classes.free;
         let mut pressures = prep.pressures;
@@ -366,13 +399,17 @@ impl NewtonFlowSolver {
         let polish = self.step_even_when_converged;
         let mut polished = balanced(&r, &scale);
 
+        // The far side's slopes, for the next direction from this same iterate.
+        let mut far_side: Option<Vec<Vec<f64>>> = None;
+
         while (!converged || (polish && !polished)) && iterations < self.max_iter {
             iterations += 1;
             let from_converged = converged;
 
             // Newton direction: J·ΔP = −R.
             let neg_r: Vec<f64> = r.iter().map(|x| -x).collect();
-            let dp = solve_linear(&jac, &neg_r);
+            let turned = far_side.take();
+            let dp = solve_linear(turned.as_ref().unwrap_or(&jac), &neg_r);
             if dp.iter().any(|x| !x.is_finite()) {
                 // Singular/ill-conditioned Jacobian (e.g. an F2 case slipped
                 // through) — surfaces here first. **This is the frozen-anchoring
@@ -406,6 +443,9 @@ impl NewtonFlowSolver {
             // moving any pressure by more than a pump's head (M54, §59.1):
             // `head_cut`.
             let mut t = band_cut(&compiled, &idx, &dp).min(head_cut(graph, &inlets, &dp));
+            if guarded {
+                t = t.min(vacuum_cut(&pressures, &unknowns, &dp));
+            }
             let mut accepted = false;
             // A step that opens a disc the Jacobian holds shut may halve on past
             // the usual ladder (A26, docs/DESIGN.md §61.6): `opens_shut_disc`.
@@ -474,6 +514,9 @@ impl NewtonFlowSolver {
                     accepted = true;
                     break;
                 }
+                if guarded {
+                    far_side = Some(jac_t);
+                }
                 t *= 0.5;
             }
             history.push(res);
@@ -484,6 +527,11 @@ impl NewtonFlowSolver {
                     break;
                 }
                 polished = true;
+            }
+            if accepted {
+                far_side = None;
+            } else if turned.is_none() && far_side.is_some() {
+                continue;
             }
             if !accepted {
                 // The exact Newton step is always a descent direction for a
@@ -686,6 +734,23 @@ fn head_cut(graph: &PlantGraph, inlets: &[PumpInlet], dp: &[f64]) -> f64 {
     }
 }
 
+/// The longest step `t ≤ 1` a guarded descent may start from: short of leaving
+/// any unknown under a tenth of the pressure it stands at (M91.7,
+/// docs/DESIGN.md §88.7).
+///
+/// A gas has no density at vacuum and its edges no slope, so an iterate carried
+/// there cannot find its way back: the joined plant's reactor, let down to
+/// 1 bar, had its oil line turn round on one step, stood its mixing point at
+/// −0.17 bar, and set its next step 57 000 bar long.
+fn vacuum_cut(pressures: &BTreeMap<NodeId, f64>, unknowns: &[NodeId], dp: &[f64]) -> f64 {
+    unknowns
+        .iter()
+        .zip(dp)
+        .map(|(nid, step)| (0.9 * pressures[nid], -step))
+        .filter(|(room, fall)| *room > 0.0 && fall > room)
+        .fold(1.0, |t, (room, fall)| t.min(room / fall))
+}
+
 /// The longest step `t ≤ 1` the line search may start from: short of carrying a
 /// check valve from FULL LIFT to SHUT in one move (M49, docs/DESIGN.md §54).
 ///
@@ -855,6 +920,19 @@ fn solve_linear(jac: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A guarded step stops a tenth of the way from vacuum, whichever unknown
+    /// is nearest it, and is whole where none goes there (M91.7,
+    /// docs/DESIGN.md §88.7).
+    #[test]
+    fn a_guarded_step_keeps_a_tenth_of_every_pressure() {
+        let unknowns = [NodeId(0), NodeId(1)];
+        let pressures = BTreeMap::from([(NodeId(0), 1e5), (NodeId(1), 2e5)]);
+        let cut = |step: [f64; 2]| vacuum_cut(&pressures, &unknowns, &step);
+        assert_eq!(cut([-8.9e4, 5e9]), 1.0);
+        assert_eq!(cut([-1.8e5, 0.0]), 0.5);
+        assert_eq!(cut([-1.8e5, -1.8e6]), 0.1);
+    }
 
     /// The relation DESIGN §11 derives, asserted against the shipped defaults.
     ///

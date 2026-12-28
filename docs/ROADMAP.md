@@ -12188,7 +12188,11 @@ it inside the bigger plant.
   map opens the screen of the unit pointed at. The reactor's restart stopped
   Newton: fixed, a longer line-search ladder for a shut disc, no shipped plant
   moved.
-- [ ] **M91.7** — the key range, on the same plant.
+- [x] **M91.7** — the key range, on the same plant — **landed 2026-12-28**
+  (DESIGN §88.7): 176 cases, 172 ran, the other four two known refusals (the
+  cooler on too little water; the column under vacuum, C38). Six engine faults
+  found and fixed, no shipped plant moved; the reactor screen marks what trips.
+  **M91 is closed.**
 
 ## M92 — hydrogen mixed into the oil: gas and liquid in one stream, a selectable part; plan `docs/plans/hydrogen-mixed-into-oil.md`
 

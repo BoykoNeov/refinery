@@ -1121,3 +1121,93 @@ fn an_empty_tank_nothing_draws_on_is_not_flagged() {
         );
     }
 }
+
+/// A tank fed by a column's DRAW and drained faster than it is fed, down 0.5
+/// bar to a header: the joined plant's feed drum (M91.7, docs/DESIGN.md §88.7).
+fn drawn_dry() -> String {
+    let src = include_str!("../../../scenarios/crude_column.toml");
+    let tank = r#"[nodes.distillate_tank]
+type = "tank"
+area_m2 = 8.0
+height_m = 12.0
+initial_level_m = 0.5
+"#;
+    let small = tank.replace("8.0", "1.0").replace("0.5", "0.2");
+    let header = r#"[nodes.header]
+type = "sink"
+pressure_bar = 0.5
+temperature_c = 40.0
+composition = { kerosene = 1.0 }
+
+"#;
+    let rundown = r#"
+[[pipes]]
+name = "rundown"
+from = "distillate_tank"
+to = "header"
+length_m = 10.0
+diameter_m = 0.15
+"#;
+    swap(src, tank, &format!("{header}{small}")) + rundown
+}
+
+/// **A dry tank fed by a column draw passes on what it is drawn, and no more.**
+/// A draw's flow is the column's split, not its pipe's pressure drop. While the
+/// tank is wet both ends are pinned and the pipe's own flow is dropped unread;
+/// dry, the tank is free, and until M91.7 the solve fed it through that pipe
+/// from the column's pressure: the joined plant's drum passed on 16.9 kg/s of
+/// the 14.5 it was drawn, the empty clamp booking the difference as the solve's
+/// own residual, and the next tick's temperature read a heat load no liquid had.
+fn a_dry_tank_passes_on_only_what_its_column_draws(src: &str) {
+    let mut engine = build(src);
+    run_to_drying_tick(&mut engine, "distillate_tank", 4000);
+    for _ in 0..600 {
+        let before = tank(&engine, "distillate_tank");
+        tick(&mut engine);
+        let after = tank(&engine, "distillate_tank");
+        let written = |pipe| {
+            let stream = &engine.graph.pipe(edge(&engine, pipe)).stream;
+            (stream.mass_flow.value(), stream.temperature.value())
+        };
+        let ((drawn, warm), (sent, _)) = (written("distillate_draw"), written("rundown"));
+        let made = after.mass.value() - before.mass.value() - (drawn - sent) * 0.1;
+        assert!(
+            made.abs() < 1e-4,
+            "{made} kg from nothing: {drawn} drawn, {sent} sent"
+        );
+        let report = starved(&engine, "distillate_tank").expect("still dry");
+        assert!(
+            report.residual.value().abs() < 1e-3,
+            "the tank sent {} kg/s it did not hold",
+            -report.residual.value()
+        );
+        assert!(
+            after.temperature.value() <= warm + 1.0,
+            "{} K in a tank fed at {warm} K",
+            after.temperature.value()
+        );
+    }
+    let (drawn, sent) = (
+        engine
+            .graph
+            .pipe(edge(&engine, "distillate_draw"))
+            .stream
+            .mass_flow
+            .value(),
+        flow(&engine, "rundown"),
+    );
+    assert!(
+        drawn > 1.0 && (sent / drawn - 1.0).abs() < 1e-3,
+        "{sent} of {drawn}"
+    );
+}
+
+#[test]
+fn a_dry_tank_passes_on_only_what_its_column_draws_newton() {
+    a_dry_tank_passes_on_only_what_its_column_draws(&drawn_dry());
+}
+
+#[test]
+fn a_dry_tank_passes_on_only_what_its_column_draws_simple() {
+    a_dry_tank_passes_on_only_what_its_column_draws(&on_simple(&drawn_dry()));
+}

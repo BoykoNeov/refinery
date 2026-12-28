@@ -93,7 +93,7 @@
 #               plant's keys, and beside the gas oil what the reactor does with
 #               it; the reactor screen draws that up close on the same running
 #               plant (Enter, the map, Enter pointing at the unit). The keys'
-#               range is not measured on it yet: the screen says so.
+#               range is the drum plant's, measured again here (M91.7, §88.7).
 #
 # Same rule as every screen: this script computes nothing physical. Every
 # number it draws is a snapshot field — the stage temperatures and vapour, the
@@ -568,9 +568,8 @@ const PLANTS := {
 		},
 		# Its slate's two members the column never carries, left off the legend.
 		"absent": ["light_ends", "hydrogen"],
-		# The drum plant's keys and box, not measured with a reactor on its gas
-		# oil: the screen says so with every result (M91.7 measures them).
-		"untested": true,
+		# The drum plant's keys and box, measured again with the reactor on its
+		# gas oil (M91.7, §88.7).
 		# Ticks of 0.5 s here, 0.1 s on the other crude units.
 		"ticks_per_frame": 1,
 		"reboiler": true,
@@ -591,7 +590,7 @@ const PLANTS := {
 		"loop_flow": [0.0, 2.0],
 		"loop_return_k": [-60.0, 60.0],
 		"reboiler_mw": [0.0, 215.0],
-		"range_ref": "§87.4, untested with the reactor: §88.6",
+		"range_ref": "§87.4, §88.7",
 	},
 }
 
@@ -1357,7 +1356,7 @@ func _do(action: String) -> void:
 			_send(freed, {"cmd": "set_reboiler_duty", "node": column_id, "duty": null})
 		# The overhead's keys (M75.4): on a plant whose condenser is a limit;
 		# elsewhere the engine's own refusal says why. On the pump plants
-		# and the joined one they are sent, untested (§84.7, §88.6).
+		# they are sent, untested (§84.7).
 		"cooling_cut":
 			_send("cut the condenser's cooling water: it condenses nothing", {"cmd": "set_condenser_cooling", "node": column_id, "on": false})
 		"cooling_back":
@@ -1882,7 +1881,7 @@ func _send(what: String, command: Dictionary) -> void:
 	if err == null:
 		# The settings as sent: a second press before the next tick reads them.
 		snapshot = JSON.parse_string(sim.snapshot_json())
-		# On a plant whose keys are not tested (§84.7, §88.6), every key but
+		# On a plant whose keys are not tested (§84.7), every key but
 		# its product pumps says so with its result.
 		if _untested() and command["cmd"] != "set_pump_on":
 			what += " — NOT TESTED here: may be unrealistic, or stop the plant"
@@ -1901,8 +1900,7 @@ func _say(text: String, bad: bool) -> void:
 
 
 ## Whether this plant's keys other than its product pumps are untested: on,
-## but outside any range measured on it (the user's decision, §84.7; the
-## joined plant, §88.6).
+## but outside any range measured on it (the user's decision, §84.7).
 func _untested() -> bool:
 	return PLANTS.get(plant_key, {}).get("untested", false)
 

@@ -54,6 +54,7 @@ pub const RHO_EVAL_P_FLOOR: f64 = 1.0;
 
 /// One edge compiled for the solve: its series branch, transport density, and
 /// whether it conducts (open path) for connectivity.
+#[derive(Clone)]
 pub struct CompiledEdge {
     pub src: NodeId,
     pub tgt: NodeId,
@@ -829,6 +830,7 @@ impl CompiledEdge {
 /// anchoring needs the compiled edges, compiling a gas edge needs a pressure to
 /// evaluate ρ(P,T) at, and that pressure needs the cold seed. `prepare` owns
 /// the resulting three-step order so neither solver can get it wrong.
+#[derive(Clone)]
 pub struct Classification {
     /// Pinned pressures [Pa] for fixed nodes (Source/Sink/Atmosphere, a WET
     /// Tank, a Column).
@@ -852,6 +854,7 @@ pub struct Classification {
 
 /// Everything both solvers need before their first iteration, built in the one
 /// order that is consistent (see `Classification`).
+#[derive(Clone)]
 pub struct Prepared {
     pub classes: Classification,
     /// Edges compiled at the seeded pressures. Both solvers RECOMPILE this each
@@ -1296,6 +1299,44 @@ pub fn compile_edge(
     )
 }
 
+/// An edge the solve carries nothing on: a closed branch, whose flow the engine
+/// writes.
+fn closed_edge(src: NodeId, tgt: NodeId) -> CompiledEdge {
+    CompiledEdge {
+        src,
+        tgt,
+        branch: QuadraticBranch {
+            alpha: f64::INFINITY,
+            beta: 0.0,
+        },
+        rho: 1.0,
+        conducts: false,
+        relief_opening_log_slope: 0.0,
+        check_opening_log_slope: 0.0,
+        check_band: None,
+        pump_suction: None,
+        density_slope: None,
+        heated_share: 1.0,
+        pump_two_phase: None,
+        compressor_liquid: None,
+        choke: None,
+        shares: [1.0; 2],
+    }
+}
+
+/// A COLUMN DRAW as the solve sees it: closed (M91.7, docs/DESIGN.md §88.7).
+/// Its flow is the column's split, not its pressure drop. Between a column and
+/// a wet tank, both pinned, whatever it compiled to was dropped by
+/// `edge_flows`; a tank run DRY is a free node, and a conducting draw fed it
+/// from the column's pressure. The march of a draw line compiles its own pipes
+/// (`compile_edge_at`): they carry the draw there.
+fn closed_draw(graph: &PlantGraph, eid: EdgeId) -> Option<CompiledEdge> {
+    is_column_draw_edge(graph, eid).then(|| {
+        let (src, tgt) = graph.endpoints(eid);
+        closed_edge(src, tgt)
+    })
+}
+
 /// `compile_edge_with` without its density slope: what a line search's trial
 /// reads, the flow alone (M92.4d, docs/DESIGN.md §89.10). The same density and
 /// the same branch to the bit, for a third of the work on a line that boils.
@@ -1307,6 +1348,9 @@ pub(crate) fn compile_edge_flow(
     pressures: &BTreeMap<NodeId, f64>,
     flash: LineFlash<'_>,
 ) -> Result<CompiledEdge, SimError> {
+    if let Some(closed) = closed_draw(graph, eid) {
+        return Ok(closed);
+    }
     let upwind_node = density_upwind(graph, eid, pressures, flash);
     compile_edge_at(
         graph,
@@ -1333,6 +1377,9 @@ pub fn compile_edge_with(
     pressures: &BTreeMap<NodeId, f64>,
     flash: LineFlash<'_>,
 ) -> Result<CompiledEdge, SimError> {
+    if let Some(closed) = closed_draw(graph, eid) {
+        return Ok(closed);
+    }
     let upwind_node = density_upwind(graph, eid, pressures, flash);
     let mut compiled = compile_edge_at(
         graph,
@@ -1564,11 +1611,39 @@ fn two_phase_density(
 /// (measured: 1.6e-7 over 0.2 bar) and adds a thousandth to the density.
 const GAS_HAZE_SHARE: f64 = 1e-3;
 
+/// The condensed share [kg/kg] at which such a stream has left the gas's law
+/// for the two-phase one altogether (M91.7, docs/DESIGN.md §88.7): the engine's
+/// choice. Between the two the flow is a blend of what each law passes, linear
+/// in the share. Until then the one law became the other AT the haze, 5 % of a
+/// valve's flow apart on the joined plant, and its recycle, whose own share the
+/// flow moved, had no answer on the tick it stood there.
+const TWO_PHASE_SHARE: f64 = 1e-2;
+
+/// How much of a stream's flow through a valve or a hole is the gas's law, from
+/// the vapour's share [kg/kg] of it: all of it to the haze, none from
+/// `TWO_PHASE_SHARE` on.
+fn gas_law_share(vapour: f64) -> f64 {
+    ((vapour - (1.0 - TWO_PHASE_SHARE)) / (TWO_PHASE_SHARE - GAS_HAZE_SHARE)).clamp(0.0, 1.0)
+}
+
+/// What a valve or a hole passes of a stream part-way between a gas and a
+/// two-phase one: `gas` of the flow by the first branch, the rest by the
+/// second. Both answer the same drive by the √-law, so the blend does too.
+fn blend_flows(gas: f64, as_gas: QuadraticBranch, two_phase: QuadraticBranch) -> QuadraticBranch {
+    let conductance = gas / as_gas.alpha.sqrt() + (1.0 - gas) / two_phase.alpha.sqrt();
+    QuadraticBranch {
+        alpha: conductance.powi(-2),
+        beta: as_gas.beta,
+    }
+}
+
 /// An ALL-VAPOUR inlet on a plant whose line flash carries vapour (M63.3,
-/// docs/DESIGN.md §68.3): `Some(γ)`, the vapour's heat-capacity ratio, where
+/// docs/DESIGN.md §68.3): `Some((γ, gas))`, the vapour's heat-capacity ratio and
+/// how much of the flow is the gas's law (`gas_law_share`: all of it but for a
+/// gas a little condensed), where
 /// the stream reaches a valve or a hole from `upwind_node` all vapour — at a
 /// supply by its own flash, elsewhere by the node's last resolved state — and
-/// `None` otherwise (any liquid in it, past a gas's haze `GAS_HAZE_SHARE`, no
+/// `None` otherwise (any liquid in it, for a gas `TWO_PHASE_SHARE` of it, no
 /// resolved state yet, or a plant whose
 /// line flash carries none). Through the valve or the hole it is then an ideal
 /// gas, not Leung's two-phase jet.
@@ -1584,12 +1659,12 @@ fn vapour_inlet(
     eid: EdgeId,
     upwind_node: NodeId,
     flash: LineFlash<'_>,
-) -> Result<Option<f64>, SimError> {
+) -> Result<Option<(f64, f64)>, SimError> {
     let pipe = graph.pipe(eid);
     if !flash.model.carries_vapour() {
         return Ok(None);
     }
-    let (all_vapour, composition) = match &graph.node(upwind_node).kind {
+    let (gas, composition) = match &graph.node(upwind_node).kind {
         NodeKind::Source {
             temperature,
             pressure,
@@ -1603,10 +1678,11 @@ fn vapour_inlet(
                 flash.thermo,
                 flash.enthalpy,
             )?;
-            (share.is_some_and(|s| s.mass_fraction == 1.0), composition)
+            let all_vapour = share.is_some_and(|s| s.mass_fraction == 1.0);
+            (if all_vapour { 1.0 } else { 0.0 }, composition)
         }
         NodeKind::Separator(drum) => (
-            drum.leaving(eid).gas_share >= 1.0 - GAS_HAZE_SHARE,
+            gas_law_share(drum.leaving(eid).gas_share),
             &drum.leaving(eid).composition,
         ),
         _ => {
@@ -1614,18 +1690,21 @@ fn vapour_inlet(
                 .composition
                 .get(&upwind_node)
                 .unwrap_or(&pipe.stream.composition);
-            let all_vapour = previous_states
+            let vapour = previous_states
                 .vapour
                 .get(&upwind_node)
-                .is_some_and(|share| {
-                    share.mass_fraction == 1.0
-                        || (share.mass_fraction >= 1.0 - GAS_HAZE_SHARE
-                            && composition.holds_gas_and_liquid(slate))
-                });
-            (all_vapour, composition)
+                .map_or(0.0, |share| share.mass_fraction);
+            let gas = if vapour == 1.0 {
+                1.0
+            } else if composition.holds_gas_and_liquid(slate) {
+                gas_law_share(vapour)
+            } else {
+                0.0
+            };
+            (gas, composition)
         }
     };
-    if !all_vapour {
+    if gas == 0.0 {
         return Ok(None);
     }
     let gamma = vapour_gamma(slate, composition);
@@ -1636,7 +1715,7 @@ fn vapour_inlet(
             pipe.name
         )));
     }
-    Ok(Some(gamma))
+    Ok(Some((gamma, gas)))
 }
 
 /// Leung's inlet for a hole on a boiling plant (M62.4d, docs/DESIGN.md
@@ -2354,26 +2433,7 @@ fn compile_edge_at(
     // A tank's OVERFLOW is the same kind of edge (M23, §27 fork 3): its flow is
     // whatever stood above the brim at the end of the tick, written by the engine.
     if pipe.leak.is_engine_written() {
-        return Ok(CompiledEdge {
-            src,
-            tgt,
-            branch: QuadraticBranch {
-                alpha: f64::INFINITY,
-                beta: 0.0,
-            },
-            rho: 1.0,
-            conducts: false,
-            relief_opening_log_slope: 0.0,
-            check_opening_log_slope: 0.0,
-            check_band: None,
-            pump_suction: None,
-            density_slope: None,
-            heated_share: 1.0,
-            pump_two_phase: None,
-            compressor_liquid: None,
-            choke: None,
-            shares: [1.0; 2],
-        });
+        return Ok(closed_edge(src, tgt));
     }
     let upwind = pressures[&upwind_node].max(RHO_EVAL_P_FLOOR);
     // A running pump's outlet on a flashing plant is characterised by what its
@@ -2464,11 +2524,15 @@ fn compile_edge_at(
             // docs/DESIGN.md §68.3): the ω jet on two isenthalpic flashes took
             // it as an isothermal gas, 9 % short (ledger row B67).
             let downwind = if upwind_node == src { tgt } else { src };
-            if let Some(gamma) =
-                vapour_inlet(graph, slate, previous_states, eid, upwind_node, flash)?
-            {
+            let vapour = vapour_inlet(graph, slate, previous_states, eid, upwind_node, flash)?;
+            let mut as_gas = None;
+            if let Some((gamma, gas)) = vapour {
                 let dp = pressures[&src] - pressures[&tgt];
-                branch = gas_orifice(branch, dp, upwind, gamma);
+                let nozzle = gas_orifice(branch, dp, upwind, gamma);
+                if gas == 1.0 {
+                    branch = nozzle;
+                }
+                as_gas = Some((gas, nozzle));
                 if !branch.alpha.is_finite() || branch.alpha <= 0.0 {
                     return Err(SimError::Numerical(format!(
                         "leak orifice '{}' ({eid:?}) compiled to a resistance of {:e} on \
@@ -2476,15 +2540,22 @@ fn compile_edge_at(
                         pipe.name, branch.alpha
                     )));
                 }
-            } else if let Some((eta_s, omega)) = flashing_inlet(
-                graph,
-                slate,
-                previous_states,
-                eid,
-                upwind_node,
-                (upwind, pressures[&downwind]),
-                flash,
-            )? {
+            }
+            let part = as_gas.filter(|(gas, _)| *gas < 1.0);
+            let two_phase = if as_gas.is_none() || part.is_some() {
+                flashing_inlet(
+                    graph,
+                    slate,
+                    previous_states,
+                    eid,
+                    upwind_node,
+                    (upwind, pressures[&downwind]),
+                    flash,
+                )?
+            } else {
+                None
+            };
+            if let Some((eta_s, omega)) = two_phase {
                 let dp = pressures[&src] - pressures[&tgt];
                 branch = flashing_orifice(branch, dp, upwind, eta_s, omega);
                 if !branch.alpha.is_finite() || branch.alpha <= 0.0 {
@@ -2494,6 +2565,9 @@ fn compile_edge_at(
                         pipe.name, branch.alpha
                     )));
                 }
+            }
+            if let Some((gas, nozzle)) = part {
+                branch = blend_flows(gas, nozzle, branch);
             }
         }
         debug_assert_eq!(branch.beta, 0.0, "an orifice branch must carry no offset");
@@ -3014,7 +3088,10 @@ fn fold_valve(
 ) -> Result<(QuadraticBranch, Option<ChokeSlope>), SimError> {
     let pipe = graph.pipe(eid);
     let upwind_is_src = upwind_node == src;
-    if let Some(gamma) = vapour_inlet(graph, slate, previous_states, eid, upwind_node, flash)? {
+    let mut as_gas = None;
+    if let Some((gamma, gas)) =
+        vapour_inlet(graph, slate, previous_states, eid, upwind_node, flash)?
+    {
         if let Some(x_t) = x_t {
             let x_choke = specific_heat_ratio_factor(gamma) * x_t;
             if !x_choke.is_finite() || x_choke <= 0.0 {
@@ -3029,8 +3106,30 @@ fn fold_valve(
         let fold =
             |dp: f64, at: f64| Ok(fold_vapour_valve(branch, liquid, dp, at, gamma, x_t).alpha);
         let choke = choke_slope(dp, upwind, upwind_is_src, fold, folded)?;
-        return Ok((folded, choke));
+        if gas == 1.0 {
+            return Ok((folded, choke));
+        }
+        as_gas = Some((gas, folded, choke));
     }
+    // A gas a little condensed passes some of its flow as the gas and the rest
+    // as the two-phase stream (`gas_law_share`), the slopes in those parts.
+    let blend = |folded: QuadraticBranch, choke: Option<ChokeSlope>| {
+        let Some((gas, gas_folded, gas_choke)) = as_gas else {
+            return (folded, choke);
+        };
+        let whole = blend_flows(gas, gas_folded, folded);
+        let part = gas * (whole.alpha / gas_folded.alpha).sqrt();
+        if !part.is_finite() {
+            return (whole, None);
+        }
+        let none = ChokeSlope { src: 0.0, tgt: 0.0 };
+        let (g, l) = (gas_choke.unwrap_or(none), choke.unwrap_or(none));
+        let slope = ChokeSlope {
+            src: part * g.src + (1.0 - part) * l.src,
+            tgt: part * g.tgt + (1.0 - part) * l.tgt,
+        };
+        (whole, (slope != none).then_some(slope))
+    };
     // On a plant that boils, `x_t` is the vapour's alone — except for a stream
     // of a declared gas, which only `"equilibrium_with_gases"` admits beside a
     // boiling line (M92.1, docs/DESIGN.md §89.1): that valve is in gas service
@@ -3057,7 +3156,7 @@ fn fold_valve(
         graph, src, pipe, slate, branch, liquid, gas_x_t, dp, upwind, flashing,
     )?;
     if flashing.is_none() {
-        return Ok((folded, None));
+        return Ok(blend(folded, None));
     }
     // The inlet's `(η_s, ω)` move with its pressure: read afresh at each side
     // of the difference.
@@ -3079,7 +3178,7 @@ fn fold_valve(
         )
     };
     let choke = choke_slope(dp, upwind, upwind_is_src, fold, folded)?;
-    Ok((folded, choke))
+    Ok(blend(folded, choke))
 }
 
 /// A choking valve's `ChokeSlope` at the iterate (M62.6c, docs/DESIGN.md
@@ -3889,39 +3988,23 @@ where
             // the stretch: this pass's on Newton's road, the next one's on the
             // game solver's.
             if next != used && next_starved == starved {
-                let tie = if used.is_superset(&next_override) {
-                    dead_end_tie(
-                        graph,
-                        slate,
-                        previous_states,
-                        &next_override,
-                        &used,
-                        &capacitive,
-                        |eid| conducting.contains(&eid),
-                        &compiled,
-                        &pressures,
-                        flash,
-                    )
-                } else if next_override.is_superset(&used) {
-                    dead_end_tie(
-                        graph,
-                        slate,
-                        previous_states,
-                        &used,
-                        &next_override,
-                        &capacitive,
-                        |eid| compiled[&eid].conducts,
-                        &compiled,
-                        &pressures,
-                        flash,
-                    )
-                } else {
-                    None
-                };
+                let tie = dead_end_ties(
+                    graph,
+                    slate,
+                    previous_states,
+                    (&used, &conducting),
+                    &next_override,
+                    &capacitive,
+                    &compiled,
+                    &pressures,
+                    flash,
+                );
                 match tie {
-                    Some(Tie::Stands(dead_end)) => {
+                    Some(Tie::Stands(dead_ends)) => {
                         if let Ok(solution) = &mut result {
-                            settle_dead_end(graph, &dead_end, &mut pressures, solution);
+                            for dead_end in &dead_ends {
+                                settle_dead_end(graph, dead_end, &mut pressures, solution);
+                            }
                         }
                         accept(&mut result, warm_start, &pressures);
                         return result;
@@ -4132,20 +4215,100 @@ struct DeadEnd {
 
 /// A repeat `dead_end_tie` has a verdict on.
 enum Tie {
-    /// A dead end, standing where its one way in leaves it: answered.
-    Stands(DeadEnd),
+    /// Dead ends, each standing where its one way in leaves it: answered.
+    Stands(Vec<DeadEnd>),
     /// A dead end that would stand at or below vacuum — a broken column. Refused,
     /// and never re-run (M46, docs/DESIGN.md §50 fork 5, §51).
     BelowVacuum,
 }
 
-/// Whether a repeat between the anchored sets `floating` and `filled` (a
-/// superset of it) is a DEAD END's tie rather than chatter (M45.0,
-/// docs/DESIGN.md §50), and if so where the dead end stands.
+/// Whether a repeat between this pass's anchored set and the `next` its answer
+/// implies is a tie of DEAD ENDS alone (`dead_end_tie`), and where each stands.
 ///
-/// The nodes only `filled` anchors form a stretch of line with no inventory in
+/// The nodes only one of the two anchors fall into stretches, those its
+/// conducting edges join, and each stretch is judged by itself in the
+/// classification that FILLS it (M91.7, docs/DESIGN.md §88.7): this pass's for
+/// one the next leaves floating, the next one's for one it fills. A plant shut
+/// in has one behind each of its discs, and they need not fill and empty in
+/// step. Until then the difference was read as ONE stretch, in one direction.
+///
+/// `None` — the driver's to judge — if any is no dead end, or if two of them
+/// touch: each stands on what lies outside it, which must not be another's
+/// unsettled pressure.
+#[allow(clippy::too_many_arguments)]
+fn dead_end_ties(
+    graph: &PlantGraph,
+    slate: &Slate,
+    previous_states: &NodeStates,
+    (used, conducted): (&BTreeSet<NodeId>, &BTreeSet<EdgeId>),
+    next: &BTreeSet<NodeId>,
+    capacitive: &BTreeMap<NodeId, Capacitance>,
+    compiled: &BTreeMap<EdgeId, CompiledEdge>,
+    pressures: &BTreeMap<NodeId, f64>,
+    flash: LineFlash<'_>,
+) -> Option<Tie> {
+    let conducts_now = |eid: EdgeId| conducted.contains(&eid);
+    let conducts_next = |eid: EdgeId| compiled[&eid].conducts;
+    // The anchor that fills a stretch, the one that leaves it floating, and the
+    // edges that conduct where it is filled.
+    type Way<'a> = (
+        &'a BTreeSet<NodeId>,
+        &'a BTreeSet<NodeId>,
+        &'a dyn Fn(EdgeId) -> bool,
+    );
+    let ways: [Way<'_>; 2] = [(used, next, &conducts_now), (next, used, &conducts_next)];
+    let mut stretches = Vec::new();
+    for (filled, floating, conducts) in ways {
+        let mut left: BTreeSet<NodeId> = filled.difference(floating).copied().collect();
+        while let Some(first) = left.pop_first() {
+            let mut stretch = BTreeSet::from([first]);
+            let mut stack = vec![first];
+            while let Some(nid) = stack.pop() {
+                for (eid, other, _) in graph.incident(nid) {
+                    if conducts(eid) && left.remove(&other) {
+                        stretch.insert(other);
+                        stack.push(other);
+                    }
+                }
+            }
+            stretches.push((stretch, conducts));
+        }
+    }
+    let stretch_of = |nid: NodeId| stretches.iter().position(|(s, _)| s.contains(&nid));
+    let touch = graph.edge_ids().any(|eid| {
+        let (a, b) = graph.endpoints(eid);
+        matches!((stretch_of(a), stretch_of(b)), (Some(a), Some(b)) if a != b)
+    });
+    if touch {
+        return None;
+    }
+    let mut dead_ends = Vec::new();
+    for (stretch, conducts) in &stretches {
+        match dead_end_tie(
+            graph,
+            slate,
+            previous_states,
+            stretch,
+            capacitive,
+            conducts,
+            compiled,
+            pressures,
+            flash,
+        )? {
+            Tie::Stands(found) => dead_ends.extend(found),
+            Tie::BelowVacuum => return Some(Tie::BelowVacuum),
+        }
+    }
+    Some(Tie::Stands(dead_ends))
+}
+
+/// Whether a `stretch` that one of two anchored sets fills and the other leaves
+/// floating is a DEAD END rather than chatter (M45.0, docs/DESIGN.md §50), and
+/// if so where it stands.
+///
+/// It is a stretch of line with no inventory in
 /// it — no vessel, no starved tank, nothing with a term of its own — joined to
-/// the rest of the plant, in the compile `filled` came from, by exactly ONE
+/// the rest of the plant, in the compile that fills it, by exactly ONE
 /// conducting edge. Mass balance forces that edge's flow to zero, and with it
 /// every flow in the stretch, so the two classifications are one answer for
 /// every flow in the plant. What they disagree on is the stretch's pressure,
@@ -4184,7 +4347,7 @@ enum Tie {
 /// broken rather than a dead end: `Tie::BelowVacuum`, which the driver refuses
 /// outright rather than re-running.
 ///
-/// `conducts_in_filled` answers for the compile `filled` was built from: the
+/// `conducts_in_filled` answers for the compile the filled set came from: the
 /// pass's own on Newton's road to the repeat, the recompile on the game
 /// solver's (the two reach it from opposite ends).
 #[allow(clippy::too_many_arguments)]
@@ -4192,16 +4355,14 @@ fn dead_end_tie(
     graph: &PlantGraph,
     slate: &Slate,
     previous_states: &NodeStates,
-    floating: &BTreeSet<NodeId>,
-    filled: &BTreeSet<NodeId>,
+    stretch: &BTreeSet<NodeId>,
     capacitive: &BTreeMap<NodeId, Capacitance>,
     conducts_in_filled: impl Fn(EdgeId) -> bool,
     compiled: &BTreeMap<EdgeId, CompiledEdge>,
     pressures: &BTreeMap<NodeId, f64>,
     flash: LineFlash<'_>,
 ) -> Option<Tie> {
-    let stretch: BTreeSet<NodeId> = filled.difference(floating).copied().collect();
-    if stretch.is_empty() || stretch.iter().any(|nid| capacitive.contains_key(nid)) {
+    if stretch.iter().any(|nid| capacitive.contains_key(nid)) {
         return None;
     }
     let crosses = |eid: EdgeId| {
@@ -4281,7 +4442,12 @@ fn dead_end_tie(
         .edge_ids()
         .filter(|&eid| eid != way_in && crosses(eid))
         .all(|eid| !recompiled[&eid].conducts);
-    still_closed.then_some(Tie::Stands(DeadEnd { stretch, standing }))
+    still_closed.then(|| {
+        Tie::Stands(vec![DeadEnd {
+            stretch: stretch.clone(),
+            standing,
+        }])
+    })
 }
 
 /// Stand a dead end where `dead_end_tie` found it, with nothing flowing in it
@@ -4778,6 +4944,156 @@ pub fn finalize(
         // The driver's, from the line march (`march_draw_lines`).
         loop_delivered: BTreeMap::new(),
     })
+}
+
+#[cfg(test)]
+mod haze_ramp_tests {
+    //! A separator's gas a little condensed, through a valve and a hole (M91.7,
+    //! docs/DESIGN.md §88.7, ledger row B74): from the gas's law to the
+    //! two-phase one by a ramp.
+
+    use super::*;
+    use crate::gas_line_flash::tests::{model, slate};
+    use crate::{ConstantEnthalpy, TroutonThermo};
+    use refinery_core::graph::{Node, Pipe};
+    use refinery_core::stream::Stream;
+    use refinery_core::traits::VapourShare;
+    use refinery_core::units::{JPerKg, Kelvin, Meter, SquareMeter, WattPerKelvin};
+
+    const INLET: f64 = 150e5;
+
+    /// The gas, `condensed` of it liquid, leaving the device's node
+    /// from `inlet` to `outlet` [Pa] through a valve's edge or a hole.
+    fn edge(hole: bool, condensed: f64, inlet: f64, outlet: f64) -> CompiledEdge {
+        let owned = OwnedLineFlash::new(
+            Box::new(model()),
+            Box::new(TroutonThermo::new()),
+            Box::new(ConstantEnthalpy),
+        );
+        let gas = Composition::from_weights(&[0.05, 0.02, 1.0]).unwrap();
+        let mut graph = PlantGraph::new();
+        let device = graph.add_node(Node {
+            name: "device".into(),
+            heat_input: Watt(0.0),
+            kind: if hole {
+                NodeKind::Junction
+            } else {
+                NodeKind::Valve {
+                    cv_max: 20.0 / 3600.0 / 10.0,
+                    opening: 1.0,
+                    x_t: Some(0.7),
+                }
+            },
+        });
+        let out = graph.add_node(Node {
+            name: "out".into(),
+            heat_input: Watt(0.0),
+            kind: NodeKind::Atmosphere,
+        });
+        let mut stream = Stream::stagnant(3, Kelvin(460.0), Pascal(INLET));
+        stream.composition = gas.clone();
+        let eid = graph.add_pipe(
+            device,
+            out,
+            Pipe {
+                name: "out_line".into(),
+                length: Meter(2.0),
+                diameter: Meter(0.1),
+                friction_factor: 0.02,
+                elevation_change: Meter(0.0),
+                leak: if hole {
+                    LeakRole::Orifice {
+                        area: SquareMeter(1e-4),
+                    }
+                } else {
+                    LeakRole::None
+                },
+                ambient_ua: WattPerKelvin::ZERO,
+                stream,
+            },
+        );
+        let mut states = NodeStates::default();
+        states.temperature.insert(device, Kelvin(460.0));
+        states.composition.insert(device, gas);
+        states.vapour.insert(
+            device,
+            VapourShare {
+                mass_fraction: 1.0 - condensed,
+                latent: JPerKg(0.0),
+                liquid_equivalent: Kelvin(470.0),
+            },
+        );
+        let pressures = BTreeMap::from([(device, inlet), (out, outlet)]);
+        compile_edge_with(&graph, eid, &slate(), &states, &pressures, owned.view()).unwrap()
+    }
+
+    fn flow(hole: bool, condensed: f64, inlet: f64, outlet: f64) -> f64 {
+        let edge = edge(hole, condensed, inlet, outlet);
+        edge.rho * edge.branch.flow(inlet - outlet, 0.0)
+    }
+
+    #[test]
+    fn the_flow_ramps_from_the_gas_law_to_the_two_phase_one() {
+        for hole in [false, true] {
+            let at = |condensed| flow(hole, condensed, INLET, 100e5);
+            let (gas, two_phase) = (at(0.0), at(0.02));
+            let apart = (two_phase / gas - 1.0).abs();
+            assert!(apart > 0.02, "hole {hole}: {gas} and {two_phase} kg/s");
+            // To the haze the gas's own flow, to the bit; past the ramp the
+            // two-phase one's.
+            assert_eq!(at(0.9e-3), gas);
+            assert_eq!(at(1.01e-2), two_phase);
+            // Between them no step: a hundredth of the ramp moves the flow a
+            // hundredth of the way, and always towards the far end.
+            let steps = 100;
+            let mut last = gas;
+            for i in 0..=steps {
+                let share = 1e-3 + 9e-3 * f64::from(i) / f64::from(steps);
+                let now = at(share);
+                let moved = (now - last) / (two_phase - gas);
+                assert!(
+                    (-1e-9..=0.011).contains(&moved),
+                    "hole {hole}: {last} to {now} kg/s at {share} condensed"
+                );
+                last = now;
+            }
+            assert!((last / two_phase - 1.0).abs() < 1e-9);
+        }
+    }
+
+    /// Newton's slopes through a valve on the ramp, in both columns: the frozen
+    /// √-law's `±1/(2·dp)`, the blend's own share, and upstream the density's,
+    /// against centred differences of the recompiled flow.
+    #[test]
+    fn a_valve_on_the_ramp_has_its_flows_slope() {
+        let h = 100.0;
+        for condensed in [0.0, 0.002, 0.005, 0.009] {
+            for outlet in [140e5, 110e5, 80e5] {
+                let at = |inlet, outlet| flow(false, condensed, inlet, outlet);
+                let whole = at(INLET, outlet);
+                let edge = edge(false, condensed, INLET, outlet);
+                let dp = INLET - outlet;
+                let choke = edge.choke.unwrap_or(ChokeSlope { src: 0.0, tgt: 0.0 });
+                let density = edge.density_slope.map_or(0.0, |d| d.share(dp, 0.0)) / whole;
+                for (slope, found) in [
+                    (
+                        0.5 / dp + choke.src + density,
+                        at(INLET + h, outlet) - at(INLET - h, outlet),
+                    ),
+                    (
+                        choke.tgt - 0.5 / dp,
+                        at(INLET, outlet + h) - at(INLET, outlet - h),
+                    ),
+                ] {
+                    let found = found / (2.0 * h) / whole;
+                    assert!(
+                        (slope - found).abs() < 1e-3 * found.abs().max(1e-9),
+                        "{condensed} at {outlet} Pa: {slope:e} against {found:e}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

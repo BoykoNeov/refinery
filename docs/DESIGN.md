@@ -34472,6 +34472,104 @@ C45). Two more were the map's: it stopped on any plant with a tank and a gas in
 the slate (a gas has no liquid density), fixed; and it had no drawing for a
 separator, which now shows its level.
 
+### 88.7 M91.7 — the joined plant's key range, and the six faults it found (2026-12-28)
+
+On `crude_unit_hydrocracker_mixed`, Newton (the file's solver, and the
+screens'). The probe and its printed cases are in
+`tools/steptime/prototypes/m91_7/` (`probe.rs`, `results.txt`): 176 cases in
+43 minutes on four threads. 64 move one reactor key at 2 min and put it back at
+17; 24 are the crude unit's corners of §86.3 with its pressure loop in AUTO; 16
+pair the crude's feed with the reactor's keys; 72 are random walks of 30 min, a
+key of either screen a minute (24 of them with the column's pumparound loops).
+**172 ran. The four that stopped are two known refusals**, below.
+
+**What the keys reach.**
+
+| key | ran without a trip | past it |
+|---|---|---|
+| feed furnace's target | 340–395 °C (bed at most 412.6 °C) | 400 and over: the bed trips at 420 °C, 11.5 min after the move at 400, 2.5 min at 440 |
+| its firing by hand | 0–10 MW (the bed cools, to 215 °C at none) | 14 MW trips the bed in 7 min, 20 MW in 2 |
+| pressure target | 105–185 bar (at most 169.7 reached in 15 min) | 95 and 80 trip `loop_pressure_low` |
+| effluent cooler's water | 100–1000 kg/s; 0 too, the separator to 182 bar | 50 kg/s stops the plant: it would boil |
+| charge valve by hand | 0–1; wide open empties the drum | — |
+| separator's level | 0.5–4.5 m (to 191 bar at 4.5) | 0 and 5 m are refused as targets |
+| feed drum's level, the divert's | 0–6 m | — |
+| compressor off; charge pump off, 12 MW by hand too | ran, no trip | — |
+| vent opened by hand | trips `loop_pressure_low` in 1 min | — |
+| emergency stop, restarted at once to 30 min later | ran, to 181 bar on the way back | — |
+
+The crude unit's corners never trip the reactor: the bed stands at 388.6–397.0
+°C through all 24, the column's top at most 3.67 bar. Half the crude with the
+furnace at 400 °C trips it a minute and a half later than full crude does, and with the
+compressor off 400 °C does not trip it at all (400.2 °C). In the walks the
+separator reached 204 bar at most: it has no relief valve (C44).
+
+**The marks.** Nothing is locked (the user's rule). The reactor screen says with
+the result when a target is set over 395 °C or under 105 bar, the firing over
+12 MW, or the cooler's water under 100 kg/s, and what was measured there. The
+column screen's keys are the drum plant's (§87.4), measured again here, so its
+"not tested" heading and message are gone; `VACUUM: UNTESTED` stays.
+
+**The two refusals.** The cooler on 50 kg/s of water (one key case, two walks)
+is §67's: it says it would boil its water, and the plant stops. Walk 35 is the
+column under vacuum (C38): its pressure loop in MANUAL, its top at 0.61 bar, the
+crude feed put from 60 % to 100 % in one tick; the overhead line's drop then
+exceeds what the top has. *A reflux jumped* by six points and more in one tick
+stopped four more walks the same way (0.5 to 13, 2 to 15), at 1.0–2.0 bar. The
+screen's key moves it 0.5 a press; moved so, one press a tick, all four run, and
+the walks above were run so (`REFLUX=jump` is the other).
+
+**Six faults, each fixed.** No shipped plant's fingerprint moved on either
+fidelity.
+
+1. *A dry tank fed by a column's draw* was given more than the column draws. A
+   tank run dry is a free node, and the draw pipe conducted from the column's
+   pressure beside the draw it was prescribed. Outside a draw line's own march
+   the pipe is now closed (`closed_draw`). Reached by the charge valve wide open.
+2. *The valve's law switched at 0.1 % condensed* (B74): a stream resting there
+   had no answer. The gas law and the two-phase one are now blended between
+   0.1 % and 1 % (`gas_law_share`), at valves and at holes, their slopes with
+   them. Reached by the cooler's water shut.
+3. *Several dead ends filling and emptying on one pass* (B83): the anchoring's
+   tie read the difference between two passes as one stretch in one direction.
+   Each stretch is now judged by itself (`dead_end_ties`). Two that touch are
+   still handed back undecided; no test reaches that. Reached by seven walks
+   that shut the whole reactor in.
+4. *Newton's descent stalled after one step* on a reactor let down or just
+   restarted. A solve that diverges is tried once more, guarded: no step takes a
+   pressure below a tenth of itself (a gas has no density at vacuum and no slope
+   to come back by), and where the ladder runs out the direction is taken again
+   from the far side of the kink. The emergency stop reset 8 s later needs it.
+5. *A coil at rest heated by rounding.* The loop had risen to the charge pump's
+   shut-off head and left 2e-15 kg/s running forward through the furnace, where
+   the metal's balance rounds at 1e-6 W: a cell left at −1986 K. Such a coil now
+   stands (`UNHEATABLE`), as does one whose segments disagree on what they carry.
+6. *An answer that ceases to exist.* With the bed tripped, its compressor left
+   running and its vent open, the loop comes down to the flare's pressure and
+   the compressor draws a little flare gas back, on 1.3 Pa. That gas is cooler
+   than the loop's, so the more it draws the denser its suction and the harder it
+   pulls. On one tick the small backflow (0.0048 kg/s) is no longer an answer:
+   the re-solves' gap comes down to 7.5e-6 kg/s and rises again without crossing
+   zero, and the next answer is 0.039. The slopes (§89.7) only circled the place
+   where the gap is least. Two things hid it: the blend carried the flows alone,
+   the pressures and friction heat read as the last solve left them, an error as
+   large as the gap itself; and nothing goes past a gap that does not close. A
+   tick not settled in its 60 re-solves is now solved again from its start, all
+   three blended, first *marching* the way the re-solves go (two plain ones, then
+   a long one that grows while the gap does not) until the gap turns round, then
+   by the slopes from the pair either side. The tick takes 117 re-solves in all.
+   After it the loop swings between its two answers, every three seconds or so in
+   bursts, which is what a loop with two does. Reached by nothing rarer than the feed
+   furnace's target at 400 °C and thirteen minutes' wait.
+
+Tests: `dry_tank_reference.rs`, `haze_ramp_tests` (network.rs),
+`dead_end_disc.rs`, `a_guarded_step_keeps_a_tenth_of_every_pressure`,
+`a_coil_at_rest_is_told_from_one_that_runs`,
+`a_march_gets_past_where_an_answer_ceased_to_be`, and two on the plant,
+`the_reactor_restarted_straight_after_its_emergency_stop_runs_on` and
+`slow_the_vented_loop_tips_over_to_drawing_the_flare_back`; each fails with its
+fix taken out.
+
 ## 89. Hydrogen mixed into the oil: gas and liquid in one stream (M92)
 
 The user's pick (2026-12-08), after M91.5: the joined plant's hydrogen loop

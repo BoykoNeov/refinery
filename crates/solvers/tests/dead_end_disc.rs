@@ -269,3 +269,63 @@ fn a_dead_end_below_vacuum_is_refused() {
         );
     }
 }
+
+/// Two dead ends in one plant, tied on the same solve (M91.7, docs/DESIGN.md
+/// §88.7): the joined plant's reactor shut in, the short line behind its oil's
+/// disc and the one behind its product's. Each alone was answered; together the
+/// tie saw one stretch with two ways in, or one filling as the other emptied,
+/// and the tick was refused as chatter. Every pair of the two orientations, each
+/// standing where it stands alone.
+#[test]
+fn two_dead_ends_at_once_solve_with_no_flow() {
+    // (header [Pa], a disc before the pocket): the same plants as above, side
+    // by side in one graph.
+    let stretch = |g: &mut PlantGraph, header_pa: f64, after: bool| {
+        let header = g.add_node(node("header", source("header", header_pa)));
+        let d = g.add_node(node("disc", disc()));
+        let pocket = g.add_node(node("pocket", NodeKind::Junction));
+        let valve = g.add_node(node("valve", shut_valve()));
+        let out = g.add_node(node("out", sink(if after { 1.0e5 } else { 0.5e5 })));
+        let chain = if after {
+            [header, d, pocket, valve, out]
+        } else {
+            [header, valve, pocket, d, out]
+        };
+        for ends in chain.windows(2) {
+            g.add_pipe(ends[0], ends[1], pipe("line", 0.0));
+        }
+        (pocket, if after { header_pa } else { 0.5e5 })
+    };
+    for pair in [
+        [(5.0e5, true), (3.0e5, true)],
+        [(5.0e5, true), (5.0e5, false)],
+        [(5.0e5, false), (5.0e5, true)],
+        [(5.0e5, false), (3.0e5, false)],
+    ] {
+        for (name, mut solver) in solvers() {
+            let mut graph = PlantGraph::new();
+            let stands = pair.map(|(header, after)| stretch(&mut graph, header, after));
+            let label = format!("{pair:?}, {name}");
+            for pass in 1..=3 {
+                let solution = solver
+                    .solve(
+                        &graph,
+                        &Slate::water_only(),
+                        &Default::default(),
+                        Seconds(1.0),
+                    )
+                    .unwrap_or_else(|e| panic!("{label}: solve {pass} must succeed: {e}"));
+                for (eid, flow) in &solution.edge_mass_flow {
+                    assert!(flow.abs() < 1e-7, "{label}: {flow} kg/s on {eid:?}");
+                }
+                for (pocket, expected) in stands {
+                    let at = solution.node_pressure[&pocket].value();
+                    assert!(
+                        (at - expected).abs() < 1.0,
+                        "{label}: {at} against {expected} Pa"
+                    );
+                }
+            }
+        }
+    }
+}

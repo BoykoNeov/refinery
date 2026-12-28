@@ -193,7 +193,15 @@ const PLANTS := {
 		],
 		"elsewhere": ["column_pressure", "charge_flow", "outlet_temperature"],
 		"mixed": true,
-		"untested": true,
+		# Where the key range (M91.7, §88.7) met a trip or a stop, by what the
+		# key moves: said with the result, never locked.
+		"marks":
+		{
+			"feed_furnace_outlet": {"above": 668.15, "says": "over 395 °C the bed was measured to trip"},
+			"separator_pressure": {"below": 1.05e7, "says": "under 105 bar the reactor was measured to trip on low pressure"},
+			"set_furnace_duty": {"above": 1.2e7, "says": "from 14 MW by hand the bed was measured to trip"},
+			"set_cooling_water_flow": {"below": 100.0, "says": "under 100 kg/s the cooler may boil its water, which stops the plant"},
+		},
 		"tick_s": 0.5,
 		"feed": "feed_drum",
 		"feed_from": "gas_oil_draw",
@@ -1043,8 +1051,7 @@ func _send(what: String, command: Dictionary) -> void:
 	var text := JSON.stringify(command)
 	var err = JSON.parse_string(sim.apply_command(text))
 	if err == null:
-		if PLANTS[plant_key].get("untested", false):
-			what += " — range not measured on this plant"
+		what += _mark(command)
 		_say(what, false)
 		if auto_run:
 			print("reactor: t=%d  %s  %s" % [sim.tick_index(), what, text])
@@ -1052,6 +1059,24 @@ func _send(what: String, command: Dictionary) -> void:
 		_say("%s: REFUSED — %s" % [what, err["message"]], true)
 		if auto_run:
 			print("reactor: t=%d  %s  REFUSED: %s" % [sim.tick_index(), what, err["message"]])
+
+
+## What the key range measured where `command` sets its key (a plant's `marks`,
+## by the loop's name or the command's): empty inside the range.
+func _mark(command: Dictionary) -> String:
+	var key: String = command["cmd"]
+	var value := float(command.get("duty", command.get("flow", 0.0)))
+	if key == "set_setpoint":
+		var target: Dictionary = command["value"]
+		value = float(target.get("k", target.get("pa", target.get("m", target.get("kg_per_s", 0.0)))))
+		for loop in snapshot["controls"]:
+			if int(loop["id"]) == int(command["loop_id"]):
+				key = loop["name"]
+	var mark: Dictionary = PLANTS[plant_key].get("marks", {}).get(key, {})
+	# A thousandth of slack: a key's own rounding is not past the edge.
+	if value > float(mark.get("above", INF)) + 1e-3 or value < float(mark.get("below", -INF)) - 1e-3:
+		return " — MARKED: " + mark["says"]
+	return ""
 
 
 func _say(text: String, bad: bool) -> void:

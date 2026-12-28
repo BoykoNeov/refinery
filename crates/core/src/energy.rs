@@ -2880,29 +2880,44 @@ fn held_composition(
     })
 }
 
+/// The share of a line at rest below which a coil's flow cannot be heated in
+/// numbers (M91.7, docs/DESIGN.md §88.7): 5e-10 kg/s where the plant's largest
+/// is 50. The last cell takes what the metal's balance leaves, and a coil of
+/// 5 MJ/K at 660 K rounds that at 1e-6 W over a half-second tick: under a
+/// kelvin on that flow, 80 000 K on the 2e-15 kg/s a stalled loop ran forward.
+const UNHEATABLE: f64 = 1e-5;
+
 /// Whether the fluid in a celled coil stands still (M92.4f, docs/DESIGN.md
-/// §89.13): some segment of it does not run forward, and nothing on it carries
-/// more than a line at rest (`FLOW_AT_REST` of the plant's largest flow).
+/// §89.13): nothing on it carries more than a line at rest (`FLOW_AT_REST` of
+/// the plant's largest flow), and its segments do not agree on what it carries —
+/// one runs back, or carries under half the most of them — or it carries less
+/// than the metal's heat balance can tell from nothing (`UNHEATABLE`).
 ///
 /// Behind a shut feed valve a solver leaves its rounding on the coil, of either
 /// sign: a billionth of a kilogram a second running back would have the first
-/// cell read its fluid from the second, which waits on it. A coil whose every
-/// segment runs forward is read as it flows, however little.
+/// cell read its fluid from the second, which waits on it; and one all forward
+/// but uneven had a cell take the heat of another's flow, a thousand times its
+/// own (M91.7, §88.7: the joined plant's loop risen to its charge pump's
+/// shut-off, a cell left at −1986 K). A coil has no volume, so a flow it does
+/// carry is the same in every segment, and is read as it flows, however little.
 fn coil_stands(
     graph: &PlantGraph,
     edge_mass_flow: &BTreeMap<EdgeId, f64>,
     chain: &[NodeId],
 ) -> bool {
     let flow = |edge: EdgeId| edge_mass_flow.get(&edge).copied().unwrap_or(0.0);
-    let mut turned = false;
+    let mut least = f64::INFINITY;
     let mut most = 0.0_f64;
     for &cell in chain {
         for (edge, _, _) in graph.incident(cell) {
-            turned |= graph.is_coil_segment(edge) && flow(edge) <= 0.0;
+            if graph.is_coil_segment(edge) {
+                least = least.min(flow(edge));
+            }
             most = most.max(flow(edge).abs());
         }
     }
-    turned && most <= line_at_rest(edge_mass_flow)
+    let rest = line_at_rest(edge_mass_flow);
+    most <= UNHEATABLE * rest || (least <= 0.5 * most && most <= rest)
 }
 
 /// The most a line at rest carries [kg/s]: `FLOW_AT_REST` of the largest flow.
@@ -4966,9 +4981,9 @@ mod tests {
     use crate::units::*;
 
     /// A coil's fluid stands where a segment runs back and nothing on the coil
-    /// carries more than a line at rest: not where every segment runs forward,
-    /// however little, nor where one truly runs back (M92.4f, docs/DESIGN.md
-    /// §89.13).
+    /// carries more than a line at rest: not where every segment runs forward
+    /// alike, down to what can be heated, nor where one truly runs back
+    /// (M92.4f, docs/DESIGN.md §89.13; M91.7, §88.7).
     #[test]
     fn a_coil_at_rest_is_told_from_one_that_runs() {
         let mut graph = PlantGraph::new();
@@ -4992,6 +5007,9 @@ mod tests {
         assert!(stands([0.0; 4]));
         assert!(stands([0.0, -1e-9, 1e-9, -1e-9]));
         assert!(stands([1e-9, 1e-9, 0.0, 0.0]));
+        // All forward, but not one flow; and one flow too small to heat.
+        assert!(stands([1e-6, 1e-9, 1e-9, 1e-9]));
+        assert!(stands([2e-15; 4]));
         assert!(!stands([1e-9; 4]));
         assert!(!stands([-1.0; 4]));
         assert!(!stands([1e-9, -1e-9, 1e-9, 1e-3]));

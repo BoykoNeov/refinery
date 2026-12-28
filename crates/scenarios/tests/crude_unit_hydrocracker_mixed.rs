@@ -427,3 +427,63 @@ fn slow_the_compressor_stopped_with_the_furnace_by_hand_trips_the_bed() {
     assert!(duty == 0.0 && intact);
     assert!((coil - 553.0).abs() < 10.0);
 }
+
+/// The emergency stop, and the reactor put back to work eight seconds later
+/// (M91.7, docs/DESIGN.md §88.7): the loop still at its pressure, the vent just
+/// shut and the charge line dead. The first descent of the solve stalled there
+/// after one step; the guarded one takes its direction from the far side.
+/// Newton only: it is that solver's search.
+#[test]
+fn the_reactor_restarted_straight_after_its_emergency_stop_runs_on() {
+    let mut engine = plant(PLANT, "newton");
+    let trips: Vec<_> = engine.snapshot().trips.iter().map(|t| t.id).collect();
+    run(&mut engine, 10);
+    for &trip_id in &trips {
+        engine.apply(Command::ManualTrip { trip_id }).unwrap();
+    }
+    run(&mut engine, 15);
+    for &trip_id in &trips {
+        engine.apply(Command::ResetTrip { trip_id }).unwrap();
+    }
+    for name in [
+        "separator_pressure",
+        "charge_oil_flow",
+        "feed_furnace_outlet",
+    ] {
+        let loop_id = loop_id(&engine, name);
+        let mode = ControlMode::Auto;
+        engine
+            .apply(Command::SetControllerMode { loop_id, mode })
+            .unwrap();
+    }
+    let s = run(&mut engine, 40);
+    assert!(!tripped(&s, "bed_high") && !tripped(&s, "loop_pressure_low"));
+    assert!(separator_bar(&s) > 100.0, "{}", separator_bar(&s));
+}
+
+/// The feed furnace asked for 400 °C, 15 K more than it holds, and the plant left
+/// alone (M91.7, docs/DESIGN.md §88.7): the bed trips, and 13 minutes later the
+/// loop is down at the flare's pressure, its compressor still running and drawing a
+/// little flare gas back through the open vent. The more it draws the harder it
+/// pulls, and on one tick that small backflow is no longer an answer: the next
+/// stands eight times higher. The re-solves have to get there (from then on the
+/// loop swings between the two). Newton only: the re-solves are the engine's.
+#[test]
+fn slow_the_vented_loop_tips_over_to_drawing_the_flare_back() {
+    let mut engine = plant(PLANT, "newton");
+    run(&mut engine, 240);
+    set_outlet(&mut engine, "feed_furnace_outlet", 400.0);
+    let mut s = run(&mut engine, 2920);
+    assert!(tripped(&s, "bed_high") && separator_bar(&s) < 1.1);
+    let (mut from, mut to) = (0.0, -flow(&s, "vent_line"));
+    for _ in 0..40 {
+        if to > 3.0 * f64::max(from, 0.004) {
+            break;
+        }
+        s = run(&mut engine, 1);
+        (from, to) = (to, -flow(&s, "vent_line"));
+    }
+    println!("tick {}: {from:.5} to {to:.5} kg/s", s.tick);
+    assert!((0.004..0.006).contains(&from), "{from}");
+    assert!((to - 0.0392).abs() < 0.001, "{to}");
+}

@@ -82,6 +82,10 @@ const RELAX_FROM_PASS: u32 = 4;
 /// need up to some forty (M92.4a, §89.7).
 const MAX_RELAXED_PASSES: u32 = 2 * MAX_STATE_PASSES;
 
+/// Solves one tick may take in all, those of a second try on all a solve reads
+/// included (M91.7, docs/DESIGN.md §88.7): a backstop, as the others.
+const MAX_WHOLE_PASSES: u32 = 4 * MAX_RELAXED_PASSES;
+
 /// How far a density may move between two relaxed re-solves and be settled
 /// (M92.3a). A flow solve is good to 1e-8 of a node's LARGEST flow, and at a
 /// junction of oil and hydrogen that is the oil's, some twenty to a hundred
@@ -122,6 +126,13 @@ const MOST_OF_A_FLOW: f64 = 0.9;
 /// The least of a step worth taking once shortened so.
 const SHORTEST_STEP: f64 = 0.1;
 
+/// Plain re-solves between two long steps of a march (`RelaxedFlows`).
+const MARCH_PLAIN: u32 = 2;
+
+/// How many times the gap of a march's last long step the next one's may be for
+/// the step to grow; past it the step is half as long as the last.
+const MARCH_GROWTH: f64 = 1.5;
+
 /// The solve of a tick from which a node with every pipe at rest no longer holds the
 /// re-solves open (M92.4f, docs/DESIGN.md §89.13): past the some forty that a tick
 /// which settles by itself may need (`MAX_RELAXED_PASSES`), so that its answer is
@@ -142,12 +153,46 @@ pub(crate) const FLOW_AT_REST: f64 = 1e-6;
 /// Every term is a difference of flows that balance at each node, or one of
 /// them, so the blend balances there too and the states are mixes of real
 /// streams.
+///
+/// **The whole read** (M91.7, docs/DESIGN.md §88.7). A tick's states are resolved
+/// from the solve's pressures and friction heat too, and those are read as the
+/// last solve left them: a second answer the blend does not see. Where the flows'
+/// own slope is near one it is the larger of the two — the joined plant's
+/// compressor drawing the flare back through its open vent on 1.3 Pa — and the
+/// slopes are read off it. A tick that has not settled on its flows is solved
+/// again from its start, relaxed on all three, blended by the one set of `γ`,
+/// still the flows'.
+///
+/// **The march** (§88.7). The answer a plant has followed can cease to exist:
+/// that same loop, its flare gas a little cooler than its own, draws the more
+/// the more it has drawn, until no answer is left near the last tick's and the
+/// next stands at eight times the flow. Slopes only circle the place where the
+/// gap is least. So the second try first goes the way the re-solves go: a long
+/// step after every `MARCH_PLAIN` plain ones, which let what settles by itself
+/// settle, the long ones growing while the gap does not, until the gap has turned
+/// round between two of them. An answer is between those, and the slopes take it
+/// from there.
 struct RelaxedFlows {
     flows: BTreeMap<EdgeId, f64>,
+    /// The pressures [Pa] and friction heat [W] blended with them, on a tick
+    /// relaxed again.
+    whole: Option<(BTreeMap<NodeId, Pascal>, BTreeMap<EdgeId, Watt>)>,
+    march: Option<March>,
     /// The last pass's `f̃` and `r`, in `flows`' order.
     last: Option<(Vec<f64>, Vec<f64>)>,
     /// `(Δf̃, Δr)` of the passes before, the newest last.
     moves: Vec<(Vec<f64>, Vec<f64>)>,
+}
+
+/// Where a march stands (`RelaxedFlows`).
+#[derive(Default)]
+struct March {
+    /// Plain re-solves since its last long step.
+    plain: u32,
+    /// How many times the gap its long step is; at least one.
+    times: f64,
+    /// What the last long step read, and its gap.
+    last_long: Option<(Vec<f64>, Vec<f64>)>,
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -162,19 +207,70 @@ impl RelaxedFlows {
     fn from(flows: BTreeMap<EdgeId, f64>) -> Self {
         Self {
             flows,
+            whole: None,
+            march: None,
             last: None,
             moves: Vec::new(),
         }
     }
 
-    fn move_toward(&mut self, solved: &BTreeMap<EdgeId, f64>) {
+    /// Relaxed on everything the states read of `solution`, the march first.
+    fn from_whole(solution: &HydraulicSolution) -> Self {
+        Self {
+            whole: Some((
+                solution.node_pressure.clone(),
+                solution.edge_dissipation.clone(),
+            )),
+            march: Some(March::default()),
+            ..Self::from(solution.edge_mass_flow.clone())
+        }
+    }
+
+    /// The flows first, then what else is blended.
+    fn vector(
+        flows: &BTreeMap<EdgeId, f64>,
+        pressures: Option<&BTreeMap<NodeId, Pascal>>,
+        heat: Option<&BTreeMap<EdgeId, Watt>>,
+    ) -> Vec<f64> {
+        let mut all: Vec<f64> = flows.values().copied().collect();
+        all.extend(
+            pressures
+                .into_iter()
+                .flat_map(BTreeMap::values)
+                .map(|p| p.value()),
+        );
+        all.extend(
+            heat.into_iter()
+                .flat_map(BTreeMap::values)
+                .map(|q| q.value()),
+        );
+        all
+    }
+
+    fn move_toward(&mut self, solution: &HydraulicSolution) {
+        let solved = &solution.edge_mass_flow;
         // Every solve flows the same edges; one that did not is started over.
-        if !self.flows.keys().eq(solved.keys()) {
-            *self = Self::from(solved.clone());
+        let same = self.whole.as_ref().is_none_or(|(pressures, heat)| {
+            pressures.keys().eq(solution.node_pressure.keys())
+                && heat.keys().eq(solution.edge_dissipation.keys())
+        });
+        if !same || !self.flows.keys().eq(solved.keys()) {
+            *self = match self.whole {
+                Some(_) => Self::from_whole(solution),
+                None => Self::from(solved.clone()),
+            };
             return;
         }
-        let found: Vec<f64> = solved.values().copied().collect();
-        let read: Vec<f64> = self.flows.values().copied().collect();
+        let whole = self.whole.as_ref();
+        let found = Self::vector(
+            solved,
+            whole.map(|_| &solution.node_pressure),
+            whole.map(|_| &solution.edge_dissipation),
+        );
+        let read = Self::vector(&self.flows, whole.map(|w| &w.0), whole.map(|w| &w.1));
+        // The slopes are the flows' alone.
+        let flowing = self.flows.len();
+        let dot = |a: &[f64], b: &[f64]| dot(&a[..flowing], &b[..flowing]);
         let gap = difference(&found, &read);
         if let Some((read_before, gap_before)) = &self.last {
             self.moves
@@ -182,6 +278,35 @@ impl RelaxedFlows {
             if self.moves.len() > RELAXATION_DEPTH {
                 self.moves.remove(0);
             }
+        }
+        let mut march_step = None;
+        if let Some(march) = &mut self.march {
+            march.plain += 1;
+            march_step = Some(1.0);
+            if march.plain > MARCH_PLAIN {
+                march.plain = 0;
+                let mut turned = false;
+                if let Some((read_before, gap_before)) = &march.last_long {
+                    turned = dot(&gap, gap_before) <= 0.0;
+                    let growth = (dot(&gap, &gap) / dot(gap_before, gap_before)).sqrt();
+                    march.times *= if growth > MARCH_GROWTH {
+                        0.5 / growth
+                    } else {
+                        2.0
+                    };
+                    if turned {
+                        // The slopes start from the pair astride the answer.
+                        let pair = (difference(&read, read_before), difference(&gap, gap_before));
+                        self.moves = vec![pair];
+                    }
+                }
+                march.times = march.times.max(1.0);
+                march.last_long = Some((read.clone(), gap.clone()));
+                march_step = (!turned).then_some(march.times);
+            }
+        }
+        if march_step.is_none() {
+            self.march = None;
         }
         // The least squares by modified Gram–Schmidt on `Δr`, newest first, its
         // `Δf̃` carried through the same combinations: the part of `r` each move
@@ -214,12 +339,18 @@ impl RelaxedFlows {
         for (step, left) in step.iter_mut().zip(&left) {
             *step += FIRST_RELAXATION * left;
         }
+        if let Some(times) = march_step {
+            step = gap.iter().map(|gap| times * gap).collect();
+        }
         // A slope read across a disc about to shut overshoots into a backflow no
         // solve found, whose stream is another one altogether. The whole step is
         // shortened, not that one flow, so the blend still balances; a step left
         // too short to move gives way to the plain blend, which turns nothing
         // the solve did not. A line at rest carries rounding of either sign.
-        let largest = read.iter().fold(0.0_f64, |most, flow| most.max(flow.abs()));
+        // A pressure blended with them is held above vacuum by the same rule.
+        let largest = read[..flowing]
+            .iter()
+            .fold(0.0_f64, |most, flow| most.max(flow.abs()));
         let rest = FLOW_AT_REST * largest;
         let mut share = 1.0_f64;
         for ((read, found), step) in read.iter().zip(&found).zip(&step) {
@@ -232,8 +363,18 @@ impl RelaxedFlows {
             share = 1.0;
             step = gap.iter().map(|gap| FIRST_RELAXATION * gap).collect();
         }
-        for (flow, step) in self.flows.values_mut().zip(&step) {
+        let (flow_steps, other_steps) = step.split_at(flowing);
+        for (flow, step) in self.flows.values_mut().zip(flow_steps) {
             *flow += share * step;
+        }
+        if let Some((pressures, heat)) = &mut self.whole {
+            let (pressure_steps, heat_steps) = other_steps.split_at(pressures.len());
+            for (pressure, step) in pressures.values_mut().zip(pressure_steps) {
+                pressure.0 += share * step;
+            }
+            for (heat, step) in heat.values_mut().zip(heat_steps) {
+                heat.0 += share * step;
+            }
         }
         self.last = Some((read, gap));
     }
@@ -1900,18 +2041,20 @@ impl Engine {
     ) -> Result<(HydraulicSolution, energy::NodeStates), SimError> {
         let resolve_at = |solution: &HydraulicSolution,
                           flows: &BTreeMap<EdgeId, f64>,
+                          pressures: &BTreeMap<NodeId, Pascal>,
+                          dissipation: &BTreeMap<EdgeId, Watt>,
                           earlier: Option<&energy::NodeStates>| {
             energy::resolve_node_states(
                 &self.graph,
                 &self.slate,
                 flows,
-                &solution.edge_dissipation,
+                dissipation,
                 self.reactions.as_ref(),
                 self.separation.as_ref(),
                 self.thermo.as_ref(),
                 self.enthalpy.as_ref(),
                 self.line_flash.as_ref(),
-                &solution.node_pressure,
+                pressures,
                 &self.node_states,
                 earlier,
                 &solution.starved,
@@ -1921,7 +2064,13 @@ impl Engine {
             )
         };
         let resolve = |solution: &HydraulicSolution, earlier: Option<&energy::NodeStates>| {
-            resolve_at(solution, &solution.edge_mass_flow, earlier)
+            resolve_at(
+                solution,
+                &solution.edge_mass_flow,
+                &solution.node_pressure,
+                &solution.edge_dissipation,
+                earlier,
+            )
         };
         // 1a. Where the plant drifts, the first solve reads where the tick will
         //     end rather than where the last one did (M69.2, docs/DESIGN.md
@@ -1961,6 +2110,7 @@ impl Engine {
                 let mut hardest = solution.diagnostics.iterations;
                 let mut read: Option<energy::NodeStates> = None;
                 let mut relaxed: Option<RelaxedFlows> = None;
+                let mut again = false;
                 loop {
                     if !re_solve {
                         break;
@@ -1984,7 +2134,19 @@ impl Engine {
                     if change <= settled {
                         break;
                     }
+                    // Not settled on its flows: solved again from its start,
+                    // relaxed on all it reads (`RelaxedFlows`).
+                    if passes == MAX_RELAXED_PASSES && relaxed.is_some() && !again {
+                        again = true;
+                        relaxed = None;
+                        read = None;
+                        solution = flow_solver.solve(&self.graph, &self.slate, first_read, dt)?;
+                        node_states = resolve(&solution, None)?;
+                        passes += 1;
+                        continue;
+                    }
                     let most = match relaxed {
+                        _ if again => MAX_WHOLE_PASSES,
                         Some(_) => MAX_RELAXED_PASSES,
                         None => MAX_STATE_PASSES,
                     };
@@ -2000,8 +2162,18 @@ impl Engine {
                     // is accepted is still a solve whose own states, not the
                     // blend's, are the ones it read.
                     if let Some(relaxed) = relaxed.as_mut() {
-                        relaxed.move_toward(&solution.edge_mass_flow);
-                        node_states = resolve_at(&solution, &relaxed.flows, Some(&node_states))?;
+                        relaxed.move_toward(&solution);
+                        let (pressures, dissipation) = match &relaxed.whole {
+                            Some((pressures, dissipation)) => (pressures, dissipation),
+                            None => (&solution.node_pressure, &solution.edge_dissipation),
+                        };
+                        node_states = resolve_at(
+                            &solution,
+                            &relaxed.flows,
+                            pressures,
+                            dissipation,
+                            Some(&node_states),
+                        )?;
                     }
                     let next = flow_solver.solve(&self.graph, &self.slate, &node_states, dt)?;
                     hardest = hardest.max(next.diagnostics.iterations);
@@ -2015,7 +2187,11 @@ impl Engine {
                             .values()
                             .any(|c| c.holds_gas_and_liquid(&self.slate))
                     {
-                        relaxed = Some(RelaxedFlows::from(last.edge_mass_flow));
+                        relaxed = Some(if again {
+                            RelaxedFlows::from_whole(&last)
+                        } else {
+                            RelaxedFlows::from(last.edge_mass_flow)
+                        });
                     }
                     passes += 1;
                 }
@@ -5767,6 +5943,23 @@ mod tests {
         assert!((moving.fractions()[0] - 0.4).abs() < 1e-15);
     }
 
+    /// A solve that found these flows, and nothing else.
+    fn flowing(edge_mass_flow: BTreeMap<EdgeId, f64>) -> HydraulicSolution {
+        HydraulicSolution {
+            edge_mass_flow,
+            node_pressure: BTreeMap::new(),
+            edge_dissipation: BTreeMap::new(),
+            diagnostics: Default::default(),
+            starved: BTreeMap::new(),
+            vessel_residual: BTreeMap::new(),
+            pump_suction: BTreeMap::new(),
+            pump_two_phase: BTreeMap::new(),
+            compressor_suction: BTreeMap::new(),
+            loop_delivered: BTreeMap::new(),
+            draw_delivered: BTreeMap::new(),
+        }
+    }
+
     /// The flows of a junction: two in, their sum out.
     fn junction(a: f64, b: f64) -> BTreeMap<EdgeId, f64> {
         [a, b, a + b]
@@ -5788,7 +5981,7 @@ mod tests {
         };
         let mut relaxed = RelaxedFlows::from(junction(3.4, 1.1));
         for _ in 0..5 {
-            relaxed.move_toward(&solve(&relaxed.flows));
+            relaxed.move_toward(&flowing(solve(&relaxed.flows)));
             let f: Vec<f64> = relaxed.flows.values().copied().collect();
             assert!((f[0] + f[1] - f[2]).abs() < 1e-12, "{f:?}");
         }
@@ -5802,17 +5995,44 @@ mod tests {
     #[test]
     fn a_relaxed_flow_does_not_overshoot_into_a_backflow() {
         let mut relaxed = RelaxedFlows::from(junction(10.0, 0.6));
-        relaxed.move_toward(&junction(10.0, 0.2));
+        relaxed.move_toward(&flowing(junction(10.0, 0.2)));
         assert!((relaxed.flows[&EdgeId(1)] - 0.4).abs() < 1e-15);
         // Gaps −0.4 then −0.3: the secant's root is −0.2 − 0.6.
-        relaxed.move_toward(&junction(10.0, 0.1));
+        relaxed.move_toward(&flowing(junction(10.0, 0.1)));
         let f: Vec<f64> = relaxed.flows.values().copied().collect();
         assert!(f[1] > 0.0 && f[1] < 0.1, "{f:?}");
         assert!((f[0] + f[1] - f[2]).abs() < 1e-12, "{f:?}");
         // One that its solve turned round is let through.
         let mut turned = RelaxedFlows::from(junction(10.0, 0.1));
-        turned.move_toward(&junction(10.0, -0.5));
+        turned.move_toward(&flowing(junction(10.0, -0.5)));
         assert!((turned.flows[&EdgeId(1)] + 0.2).abs() < 1e-15);
+    }
+
+    /// A second try finds the answer past a place where the gap is least and never
+    /// zero (M91.7, docs/DESIGN.md §88.7): from 0 the re-solves creep by 1e-5 past
+    /// 0.005, and the one answer is 0.04. The pressures are read with the flows, a
+    /// lag behind them otherwise. The slopes alone circle 0.005.
+    #[test]
+    fn a_march_gets_past_where_an_answer_ceased_to_be() {
+        let solve = |flow: f64| {
+            let gap = (1e-5 + 20.0 * (flow - 0.005).powi(2)) * (1.0 - flow / 0.04);
+            HydraulicSolution {
+                node_pressure: [(NodeId(0), Pascal(1e5 - 30.0 * flow))].into(),
+                edge_dissipation: [(EdgeId(0), Watt(flow))].into(),
+                ..flowing([(EdgeId(0), flow + gap)].into())
+            }
+        };
+        let settles = |mut relaxed: RelaxedFlows| {
+            (0..100).any(|_| {
+                let flow = relaxed.flows[&EdgeId(0)];
+                relaxed.move_toward(&solve(flow));
+                (relaxed.flows[&EdgeId(0)] - 0.04).abs() < 1e-9
+            })
+        };
+        assert!(settles(RelaxedFlows::from_whole(&solve(0.0))));
+        let mut slopes = RelaxedFlows::from_whole(&solve(0.0));
+        slopes.march = None;
+        assert!(!settles(slopes));
     }
 
     /// The rounding a shut line carries does not hold the others' step back.
@@ -5822,8 +6042,8 @@ mod tests {
             [(EdgeId(0), a), (EdgeId(1), rest)].into_iter().collect()
         };
         let mut relaxed = RelaxedFlows::from(flows(10.0, 1e-9));
-        relaxed.move_toward(&flows(8.0, 0.0));
-        relaxed.move_toward(&flows(7.8, 0.0));
+        relaxed.move_toward(&flowing(flows(8.0, 0.0)));
+        relaxed.move_toward(&flowing(flows(7.8, 0.0)));
         // Gaps −2 at 10 and −1.2 at 9: the secant's 7.5. The same step would
         // turn the line at rest round; shortened for it, it stops at 7.92.
         assert!((relaxed.flows[&EdgeId(0)] - 7.5).abs() < 1e-6);
