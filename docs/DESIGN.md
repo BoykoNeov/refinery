@@ -36150,3 +36150,105 @@ Plan Level 2.0. No engine change; tables, sources and method in
 
 Open, the user's choice: a drum that lets vapour go (closes C46), or the light crude as a
 fault on today's engine.
+
+## 94. A reflux drum that lets vapour go (M95.1, 2026-12-28)
+
+The user's choice after §93: the drum's vent carries what stands in the drum, light gas and
+naphtha together, and any nitrogen with them. It closes C46, and the condenser behind it
+becomes a partial one.
+
+**What is declared.** `condenser_limit.off_gas = { vent }` names a `relief_valve` on the map,
+one pipe from the column, one to a flare: M94's vent (§92), refused for the same reasons by
+the same code. A drum has one vent, so with `make_up_gas` declared too both keys must name
+the same valve. Without the key nothing changes: 84 shipped plants byte-identical on both
+solvers.
+
+**The model.**
+
+```text
+y_c      = K_c(T_drum, P_drum)·x_c           the drum's equilibrium vapour (its liquid is at its bubble point)
+opening  = relief's own law of P_drum         set, accumulation: in proportion, no pop
+stream   = ISA-75.01 gas valve, choked at F_k·x_T, of that mixture
+drum     : dN_c/dt = condensed_c − reflux_c − distillate_c − v·y_c
+duty     = the step's condenser duty − what the stream carries out
+condenser: sent z = (1 − β)·x + β·y, β = v/arriving; its curve runs from z's dew point
+           to T_drum, where the share β is still vapour
+```
+
+- The stream is settled at the end of a tick from the drum it left, and stands for the next
+  tick, as M94's two flows do. Every trial pressure, the drum's balance and both pipes read
+  one stream, so mass closes exactly. Its latent heat travels on the pipe as the relief's does.
+- Nitrogen goes with it by its share of the vapour space, taken as well mixed; the shares are
+  by moles. M94's vent alone, without `off_gas`, still passes the gas alone.
+- Two numerical bounds guard the corners: the vent takes at most half of any cut the drum holds
+  in one tick (a drum nearly empty), and the condensing curve is read at most 95 % uncondensed
+  (a condenser nearly without water).
+- `y` needs no state of its own: the drum's vapour space is renewed in seconds (§93).
+
+**The plant**: `crude_unit_hydrocracker_offgas.toml`, a new file: `_nitrogen` (§92) with the
+key, the vent at Kv 1500 in place of 100, and its two pipes 0.4 m across. A test holds the two
+files to that. Kv 1500 passes 5.3 kg/s half open, what 3 % of light gas asks for. Both
+screens' joined plant is this one now.
+
+**What it does**, the crude turned lighter over five minutes on the running plant:
+
+| light gas in the crude | drum without the vent (§93) | drum with it | off-gas | of it light gas | drum |
+|---|---|---|---|---|---|
+| 0.5 % | 1.46 bar | 1.264 bar | 0.6 kg/s | 29 % | 83 °C |
+| 1 % | 1.96 bar | 1.276 bar | 1.8 kg/s | 35 % | 80 °C |
+| 2 % | 2.99 bar | 1.290 bar | 3.6 kg/s | 43 % | 77 °C |
+| 3 % | | 1.300 bar | 5.3 kg/s | 48 % | 75 °C |
+
+- **Most of what is flared is naphtha.** This condenser runs hot, its cooling water in at
+  35 °C and its drum at 75–85, and warm liquid holds naphtha vapour over it. Water at 25 °C
+  brings the 2 % crude's off-gas from 3.6 to 2.6 kg/s, four fifths of the saving naphtha.
+- Of 2.07 kg/s of light gas fed at 2 %, 1.57 leaves by the vent and 0.50 in the naphtha.
+- §93's estimate by hand was 1.1, 2.6 and 5.1 kg/s; worked again at the pressures above it is
+  0.9, 2.4 and 4.8. The engine passes 25 to 35 % less, because the reflux and the naphtha move
+  with the crude and the estimate holds them still.
+- **The same vent answers a condenser short of water.** With a tenth of its water and ordinary
+  crude the drum goes to 1.99 bar, the vent wide open at 22 kg/s, and the relief stays shut.
+  With none it is not enough: the relief lifts too.
+- When the crude is ordinary again the vent shuts by itself and the loop holds 1.23.
+
+**The key range** (`m95_1/range.rs`, `m95_1/results.txt`): 124 cases, 122 ran: 28 with 1.5 or
+3 % of light gas and each of the column's upsets, 24 of ordinary crude, the 24 vacuum corners of
+§92, and 46 of 48 random walks, half of them with the light gas and the condenser's cooling
+among their keys. On ordinary crude the vent opens on a hot day (65 °C water: 14 kg/s, the drum
+at 1.38 bar) and stands wide open with the water stopped, where the column's own relief lifts
+too, the drum at 3.55. The two that stopped are not the vent's: walk 222 on the water cooler
+left with 50 kg/s (§88.7), walk 209 on a feed drum run dry, which stops M94's plant as well
+(ledger C49). The drum's lowest is 0.742 bar for a moment, in walk 9, where M94's
+plant stayed at 1.070: the water comes back after a long time without. The likely reason, not
+checked: the larger vent has let more vapour go, and the nitrogen's supply is still Kv 100.
+
+**One solver limit raised.** Walk 1 first stopped where M94's plant had run: the cooling water
+back after thirteen minutes without, the drum's pressure falling by about a sixth of a bar
+a tick, and the column's step still converging, slowly, at its 40th Newton step. It needs 46.
+The limit is 80 now (`column_step::MAX_ITERATIONS`); 84 plants still byte-identical, and the
+walk runs to its end.
+
+**A crude that turns too fast stops the plant.** 2.5 % of light gas in one tick doubles the
+vapour up the column within that tick, and the overhead line's drop is then more than the
+top's pressure: C38's refusal, met from another side. Up to 2 % at once runs, and so does 3 %
+in steps of 0.5 % a tick, which is how the screen's key moves it (ledger C48).
+
+**What it is not.** The vent opens in proportion, so the drum stands inside its 0.1 bar band
+and not on a target; a real unit would put a pressure controller on it. The condenser at rest
+is still sized as a total one, so a plant that vents on its calm day, or one built for a drum
+at a stated temperature, cannot be declared yet (both ledger C47). The off-gas goes to the
+flare: no compressor recovers it. The line's own back pressure is neglected, as the relief's
+is.
+
+**The screen**: on the joined plant `N` and `B` put light gas into the crude and take it out,
+0 to 3 %; the panel gives the vent's opening and flow, the flare burns it and shows what it is.
+
+Tests: `off_gas.rs`'s own (what the condenser was sent flashes back to the drum's liquid,
+vapour and share; an almost empty drum; the nitrogen's heat kept apart), `column_off_gas.rs`
+(the drum plant with the vent inline, both solvers: refusals, at rest, the flow and its make-up
+by hand every tick within 1e-6 kg/s, the books within 1e-8 kg/s and 20 W, no ringing past 5 Pa,
+nitrogen by its share) and `crude_unit_hydrocracker_offgas.rs`. Mutations: ten, all caught. Three
+survived at first (the condenser read as a total one, the heat its uncondensed vapour keeps, the
+nitrogen left out of the mixture the valve passes), and two checks were added for them: the
+condenser's capacity by hand on a condensing curve worked out in the test, to 1e-6 (measured
+6e-13; a total condenser's is 0.4 % off), and the mixed stream's flow by hand.

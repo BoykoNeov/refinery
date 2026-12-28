@@ -13,9 +13,11 @@
 //! 6. the flare's pressure reaches it.
 
 use refinery_core::engine::Engine;
+use refinery_core::error::SimError;
 use refinery_core::graph::{ControlMode, HoldupState};
 use refinery_core::snapshot::{Command, OffGasOperation, Snapshot};
-use refinery_core::units::{KgPerSec, Pascal};
+use refinery_core::traits::{CondenserRatingModel, CondensingSide, CoolingWater};
+use refinery_core::units::{Kelvin, KgPerSec, Pascal, WattPerKelvin};
 
 use crate::column_empty::{engine_of, holdup, refused, run, state, Books, FLARE_PIPE};
 use crate::column_make_up_gas::{condenser, drum, operate, pipe, smooth, with_gas};
@@ -34,6 +36,7 @@ const NITROGEN: usize = 6;
 const NITROGEN_KG_PER_MOL: f64 = 0.0280134;
 const T_MAIN: f64 = 298.15;
 const DT: f64 = 0.1;
+const WATER_CP: f64 = 4186.0;
 
 const BOTH: &str = "make_up_gas = { supply = \"nitrogen_check\", vent = \"drum_vent\" }";
 const OFF_GAS: &str = "off_gas = { vent = \"drum_vent\" }";
@@ -197,6 +200,142 @@ fn by_hand(engine: &Engine, y: &[f64], p1: f64, t: f64) -> f64 {
     rho * KV * opening * expansion * (x * p1 / 1e5 / (rho / 998.0)).sqrt() / 3600.0
 }
 
+/// A partial condenser's condensing side by hand: `sent` (mole fractions), of
+/// which the share `left` stays vapour of composition `y` down to the drum's
+/// `drum_k`, at `pressure`. Raoult on Trouton's vapour pressures, Rachford–Rice
+/// by halving, `H = c_p·(T − T_drum) + β·Σ y·88·T_b`.
+struct ByHand<'a> {
+    engine: &'a Engine,
+    sent: Vec<f64>,
+    left: (f64, Vec<f64>),
+    drum_k: f64,
+    pressure: f64,
+}
+
+impl ByHand<'_> {
+    fn k(&self, c: usize, t: f64) -> f64 {
+        let boils = self.engine.slate.get(c).tb.value();
+        P_ATM / self.pressure * (88.0 / R * (1.0 - boils / t)).exp()
+    }
+
+    fn heat(&self, t: f64, vapour: f64, y: &[f64]) -> f64 {
+        let cut = |c: usize| self.engine.slate.get(c);
+        let sum = |f: &dyn Fn(usize) -> f64| (0..y.len()).map(f).sum::<f64>();
+        let cp = sum(&|c| self.sent[c] * cut(c).molar_mass.value() * cut(c).cp.value());
+        cp * (t - self.drum_k) + vapour * sum(&|c| y[c] * 88.0 * cut(c).tb.value())
+    }
+
+    /// The share vaporized at `t` and that vapour.
+    fn flash(&self, t: f64) -> (f64, Vec<f64>) {
+        let at = |v: f64, c: usize| self.sent[c] / (1.0 + v * (self.k(c, t) - 1.0));
+        let gap = |v: f64| -> f64 {
+            (0..self.sent.len())
+                .map(|c| at(v, c) * (self.k(c, t) - 1.0))
+                .sum()
+        };
+        let v = halved(0.0, 1.0, |v| gap(v) > 0.0);
+        (
+            v,
+            (0..self.sent.len())
+                .map(|c| at(v, c) * self.k(c, t))
+                .collect(),
+        )
+    }
+}
+
+/// Where `low_side` stops holding between `low` and `high`.
+fn halved(mut low: f64, mut high: f64, low_side: impl Fn(f64) -> bool) -> f64 {
+    for _ in 0..80 {
+        let middle = 0.5 * (low + high);
+        if low_side(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    0.5 * (low + high)
+}
+
+impl CondensingSide for ByHand<'_> {
+    fn bubble(&self) -> Result<Kelvin, SimError> {
+        Ok(Kelvin(self.drum_k))
+    }
+
+    fn curve(&self, zones: usize) -> Result<Vec<(f64, Kelvin)>, SimError> {
+        let wet = |t: f64| {
+            (0..self.sent.len())
+                .map(|c| self.sent[c] / self.k(c, t))
+                .sum::<f64>()
+        };
+        let dew = halved(self.drum_k, self.drum_k + 200.0, |t| wet(t) > 1.0);
+        let all = self.heat(dew, 1.0, &self.sent);
+        let given = all - self.heat(self.drum_k, self.left.0, &self.left.1);
+        Ok((0..=zones)
+            .map(|j| {
+                let t = dew - (dew - self.drum_k) * j as f64 / zones as f64;
+                let share = match j {
+                    0 => 0.0,
+                    _ if j == zones => 1.0,
+                    _ => {
+                        let (vapour, y) = self.flash(t);
+                        (all - self.heat(t, vapour, &y)) / given
+                    }
+                };
+                (share, Kelvin(t))
+            })
+            .collect())
+    }
+}
+
+/// What the condenser's tubes, all free, take by hand on `water` [kg/s] at 35 °C
+/// with the drum as the tick left it (`after`), `off_gas` [mol/s] through its vent.
+fn capacity_by_hand(engine: &Engine, s: &Snapshot, off_gas: f64, water: f64) -> f64 {
+    let after = state(engine);
+    let pressure = after.drum_pressure.unwrap().value();
+    let drum_k = after.drum_temperature.value();
+    let (y, _) = over_the_drum(engine, &after);
+    let cut = |c: usize| engine.slate.get(c);
+    let moles = |w: &[f64]| -> Vec<f64> {
+        let n: Vec<f64> = (0..w.len())
+            .map(|c| w[c] / cut(c).molar_mass.value())
+            .collect();
+        let total: f64 = n.iter().sum();
+        n.iter().map(|n| n / total).collect()
+    };
+    let x = moles(after.drum_composition.fractions());
+    // What arrives [mol/s]: the line's mass at the top stage's vapour.
+    let (top_x, top_t) = (
+        moles(after.stage_composition[0].fractions()),
+        after.stage_temperature[0].value(),
+    );
+    let top: Vec<f64> = (0..top_x.len())
+        .map(|c| top_x[c] * (88.0 / R * (1.0 - cut(c).tb.value() / top_t)).exp())
+        .collect();
+    let mean = (0..top.len())
+        .map(|c| top[c] * cut(c).molar_mass.value())
+        .sum::<f64>()
+        / top.iter().sum::<f64>();
+    let arriving = condenser(s).overhead.unwrap().line_flow_kg_s / mean;
+    let left = off_gas / arriving;
+    let side = ByHand {
+        engine,
+        sent: (0..x.len())
+            .map(|c| (1.0 - left) * x[c] + left * y[c])
+            .collect(),
+        left: (left, y),
+        drum_k,
+        pressure,
+    };
+    let water = CoolingWater {
+        inlet: Kelvin(35.0 + 273.15),
+        capacity_rate: WattPerKelvin(water * WATER_CP),
+    };
+    refinery_solvers::ZonesRating::default()
+        .capacity(&side, water, after.condenser_ua.unwrap())
+        .unwrap()
+        .value()
+}
+
 /// The column's books with the vent's pipe counted: the worst component [kg/s]
 /// and the heat [W].
 fn books(of: &Books, engine: &Engine, s: &Snapshot, before: &HoldupState) -> (f64, f64) {
@@ -279,6 +418,27 @@ fn water_lost(src: &str, solver: &str) {
         node.column_duty.unwrap().condenser_w,
         condenser(&s).capacity_w,
     );
+    // The condenser as the partial one it is, by hand, all its tubes free.
+    let vent = pipe(&s, VENT);
+    let off: f64 = (0..engine.slate.len())
+        .map(|c| {
+            vent.mass_flow.value() * vent.composition.fractions()[c]
+                / engine.slate.get(c).molar_mass.value()
+        })
+        .sum();
+    assert_eq!(holdup(&engine).condenser.unwrap().free_share, 1.0);
+    let partial = capacity_by_hand(&engine, &s, off, 200.0);
+    let total = capacity_by_hand(&engine, &s, 0.0, 200.0);
+    println!(
+        "M95.1 {solver}: capacity by hand {:.1e} off, a total condenser's {:.2} % off",
+        capacity / partial - 1.0,
+        (capacity / total - 1.0) * 100.0
+    );
+    assert!(
+        (capacity / partial - 1.0).abs() < 1e-6,
+        "{capacity} {partial}"
+    );
+    assert!((capacity / total - 1.0).abs() > 1e-3, "{capacity} {total}");
     println!(
         "M95.1 {solver}: drum at most {most:.0} Pa, at the end {:.0}; vent at most {most_flow:.3} \
          kg/s, at the end {:.3}; duty {duty:.4e} of {capacity:.4e} W; books {worst_mass:.1e} kg/s \
@@ -351,7 +511,7 @@ fn slow_nitrogen_leaves_mixed_with_the_oils_vapour() {
     operate(&mut engine, ControlMode::Auto, 35.0);
     water(&mut engine, 500.0);
     let (mut both, mut richest, mut worst_share) = (0, 0.0_f64, 0.0_f64);
-    let (mut worst_mass, mut worst_heat) = (0.0_f64, 0.0_f64);
+    let (mut worst_mass, mut worst_heat, mut worst_flow) = (0.0_f64, 0.0_f64, 0.0_f64);
     let mut held = Vec::new();
     for _ in 0..3000 {
         let before = state(&engine);
@@ -378,6 +538,14 @@ fn slow_nitrogen_leaves_mixed_with_the_oils_vapour() {
             worst_share =
                 worst_share.max((w / NITROGEN_KG_PER_MOL / all - earlier.covered_share).abs());
             richest = richest.max(w);
+            // And the valve passes the two mixed.
+            let share = earlier.covered_share;
+            let (mut y, _) = over_the_drum(&engine, &before);
+            y.iter_mut().for_each(|y| *y *= 1.0 - share);
+            y[NITROGEN] += share;
+            let t = before.drum_temperature.value() * (1.0 - share) + T_MAIN * share;
+            let p = before.drum_pressure.unwrap().value();
+            worst_flow = worst_flow.max((by_hand(&engine, &y, p, t) - flow).abs());
             both += 1;
         }
         held.push(gas.held_kg);
@@ -392,6 +560,7 @@ fn slow_nitrogen_leaves_mixed_with_the_oils_vapour() {
     assert!(richest > 0.02 && richest < 0.9, "{richest}");
     assert!(held[held.len() - 1] < 0.5 * held[0]);
     assert!(worst_share < 1e-9, "{worst_share}");
+    assert!(worst_flow < 1e-6, "{worst_flow}");
     assert!(
         worst_mass < 1e-8 && worst_heat < 20.0,
         "{worst_mass} {worst_heat}"

@@ -12302,5 +12302,6 @@ Taken 2026-12-28, the user's choice after M94 (plan `docs/plans/column-pressure-
 
 - [x] **M95.0** the study (DESIGN §93): how much, whether it can be a gas that never
   condenses (no), what the plant does with it today, what a vent would pass.
-- [ ] What follows is the user's choice: a drum that lets vapour go, or the light crude as a
-  fault on today's engine.
+- [x] **M95.1** a drum that lets vapour go, the user's choice (DESIGN §94):
+  `condenser_limit.off_gas`, on the new `crude_unit_hydrocracker_offgas.toml`; both screens
+  draw it, the crude's light gas on a key. C46 closed; C47, C48 opened.

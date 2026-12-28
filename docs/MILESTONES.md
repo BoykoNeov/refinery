@@ -12,6 +12,27 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M95 is CLOSED (2026-12-28): a crude with light gas in it, and a reflux drum that lets
+vapour go (DESIGN §93, §94), the user's choices after M94.**
+- **The study** (M95.0): light gas is propane and butane, which mostly dissolve, so it cannot be
+  modelled as a gas that never condenses.
+- **The engine** (M95.1): `condenser_limit.off_gas = { vent }`: the drum's vent carries the
+  drum's own vapour, light gas and naphtha, and any nitrogen with it; the condenser behind it is
+  a partial one. 84 shipped plants byte-identical on both solvers.
+- **The plant**: `crude_unit_hydrocracker_offgas`, M94's joined plant with a larger vent that
+  does this, nothing else changed.
+- **What it does**: with 2 % of light gas in the crude the drum holds 1.29 bar, where it climbed
+  to 2.99; 3.6 kg/s goes to the flare, more than half of it naphtha. The same vent holds the
+  drum when the cooling water is short. 122 of 124 cases of the
+  key range ran; the two stops are a water cooler left almost dry and a feed drum run empty, both
+  older than the vent.
+- **The screens**: both draw this plant now; on the column screen `N` and `B` move the light
+  gas, and the flare shows the off-gas.
+- **Left open**: the vent holds a band, not a target, and no plant can vent at rest (C47); a
+  crude that turns light in one jump stops the plant (C48); C45, C37.
+
+---
+
 **M94 is CLOSED (2026-12-28): nitrogen keeps the crude column out of a vacuum
 (DESIGN §92), the user's choice after M93.**
 - **The engine**: `condenser_limit.make_up_gas = { supply, vent }`: a gas that does not
