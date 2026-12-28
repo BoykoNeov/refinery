@@ -1,0 +1,103 @@
+light gas 0.0 %, water Some((35.0, 500.0))
+  load null
+    2.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.869, psv 0.00 kg/s, N2 0.00 kg, flood 0.786, distillate 22.79, level 0.50
+    4.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.869, psv 0.00 kg/s, N2 0.00 kg, flood 0.786, distillate 22.79, level 0.50
+  composition: null
+    6.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.870, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+    8.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.870, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+   12.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.870, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+   16.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.870, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+  water: null null
+   20.0 min drum 1.233 bar  101.8 C, top 1.800 bar, gas in drum 0.0000, duty 46.2 of 45.7 MW, free 0.870, psv 0.00 kg/s, N2 0.00 kg, flood 0.785, distillate 22.79, level 0.50
+   24.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.929, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+   28.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.929, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+   32.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.929, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+   36.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.929, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+   40.0 min drum 1.230 bar  101.7 C, top 1.800 bar, gas in drum 0.0000, duty 48.7 of 48.7 MW, free 0.929, psv 0.00 kg/s, N2 0.00 kg, flood 0.787, distillate 22.79, level 0.50
+light gas 0.5 %, water None
+  load null
+    2.0 min drum 1.231 bar  101.1 C, top 1.801 bar, gas in drum 0.0004, duty 49.1 of 49.1 MW, free 0.879, psv 0.00 kg/s, N2 0.00 kg, flood 0.789, distillate 22.79, level 0.50
+    4.0 min drum 1.231 bar   96.5 C, top 1.796 bar, gas in drum 0.0034, duty 50.2 of 50.2 MW, free 0.914, psv 0.00 kg/s, N2 0.00 kg, flood 0.795, distillate 22.79, level 0.50
+  composition: null
+    6.0 min drum 1.232 bar   89.5 C, top 1.788 bar, gas in drum 0.0086, duty 51.1 of 51.1 MW, free 0.965, psv 0.00 kg/s, N2 0.00 kg, flood 0.804, distillate 22.79, level 0.50
+    8.0 min drum 1.235 bar   83.5 C, top 1.779 bar, gas in drum 0.0137, duty 51.2 of 51.1 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.808, distillate 22.79, level 0.49
+   12.0 min drum 1.319 bar   80.1 C, top 1.830 bar, gas in drum 0.0194, duty 50.4 of 50.4 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.794, distillate 22.79, level 0.49
+   16.0 min drum 1.380 bar   79.4 C, top 1.878 bar, gas in drum 0.0220, duty 50.4 of 50.4 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.791, distillate 22.79, level 0.50
+   20.0 min drum 1.417 bar   79.4 C, top 1.910 bar, gas in drum 0.0231, duty 50.6 of 50.6 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.792, distillate 22.79, level 0.50
+   24.0 min drum 1.438 bar   79.6 C, top 1.930 bar, gas in drum 0.0236, duty 50.7 of 50.7 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.794, distillate 22.79, level 0.50
+   28.0 min drum 1.450 bar   79.8 C, top 1.942 bar, gas in drum 0.0238, duty 50.8 of 50.8 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.796, distillate 22.79, level 0.50
+   32.0 min drum 1.457 bar   79.9 C, top 1.949 bar, gas in drum 0.0238, duty 50.9 of 50.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.798, distillate 22.79, level 0.50
+   36.0 min drum 1.460 bar   80.0 C, top 1.953 bar, gas in drum 0.0238, duty 51.0 of 51.0 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.800, distillate 22.79, level 0.50
+   40.0 min drum 1.461 bar   80.1 C, top 1.955 bar, gas in drum 0.0238, duty 51.0 of 51.0 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.801, distillate 22.79, level 0.50
+light gas 1.0 %, water None
+  load null
+    2.0 min drum 1.231 bar  100.6 C, top 1.802 bar, gas in drum 0.0007, duty 49.5 of 49.5 MW, free 0.888, psv 0.00 kg/s, N2 0.00 kg, flood 0.790, distillate 22.79, level 0.50
+    4.0 min drum 1.232 bar   91.8 C, top 1.794 bar, gas in drum 0.0068, duty 51.4 of 51.4 MW, free 0.957, psv 0.00 kg/s, N2 0.00 kg, flood 0.802, distillate 22.79, level 0.50
+  composition: null
+    6.0 min drum 1.286 bar   81.3 C, top 1.803 bar, gas in drum 0.0173, duty 51.0 of 50.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.793, distillate 22.79, level 0.49
+    8.0 min drum 1.426 bar   75.6 C, top 1.887 bar, gas in drum 0.0282, duty 49.6 of 49.5 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.764, distillate 22.79, level 0.48
+   12.0 min drum 1.646 bar   72.8 C, top 2.056 bar, gas in drum 0.0405, duty 49.0 of 48.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.737, distillate 22.79, level 0.49
+   16.0 min drum 1.781 bar   72.5 C, top 2.173 bar, gas in drum 0.0462, duty 49.1 of 49.1 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.730, distillate 22.79, level 0.50
+   20.0 min drum 1.863 bar   72.8 C, top 2.248 bar, gas in drum 0.0489, duty 49.4 of 49.4 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.729, distillate 22.79, level 0.50
+   24.0 min drum 1.912 bar   73.2 C, top 2.293 bar, gas in drum 0.0500, duty 49.7 of 49.7 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.731, distillate 22.79, level 0.50
+   28.0 min drum 1.939 bar   73.6 C, top 2.320 bar, gas in drum 0.0505, duty 49.9 of 49.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.734, distillate 22.79, level 0.50
+   32.0 min drum 1.953 bar   73.8 C, top 2.334 bar, gas in drum 0.0506, duty 50.1 of 50.1 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.737, distillate 22.79, level 0.50
+   36.0 min drum 1.959 bar   74.0 C, top 2.342 bar, gas in drum 0.0506, duty 50.2 of 50.2 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.739, distillate 22.79, level 0.50
+   40.0 min drum 1.962 bar   74.1 C, top 2.345 bar, gas in drum 0.0505, duty 50.3 of 50.3 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.740, distillate 22.79, level 0.50
+light gas 2.0 %, water None
+  load null
+    2.0 min drum 1.232 bar   99.5 C, top 1.805 bar, gas in drum 0.0015, duty 50.3 of 50.3 MW, free 0.905, psv 0.00 kg/s, N2 0.00 kg, flood 0.794, distillate 22.79, level 0.50
+    4.0 min drum 1.262 bar   84.6 C, top 1.800 bar, gas in drum 0.0136, duty 52.0 of 51.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.800, distillate 22.79, level 0.49
+  composition: null
+    6.0 min drum 1.516 bar   72.6 C, top 1.938 bar, gas in drum 0.0359, duty 49.0 of 48.7 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.736, distillate 22.79, level 0.48
+    8.0 min drum 1.824 bar   67.0 C, top 2.167 bar, gas in drum 0.0593, duty 46.8 of 46.5 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.679, distillate 22.79, level 0.47
+   12.0 min drum 2.289 bar   65.4 C, top 2.569 bar, gas in drum 0.0869, duty 45.9 of 45.7 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.627, distillate 22.79, level 0.48
+   16.0 min drum 2.581 bar   65.9 C, top 2.837 bar, gas in drum 0.1008, duty 46.0 of 45.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.608, distillate 22.79, level 0.49
+   20.0 min drum 2.764 bar   66.7 C, top 3.010 bar, gas in drum 0.1079, duty 46.3 of 46.3 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.600, distillate 22.79, level 0.50
+   24.0 min drum 2.873 bar   67.4 C, top 3.116 bar, gas in drum 0.1114, duty 46.7 of 46.6 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.597, distillate 22.79, level 0.50
+   28.0 min drum 2.935 bar   67.8 C, top 3.176 bar, gas in drum 0.1130, duty 46.9 of 46.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.596, distillate 22.79, level 0.50
+   32.0 min drum 2.968 bar   68.1 C, top 3.208 bar, gas in drum 0.1136, duty 47.1 of 47.1 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.597, distillate 22.79, level 0.50
+   36.0 min drum 2.983 bar   68.3 C, top 3.224 bar, gas in drum 0.1138, duty 47.2 of 47.2 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.597, distillate 22.79, level 0.50
+   40.0 min drum 2.990 bar   68.4 C, top 3.231 bar, gas in drum 0.1138, duty 47.3 of 47.3 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.598, distillate 22.79, level 0.50
+light gas 1.0 %, water Some((35.0, 500.0))
+  load null
+    2.0 min drum 1.231 bar  100.6 C, top 1.802 bar, gas in drum 0.0007, duty 49.5 of 49.5 MW, free 0.888, psv 0.00 kg/s, N2 0.00 kg, flood 0.790, distillate 22.79, level 0.50
+    4.0 min drum 1.232 bar   91.8 C, top 1.794 bar, gas in drum 0.0068, duty 51.4 of 51.4 MW, free 0.957, psv 0.00 kg/s, N2 0.00 kg, flood 0.802, distillate 22.79, level 0.50
+  composition: null
+    6.0 min drum 1.286 bar   81.3 C, top 1.803 bar, gas in drum 0.0173, duty 51.0 of 50.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.793, distillate 22.79, level 0.49
+    8.0 min drum 1.426 bar   75.6 C, top 1.887 bar, gas in drum 0.0282, duty 49.6 of 49.5 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.764, distillate 22.79, level 0.48
+   12.0 min drum 1.646 bar   72.8 C, top 2.056 bar, gas in drum 0.0405, duty 49.0 of 48.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.737, distillate 22.79, level 0.49
+   16.0 min drum 1.781 bar   72.5 C, top 2.173 bar, gas in drum 0.0462, duty 49.1 of 49.1 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.730, distillate 22.79, level 0.50
+  water: null null
+   20.0 min drum 1.867 bar   72.9 C, top 2.248 bar, gas in drum 0.0489, duty 47.4 of 46.8 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.726, distillate 22.79, level 0.50
+   24.0 min drum 2.054 bar   75.6 C, top 2.405 bar, gas in drum 0.0508, duty 48.5 of 48.4 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.703, distillate 22.79, level 0.50
+   28.0 min drum 2.095 bar   76.2 C, top 2.445 bar, gas in drum 0.0513, duty 48.8 of 48.8 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.705, distillate 22.79, level 0.50
+   32.0 min drum 2.116 bar   76.5 C, top 2.467 bar, gas in drum 0.0515, duty 49.0 of 49.0 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.708, distillate 22.79, level 0.50
+   36.0 min drum 2.127 bar   76.7 C, top 2.477 bar, gas in drum 0.0515, duty 49.1 of 49.1 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.710, distillate 22.79, level 0.50
+   40.0 min drum 2.131 bar   76.8 C, top 2.482 bar, gas in drum 0.0515, duty 49.2 of 49.2 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.711, distillate 22.79, level 0.50
+light gas 2.0 %, water Some((25.0, 1000.0))
+  load null
+    2.0 min drum 1.232 bar   99.5 C, top 1.805 bar, gas in drum 0.0015, duty 50.3 of 50.3 MW, free 0.905, psv 0.00 kg/s, N2 0.00 kg, flood 0.794, distillate 22.79, level 0.50
+    4.0 min drum 1.262 bar   84.6 C, top 1.800 bar, gas in drum 0.0136, duty 52.0 of 51.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.800, distillate 22.79, level 0.49
+  composition: null
+    6.0 min drum 1.516 bar   72.6 C, top 1.938 bar, gas in drum 0.0359, duty 49.0 of 48.7 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.736, distillate 22.79, level 0.48
+    8.0 min drum 1.824 bar   67.0 C, top 2.167 bar, gas in drum 0.0593, duty 46.8 of 46.5 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.679, distillate 22.79, level 0.47
+   12.0 min drum 2.289 bar   65.4 C, top 2.569 bar, gas in drum 0.0869, duty 45.9 of 45.7 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.627, distillate 22.79, level 0.48
+   16.0 min drum 2.581 bar   65.9 C, top 2.837 bar, gas in drum 0.1008, duty 46.0 of 45.9 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.608, distillate 22.79, level 0.49
+  water: null null
+   20.0 min drum 2.752 bar   66.6 C, top 3.009 bar, gas in drum 0.1079, duty 51.5 of 53.4 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.616, distillate 22.79, level 0.50
+   24.0 min drum 2.429 bar   62.1 C, top 2.742 bar, gas in drum 0.1064, duty 50.5 of 50.5 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.676, distillate 22.79, level 0.51
+   28.0 min drum 2.437 bar   62.1 C, top 2.749 bar, gas in drum 0.1072, duty 50.4 of 50.4 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.677, distillate 22.79, level 0.50
+   32.0 min drum 2.444 bar   62.2 C, top 2.756 bar, gas in drum 0.1072, duty 50.5 of 50.5 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.679, distillate 22.79, level 0.50
+   36.0 min drum 2.446 bar   62.2 C, top 2.758 bar, gas in drum 0.1070, duty 50.6 of 50.6 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.681, distillate 22.79, level 0.50
+   40.0 min drum 2.446 bar   62.3 C, top 2.759 bar, gas in drum 0.1068, duty 50.7 of 50.7 MW, free NaN, psv 0.00 kg/s, N2 0.00 kg, flood 0.682, distillate 22.79, level 0.50
+
+--- vent.py
+check: 48.73 MW (engine 48.73) on 588 kW/K (engine 594)
+light_ends 0.5 %: drum 86.4 C, off-gas 1.05 kg/s (0.32 m3/s, M 80 g/mol, 24% light gas, 0.80 kg/s naphtha), 52.8 MW, the drum's 9.35 m3 of gas turned over in 29 s
+light_ends 1.0 %: drum 85.3 C, off-gas 2.62 kg/s (0.82 m3/s, M 78 g/mol, 28% light gas, 1.88 kg/s naphtha), 52.9 MW, the drum's 9.35 m3 of gas turned over in 11 s
+light_ends 2.0 %: drum 84.0 C, off-gas 5.13 kg/s (1.66 m3/s, M 75 g/mol, 34% light gas, 3.38 kg/s naphtha), 53.1 MW, the drum's 9.35 m3 of gas turned over in 6 s
+Azeri Light: drum 84.6 C, off-gas 3.36 kg/s (1.04 m3/s, M 78 g/mol, 32% light gas, 2.30 kg/s naphtha), 53.0 MW, the drum's 9.35 m3 of gas turned over in 9 s
+Upper Zakum: drum 84.1 C, off-gas 4.91 kg/s (1.54 m3/s, M 77 g/mol, 35% light gas, 3.18 kg/s naphtha), 53.0 MW, the drum's 9.35 m3 of gas turned over in 6 s
+WTI Light: drum 83.8 C, off-gas 5.40 kg/s (1.71 m3/s, M 76 g/mol, 36% light gas, 3.45 kg/s naphtha), 53.1 MW, the drum's 9.35 m3 of gas turned over in 5 s
+Bakken: drum 83.5 C, off-gas 6.78 kg/s (2.16 m3/s, M 76 g/mol, 39% light gas, 4.13 kg/s naphtha), 53.1 MW, the drum's 9.35 m3 of gas turned over in 4 s

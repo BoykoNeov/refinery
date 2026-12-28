@@ -36129,3 +36129,24 @@ left out, the drum's room not counted, a vent not held to what there is, the gas
 into the oil, the flare's pressure not followed, the supply's temperature movable. The second
 and fourth survived at first; the by-hand fall of the drum (vapour and gas, within 12 Pa of
 1130) and the count of what left were added for them.
+
+## 93. Light gas in the crude: the study (M95.0, 2026-12-28)
+
+Plan Level 2.0. No engine change; tables, sources and method in
+`tools/steptime/prototypes/m95_0/FINDINGS.md`. What it settles:
+
+- **A crude carries 1 to 3 % of light gas, nearly all propane and butane**; methane and
+  ethane are about 0.01 % (published assays, as quoted by a search, not read at the source).
+- **It cannot be carried as a gas that never condenses**, the plan's leaning in fork C. At
+  1.23 bar the drum of a 2 % crude lets a tenth of its light gas go at 40 °C, half at 60 °C,
+  and naphtha with it.
+- **Today's engine takes it as a liquid and condenses all of it** (the total condenser of §5,
+  fork 0). With the crude turning lighter on the running joined plant the pressure loop runs
+  out of condenser and the drum climbs from 1.23 bar to 1.46, 1.96 and 2.99 bar at 0.5, 1
+  and 2 %. Every case ran.
+- **A vent that carries the mixture would hold it** (by hand: 1.1, 2.6 and 5.1 kg/s, most of
+  it naphtha on a condenser this small). The condensing curve (§86.2) already flashes the
+  overhead at every temperature, and the relief (§80.5) already books a vapour's heat out.
+
+Open, the user's choice: a drum that lets vapour go (closes C46), or the light crude as a
+fault on today's engine.

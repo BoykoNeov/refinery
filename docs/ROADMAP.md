@@ -12295,3 +12295,12 @@ Taken 2026-12-28, the user's choice after M93: the vacuum that stopped the joine
   through the fault that stopped that plant, on both solvers.
 - [x] Both screens draw that plant now; the column screen shows the gas. The key range's
   vacuum corners and walks measured again (DESIGN §92).
+
+## M95 — light gas in the crude
+
+Taken 2026-12-28, the user's choice after M94 (plan `docs/plans/column-pressure-from-physics.md`, Level 2).
+
+- [x] **M95.0** the study (DESIGN §93): how much, whether it can be a gas that never
+  condenses (no), what the plant does with it today, what a vent would pass.
+- [ ] What follows is the user's choice: a drum that lets vapour go, or the light crude as a
+  fault on today's engine.
