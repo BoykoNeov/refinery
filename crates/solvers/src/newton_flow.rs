@@ -75,8 +75,15 @@ const MAX_HALVINGS: u32 = 8;
 /// steps already do).
 const BALANCED_BAR: f64 = 1e-4;
 /// Further halvings a step may take when it opens a disc the Jacobian holds
-/// shut (`opens_shut_disc`; A26, docs/DESIGN.md §61.6): min step 1/65 536.
-const MAX_OPENING_HALVINGS: u32 = 8;
+/// shut (`opens_shut_disc`; A26, docs/DESIGN.md §61.6): min step 2⁻³².
+///
+/// Eight until M91.6 (docs/DESIGN.md §88.6): a separator's letdown cracking
+/// open behind its shut check valve raises the disc's inlet by the vessel's
+/// whole pressure, 280 bar on the linear model, and needs a step short enough
+/// to leave the disc about a millibar open. On that line, over openings from
+/// 1e-6 to 1, eight refused 627 of 2 709 solves, ten 90, twelve and more none;
+/// the rest is margin, reached only by a ladder that would otherwise give up.
+const MAX_OPENING_HALVINGS: u32 = 24;
 /// Armijo sufficient-decrease coefficient for the line search.
 ///
 /// **This constant is coupled to [`NewtonFlowSolver::max_iter`], and the coupling

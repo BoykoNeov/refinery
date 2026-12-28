@@ -6,9 +6,10 @@
 //! tell. These tests send the scene's commands through the same [`Session`] the
 //! gdext binding forwards to, at the same ticks as `AUTO_CALM`, `AUTO_TRIP`,
 //! `AUTO_QUENCH`, `AUTO_WALL` (M58), `AUTO_HYDROGEN` and `AUTO_H2QUENCH`
-//! (M59.5), and pin what each beat is there to show. A plant edit that renames a node the scene resolves, or an engine
-//! change that stops the calm bed staying hot after its feed comes back, fails
-//! here instead of quietly changing the demo.
+//! (M59.5) and `AUTO_JOINED` (M91.6), and pin what each beat is there to show.
+//! A plant edit that renames a node the scene resolves, or an engine change
+//! that stops the calm bed staying hot after its feed comes back, fails here
+//! instead of quietly changing the demo.
 //!
 //! **The command text is the scene's own**, byte for byte as its recorded runs
 //! printed it (Godot's `JSON.stringify` sorts keys and writes `14000000.0`), so
@@ -16,7 +17,8 @@
 //!
 //! The plants are the shipped `hydrocracker_bed.toml`, `hydrocracker_trip.toml`,
 //! `hydrocracker_quench.toml`, `hydrocracker_wall_failure.toml`,
-//! `hydrocracker_hydrogen_wall.toml` and `hydrocracker_hydrogen_quench.toml`;
+//! `hydrocracker_hydrogen_wall.toml`, `hydrocracker_hydrogen_quench.toml` and
+//! `crude_unit_hydrocracker_mixed.toml`;
 //! their physics is gated in `crates/scenarios/tests/`
 //! (`hydrocracker_reference.rs`, `bed_trip_reference.rs`, `quench_reference.rs`,
 //! `bed_wall_reference.rs`, `hydrogen_leak_reference.rs`,
@@ -731,4 +733,118 @@ fn slow_the_hydrogen_quench_timeline_vents_the_loop_and_wins_the_bed_back() {
     assert_eq!(screen.trip_status(), "armed");
     let quench = &screen.snap()["controls"][2]["quench"];
     assert!(quench["quench_k"].as_f64().unwrap() < quench["joins_k"].as_f64().unwrap());
+}
+
+/// The joined plant's story (`AUTO_JOINED`, M91.6, docs/DESIGN.md §88.6): the
+/// compressor stopped and started, the feed furnace pushed until the bed trips,
+/// the gas oil sent to its tank while the reactor is down, and the restart —
+/// which Newton refused, four ticks in, until the line search could open the
+/// letdown's shut check valve.
+#[test]
+fn slow_the_joined_timeline_trips_and_restarts_the_reactor() {
+    let mut screen = Screen::load(
+        "crude_unit_hydrocracker_mixed.toml",
+        &[
+            "feed_drum",
+            "charge_pump",
+            "charge_valve",
+            "divert_valve",
+            "mix",
+            "feed_furnace",
+            "effluent_cooler",
+            "separator",
+            "compressor",
+            "makeup_valve",
+            "vent_valve",
+            "cracked_oil",
+            "gas_oil_tank",
+        ],
+        &["gas_oil_bed"],
+    );
+    let snap = screen.snap();
+    for (id, name) in [
+        (4, "charge_oil_flow"),
+        (6, "separator_pressure"),
+        (8, "feed_furnace_outlet"),
+    ] {
+        assert_eq!(snap["controls"][id]["name"], name);
+    }
+    assert_eq!(snap["nodes"][28]["name"], "compressor");
+    assert_eq!(snap["nodes"][33]["name"], "vent_valve");
+    let trip = |screen: &Screen, id: usize| {
+        screen.snap()["trips"][id]["state"]["status"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let flow = |screen: &Screen, pipe: &str| {
+        let id = screen.session.edge_id(pipe) as usize;
+        screen.snap()["edges"][id]["stream"]["mass_flow"]
+            .as_f64()
+            .unwrap()
+    };
+    // The heat of cracking, `reaction_heat_w` as the scene reads it, falls to
+    // nothing without hydrogen.
+    let heat = |screen: &Screen| {
+        screen.snap()["nodes"][screen.beds[0]]["reaction_heat_w"]
+            .as_f64()
+            .unwrap()
+    };
+
+    // 2 min: at rest. The compressor stopped: by 10 min no cracking.
+    screen.run_to(240);
+    assert!((screen.bed_c(0) - 395.5).abs() < 0.5, "{}", screen.bed_c(0));
+    assert!(heat(&screen) > 0.8e6, "{}", heat(&screen));
+    screen.send(r#"{"cmd":"set_compressor_on","node":28,"on":false}"#);
+    screen.run_to(1200);
+    assert!(heat(&screen).abs() < 1.0e4, "{}", heat(&screen));
+    assert!(flow(&screen, "recycle_line").abs() < 1.0e-6);
+    screen.send(r#"{"cmd":"set_compressor_on","node":28,"on":true}"#);
+
+    // 20 min: cracking again; the furnace pushed into the bed's trip, and the
+    // vented loop into the pressure's.
+    screen.run_to(2400);
+    assert!(heat(&screen) > 0.7e6, "{}", heat(&screen));
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":8,"value":{"k":688.15,"variable":"temperature"}}"#,
+    );
+    assert_eq!(screen.run_to_trip(4000), 2899);
+    screen.run_to(3000);
+    assert_eq!(trip(&screen, 1), "tripped");
+    assert_eq!(flow(&screen, "charge_inlet"), 0.0);
+
+    // 35 min: the crude unit never stopped, its gas oil going to the tank; the
+    // pressure's trip refuses its reset while the loop is empty.
+    screen.run_to(4200);
+    assert!((flow(&screen, "gas_oil_draw") - 14.5).abs() < 0.1);
+    assert!(flow(&screen, "divert_rundown") > 13.0);
+    screen.send(RESET);
+    let says = screen.refused(r#"{"cmd":"reset_trip","trip_id":1}"#);
+    assert!(
+        says.contains("condition still holds") && says.contains("100.000 bar"),
+        "{says}"
+    );
+    screen.send(r#"{"cmd":"set_valve_opening","node":33,"opening":0.0}"#);
+    screen.send(r#"{"cmd":"set_controller_mode","loop_id":6,"mode":"auto"}"#);
+
+    // 45 min: the loop full; the charge and the fire back on their loops.
+    screen.run_to(5400);
+    assert!((screen.bar("separator") - 150.0).abs() < 0.5);
+    screen.send(r#"{"cmd":"reset_trip","trip_id":1}"#);
+    screen.run_to(5402);
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":8,"value":{"k":657.95,"variable":"temperature"}}"#,
+    );
+    screen.send(r#"{"cmd":"set_controller_mode","loop_id":4,"mode":"auto"}"#);
+    screen.send(r#"{"cmd":"set_controller_mode","loop_id":8,"mode":"auto"}"#);
+
+    // 80 min: the bed back near its rest and cracking, nothing to the tank,
+    // and the drum emptying through the bed what it kept.
+    screen.run_to(9600);
+    assert!((screen.bed_c(0) - 394.7).abs() < 0.5, "{}", screen.bed_c(0));
+    assert!(heat(&screen) > 0.8e6, "{}", heat(&screen));
+    assert_eq!(flow(&screen, "divert_rundown"), 0.0);
+    assert!(flow(&screen, "charge_inlet") > flow(&screen, "gas_oil_draw") + 1.0);
+    assert_eq!(trip(&screen, 0), "armed");
+    assert_eq!(trip(&screen, 1), "armed");
 }

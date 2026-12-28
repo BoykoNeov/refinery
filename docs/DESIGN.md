@@ -34416,6 +34416,62 @@ shipped plant byte-identical on both solvers; the new one runs on both
 (corpus, 6 000 ticks) and on the map (`--auto`, drawn by the automatic
 layout until M91.6 gives it one).
 
+### 88.6 M91.6 — the two screens on the joined plant, and the restart Newton refused (2026-12-28)
+
+The user chose the plant whose hydrogen is mixed into the oil
+(`crude_unit_hydrocracker_mixed`, §89.15) for M91.6 and M91.7. The column
+screen draws its crude unit (key K), the reactor screen its reactor (key 7),
+and the map hands the one running plant between them.
+
+**A screen finds its unit.** A screen's `PLANTS` entry for a plant with more
+than one unit lists the nodes it draws (`unit`). `Screen.screens_for` gives
+every screen that draws a plant, `Screen.screen_for(scenario, node)` the one
+whose `unit` holds a node. On the map Enter opens the screen of what the mouse
+points at (a hole by the pipe it is on, a coil's pass by its furnace), else the
+one last opened. The menu gives a running plant one "Carry on" row per screen.
+Neither screen shows the other's loops; the column screen names the reactor on
+the gas oil's line, the reactor screen "from the crude unit" on its feed.
+
+**Keys.** Nothing is locked; both screens say with every result that the range
+is not measured on this plant (the user's rule, §84.7), until M91.7 does. On
+the mixed plant the reactor screen's O stops and starts the compressor, and
+C/X moves the effluent cooler's water.
+
+**The stories** (gated: `reactor_screen.rs`, `column_screen.rs`, the scenes'
+own command text). *Reactor*: the compressor stopped at 2 min, and by 10 min
+the cracking is nothing and the furnace, which was heating the hydrogen too, at
+0.25 of its 12.2 MW; started again. At 20 min the feed furnace asked for
+415 °C: the bed trips at 420 °C 4 min later (tick 2 899), the vented loop takes
+the pressure's trip 55 ticks after, the charge shuts, and the crude unit runs
+on, its 14.5 kg/s filling the drum and then going to its tank. At 35 min the
+bed's trip is reset and the vent shut (the pressure's own trip refuses: the
+loop is at 1 bar), the makeup refills the loop to 150 bar, and at 45 min the
+charge and the fire go back to their loops. At 80 min the bed is at 394.7 °C
+cracking 19.6 %, and the drum is emptying what it kept. *Column*: the crude
+furnace's outlet 20 K up for 10 min moves the bed 0.06 K; the feed halved
+halves the gas oil and, behind the drum, the charge, and the bed gains 1.8 K.
+
+**The fault the restart found.** Newton stopped the plant 4 ticks after the
+charge went back to its loop, whenever that was done from about tick 4 860 on.
+The separator's letdown was cracking open (4.8e-5) behind its shut check valve.
+A shut disc has no conductance in the Jacobian, so the step raised its inlet by
+280 bar; every rung threw the disc open, and the ladder's last one, 1.5e-5 of
+the step, still did. The next, 5.9e-6, passes. It is §61.6's mechanism (1) with
+a longer step. `MAX_OPENING_HALVINGS` is 24 (was 8). On a header, a valve, a
+disc and a receiver cut from that line, over 2 709 openings from 1e-6 to 1: 8
+refuse 627, 10 refuse 90, 12 and more none, in at most 9 iterations
+(`newton_opens_a_letdown_behind_a_shut_disc_at_every_opening`). Only a ladder
+that would have given up reaches the new rungs, and all 82 plants' fingerprints
+are unchanged on both fidelities.
+
+**Recorded, not changed.** The separator overshoots to 175 bar as the charge
+returns (the cold loop warming, its makeup shut and its only other way out the
+vent), and it has no relief valve; and the charge pump reads "cavitating" on
+the calm day, because the feed drum stands at its bubble point (DEFERRED C44,
+C45). Two more were the map's: it stopped on any plant with a tank and a gas in
+the slate (a gas has no liquid density), fixed; and it had no drawing for a
+separator, which now shows its level.
+
 ## 89. Hydrogen mixed into the oil: gas and liquid in one stream (M92)
 
 The user's pick (2026-12-08), after M91.5: the joined plant's hydrogen loop

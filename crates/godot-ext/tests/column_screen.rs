@@ -1706,3 +1706,71 @@ fn slow_the_overhead_plant_timeline() {
     assert!((drum(&screen) - SET).abs() < 500.0);
     assert!(drop(&screen) > 1.5 * halved, "the gap reopening");
 }
+
+/// **The joined plant** (`AUTO_JOINED`, M91.6, docs/DESIGN.md §88.6): the crude
+/// unit upstream of a reactor. The crude furnace's outlet 20 K up at 240 and
+/// back at 1 440, which the feed furnace's loop keeps from the bed; at 2 640
+/// the feed halved and the reboiler turned down, and the reactor's charge
+/// halves with the gas oil behind the drum.
+#[test]
+fn slow_the_joined_plant_timeline() {
+    let mut screen = Screen::load(
+        "crude_unit_hydrocracker_mixed.toml",
+        "furnace",
+        "transfer_line",
+        &[
+            "naphtha_draw",
+            "kerosene_draw",
+            "diesel_draw",
+            "gas_oil_draw",
+            "residue_draw",
+        ],
+    );
+    let bed = screen.session.node_id("gas_oil_bed");
+    assert!(bed >= 0 && screen.session.node_id("feed_drum") >= 0);
+    let bed_k = |screen: &Screen| {
+        screen.snapshot()["nodes"][bed as usize]["kind"]["bed"]["temperature"]
+            .as_f64()
+            .unwrap()
+    };
+    let column = screen.column;
+    screen.run_to(240);
+    let rest = bed_k(&screen);
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":2,"value":{"k":648.15,"variable":"temperature"}}"#,
+    );
+    screen.run_to(1440);
+    println!(
+        "JOINED hot: outlet {} K, bed {}",
+        screen.outlet(),
+        bed_k(&screen)
+    );
+    assert!((screen.outlet() - 648.15).abs() < 1.0);
+    assert!(
+        (bed_k(&screen) - rest).abs() < 1.0,
+        "the drum and the feed furnace between"
+    );
+
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":2,"value":{"k":628.15,"variable":"temperature"}}"#,
+    );
+    screen.run_to(2640);
+    assert!((screen.outlet() - 628.15).abs() < 1.0);
+    let charge = |screen: &Screen| screen.draw_flow("charge_inlet");
+    let full = (screen.draw_flow("gas_oil_draw"), charge(&screen));
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":1,"value":{"kg_per_s":51.7846,"variable":"flow"}}"#,
+    );
+    screen.send(&format!(
+        r#"{{"cmd":"set_reboiler_duty","duty":72500000.0,"node":{column}}}"#
+    ));
+    screen.run_to(5040);
+    let half = (screen.draw_flow("gas_oil_draw"), charge(&screen));
+    println!(
+        "JOINED half feed: gas oil, charge {full:?} -> {half:?} kg/s, bed {} K from {rest}",
+        bed_k(&screen)
+    );
+    assert!(half.0 < 0.6 * full.0, "the gas oil follows the feed");
+    assert!(half.1 < 0.6 * full.1, "and the charge follows the gas oil");
+    assert!((bed_k(&screen) - rest).abs() < 8.0);
+}

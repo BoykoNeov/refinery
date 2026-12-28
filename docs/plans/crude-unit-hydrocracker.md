@@ -181,11 +181,12 @@ before the joined plant exists; no shipped plant's fingerprint may move.
   the flare refusal, the user chose to lift it the large way: hydrogen
   mixed into the oil, M92 (`docs/plans/hydrogen-mixed-into-oil.md`), first;
   M91.6 and M91.7 resume after it.
-- **M91.6 the screens** (paused for M92, the user 2026-12-08). The column screen and the reactor screen each find
+- **M91.6 the screens** — landed 2026-12-28 (DESIGN §88.6) on
+  `crude_unit_hydrocracker_mixed`, the user's choice. The column screen and the reactor screen each find
   their unit inside the joined plant, Enter on the map handing the running
   plant between them (M84); the map's layout file. Unmeasured keys marked,
   not locked (the user's rule).
-- **M91.7 the key range** on the joined plant (probes printing each case as
+- **M91.7 the key range** on `crude_unit_hydrocracker_mixed` (probes printing each case as
   it ends, under the hour; DESIGN section, the screens' marks).
   *Known from M91.5 (§88.5)*: the line's pump stopped with its furnace still
   firing bursts the furnace's tubes 24 minutes later (no trip on that

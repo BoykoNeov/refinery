@@ -230,15 +230,46 @@ static func key_for(plants: Dictionary, scenario: String) -> String:
 	return ""
 
 
-## The scene that draws the plant in `scenario` up close, or "" when only the
-## map does.
-static func screen_for(scenario: String) -> String:
+## Every screen that draws the plant in `scenario` up close, as SCREENS orders
+## them: {scene, unit}. A plant that joins two units is drawn by a screen each
+## (M91.6); `unit` is the names of the nodes that screen's PLANTS entry claims
+## as its own, empty for the screen that has the rest of the plant. [] when
+## only the map draws it.
+static func screens_for(scenario: String) -> Array:
+	var found: Array = []
+	if scenario == "":
+		return found
 	for screen in SCREENS:
-		if screen.get("scenario", "") == scenario and scenario != "":
+		if screen.get("scenario", "") == scenario:
+			found.append({"scene": screen["scene"], "unit": []})
+			continue
+		var plants := plants_of(screen["script"])
+		var key := key_for(plants, scenario)
+		if key != "":
+			found.append({"scene": screen["scene"], "unit": plants[key].get("unit", [])})
+	return found
+
+
+## The one of `scenario`'s screens that draws the node `name` ("" for none
+## pointed at): the screen claiming it, else the one with the rest of the
+## plant; "" when only the map draws the plant.
+static func screen_for(scenario: String, name: String = "") -> String:
+	var screens := screens_for(scenario)
+	for screen in screens:
+		if name in screen["unit"]:
 			return screen["scene"]
-		if key_for(plants_of(screen["script"]), scenario) != "":
+	for screen in screens:
+		if screen["unit"].is_empty():
 			return screen["scene"]
-	return ""
+	return screens[0]["scene"] if not screens.is_empty() else ""
+
+
+## The menu's name for the screen `scene`, lower case: "distillation column".
+static func screen_name(scene: String) -> String:
+	for screen in SCREENS:
+		if screen["scene"] == scene:
+			return str(screen["name"]).to_lower()
+	return scene.get_file().get_basename()
 
 
 ## `--enter=<tick>,<tick>,…` (M84): a screen presses Enter itself when the

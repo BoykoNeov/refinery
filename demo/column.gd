@@ -87,6 +87,14 @@
 #               meets in the overhead line and the condenser; less vapour and
 #               the gap closes. The pressure plant's keys.
 #
+#   joined      scenarios/crude_unit_hydrocracker_mixed.toml — the drum plant
+#               feeding a hydrocracker (M91.6, §88.6): its gas oil goes to the
+#               reactor's feed drum, its reactor to the same flare. The drum
+#               plant's keys, and beside the gas oil what the reactor does with
+#               it; the reactor screen draws that up close on the same running
+#               plant (Enter, the map, Enter pointing at the unit). The keys'
+#               range is not measured on it yet: the screen says so.
+#
 # Same rule as every screen: this script computes nothing physical. Every
 # number it draws is a snapshot field — the stage temperatures and vapour, the
 # feed's flash, the reflux the column RAN at, the duties — and every refusal it
@@ -96,7 +104,7 @@
 # to MW (CLAUDE.md rule 4).
 #
 # Interactive:  godot --path . res://demo/column.tscn
-#               (keys listed on screen and in _input; 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 0 / - / = / \ switch plants,
+#               (keys listed on screen and in _input; 1 / 2 / 3 / 4 / 5 / 6 / 7 / 8 / 9 / 0 / - / = / \ / K switch plants,
 #               Esc goes to the menu, F11 full screen)
 #               Enter: the plant map, on this same running plant (M84; the
 #               map's Enter opens this screen on a plant it draws, as it stands)
@@ -532,6 +540,59 @@ const PLANTS := {
 		# §87.4): every corner, vacuum restore and walk ran.
 		"range_ref": "§87.4",
 	},
+	"joined":
+	{
+		"scenario": "res://scenarios/crude_unit_hydrocracker_mixed.toml",
+		"title": "The drum plant feeding a hydrocracker: push the crude unit and see what reaches the reactor",
+		"furnace": "furnace",
+		"feed_pipe": "transfer_line",
+		"draws":
+		[
+			["naphtha_draw", "naphtha"],
+			["kerosene_draw", "kerosene"],
+			["diesel_draw", "diesel"],
+			["gas_oil_draw", "gas oil"],
+			["residue_draw", "residue"],
+		],
+		# The reactor its gas oil feeds (M91.6), drawn up close on the reactor
+		# screen, the same running plant: what of it this screen reads out, by
+		# name — the drum the draw fills, the charge, the bed and its trip, and
+		# the drum's way to the tank.
+		"reactor":
+		{
+			"drum": "feed_drum",
+			"charge": "charge_inlet",
+			"bed": "gas_oil_bed",
+			"trip": "bed_high",
+			"divert": "divert_rundown",
+		},
+		# Its slate's two members the column never carries, left off the legend.
+		"absent": ["light_ends", "hydrogen"],
+		# The drum plant's keys and box, not measured with a reactor on its gas
+		# oil: the screen says so with every result (M91.7 measures them).
+		"untested": true,
+		# Ticks of 0.5 s here, 0.1 s on the other crude units.
+		"ticks_per_frame": 1,
+		"reboiler": true,
+		# The pressure plant's overhead, loops and keys (M89.3), the drum's
+		# pressure and the top's both on the panel (M90.2).
+		"overhead": true,
+		"pressure_loop": "column_pressure",
+		"charge_loop": "charge_flow",
+		"charge_pipe": "charge_line",
+		"outlet_loop": "outlet_temperature",
+		"furnace_step_mw": 5.0,
+		"furnace_mw": [0.0, 40.0],
+		"outlet_c": [330.0, 380.0],
+		"feed_share": [0.5, 1.0],
+		"water_c": [5.0, 65.0],
+		"water_share": [0.0, 1.0],
+		"reflux": [0.5, 15.0],
+		"loop_flow": [0.0, 2.0],
+		"loop_return_k": [-60.0, 60.0],
+		"reboiler_mw": [0.0, 215.0],
+		"range_ref": "§87.4, untested with the reactor: §88.6",
+	},
 }
 
 ## Scripted timelines for the recorded runs, in ticks. Each is replayed with the
@@ -740,13 +801,24 @@ const AUTO_OVERHEAD := {
 	16800: ["feed_share_1", "reboiler_mw_86.7"],
 	19800: ["quit"],
 }
+## joined (M91.6, §88.6), in ticks of 0.5 s: at 2 min the crude furnace's
+## outlet goes up 20 K and the gas oil arrives hotter; the feed furnace's loop
+## keeps it from the bed. Back at 12 min. At 22 min the feed is halved and the
+## reboiler turned down with it, as the drum plant's story does: the gas oil
+## and the charge halve, and the oil stays longer in the bed.
+const AUTO_JOINED := {
+	240: ["outlet_c_375"],
+	1440: ["outlet_c_355"],
+	2640: ["feed_share_0.5", "reboiler_mw_72.5"],
+	5040: ["quit"],
+}
 ## The reboiler key pressed every `[2]` ticks from `[0]` to `[1]` on a timeline.
 const WALKS := {"cold": [510, 2390, 10]}
 const TIMELINES := {
 	"crude": AUTO_CRUDE, "hot": AUTO_HOT, "overheated": AUTO_OVERHEATED, "stripped": AUTO_STRIPPED, "cold": AUTO_COLD,
 	"loops": AUTO_LOOPS, "trays": AUTO_TRAYS, "holdup": AUTO_HOLDUP, "overfill": AUTO_OVERFILL,
 	"pumps_grade": AUTO_PUMPS_GRADE, "pumps_lifted": AUTO_PUMPS_LIFTED, "pressure": AUTO_PRESSURE,
-	"overhead": AUTO_OVERHEAD
+	"overhead": AUTO_OVERHEAD, "joined": AUTO_JOINED
 }
 const AUTO_SHOT_TICKS := {
 	"crude": [600, 1500, 2400, 3000],
@@ -762,6 +834,7 @@ const AUTO_SHOT_TICKS := {
 	"pumps_lifted": [6000, 13200, 17400],
 	"pressure": [2400, 4800, 7800, 12000, 26400],
 	"overhead": [2400, 4800, 7800, 16200],
+	"joined": [200, 1400, 5000],
 }
 const PRINT_EVERY := 300
 
@@ -856,7 +929,7 @@ func _ready() -> void:
 	if _took_over():
 		return
 	if not PLANTS.has(plant_key):
-		_halt("no plant '%s' (crude | hot | overheated | stripped | cold | loops | trays | holdup | overfill | pumps_grade | pumps_lifted | pressure | overhead)" % plant_key)
+		_halt("no plant '%s' (crude | hot | overheated | stripped | cold | loops | trays | holdup | overfill | pumps_grade | pumps_lifted | pressure | overhead | joined)" % plant_key)
 		return
 	_load(plant_key)
 
@@ -1055,6 +1128,8 @@ func _input(event: InputEvent) -> void:
 			_load("pressure")
 		KEY_BACKSLASH:
 			_load("overhead")
+		KEY_K:
+			_load("joined")
 		KEY_O:
 			_do("water_warmer")
 		KEY_L:
@@ -1139,6 +1214,9 @@ func _do(action: String) -> void:
 	# The pressure plant's timeline settings (M89.3): a value after the name.
 	if action.begins_with("water_c_"):
 		_set_water_c(float(action.substr(8)))
+		return
+	if action.begins_with("outlet_c_"):
+		_set_outlet_c(float(action.substr(9)))
 		return
 	if action.begins_with("water_share_"):
 		_set_water_share(float(action.substr(12)))
@@ -1279,7 +1357,7 @@ func _do(action: String) -> void:
 			_send(freed, {"cmd": "set_reboiler_duty", "node": column_id, "duty": null})
 		# The overhead's keys (M75.4): on a plant whose condenser is a limit;
 		# elsewhere the engine's own refusal says why. On the pump plants
-		# they are sent, untested (§84.7).
+		# and the joined one they are sent, untested (§84.7, §88.6).
 		"cooling_cut":
 			_send("cut the condenser's cooling water: it condenses nothing", {"cmd": "set_condenser_cooling", "node": column_id, "on": false})
 		"cooling_back":
@@ -1804,8 +1882,8 @@ func _send(what: String, command: Dictionary) -> void:
 	if err == null:
 		# The settings as sent: a second press before the next tick reads them.
 		snapshot = JSON.parse_string(sim.snapshot_json())
-		# On a plant whose keys are not tested (§84.7), every key but its
-		# product pumps says so with its result.
+		# On a plant whose keys are not tested (§84.7, §88.6), every key but
+		# its product pumps says so with its result.
 		if _untested() and command["cmd"] != "set_pump_on":
 			what += " — NOT TESTED here: may be unrealistic, or stop the plant"
 		_say(what, false)
@@ -1823,7 +1901,8 @@ func _say(text: String, bad: bool) -> void:
 
 
 ## Whether this plant's keys other than its product pumps are untested: on,
-## but outside any range measured on it (the user's decision, §84.7).
+## but outside any range measured on it (the user's decision, §84.7; the
+## joined plant, §88.6).
 func _untested() -> bool:
 	return PLANTS.get(plant_key, {}).get("untested", false)
 
@@ -2364,9 +2443,10 @@ func _draw() -> void:
 	_draw_products()
 	_draw_panel()
 
+	# Short of the panel, whose last lines (the key limits) reach this low.
 	draw_multiline_string(
-		ThemeDB.fallback_font, Vector2(30, 575), message, HORIZONTAL_ALIGNMENT_LEFT,
-		get_viewport_rect().size.x - 60, 15, 2, BAD if message_bad else GOOD
+		ThemeDB.fallback_font, Vector2(30, 571), message, HORIZONTAL_ALIGNMENT_LEFT,
+		PANEL_X - 30.0 - 24.0, 12, 3, BAD if message_bad else GOOD
 	)
 	var keys := "Up/Down furnace   W/S reflux   E/D pumparounds   Space pause   [ ] speed"
 	if PLANTS[plant_key].has("pressure_loop"):
@@ -2386,12 +2466,12 @@ func _draw() -> void:
 	# Both legends stop short of the panel, whose last lines reach this low.
 	Screen.legend(self, Vector2(30, 621), [
 		keys,
-		"start over:  1 crude unit   2 hot feed   3 overheated   4 stripped by steam   5 cold start-up   6 loops   7 trays   8 holdup   9 overfill   0 pumps at grade   - pumps lifted   = pressure   \\ drum",
+		"start over:  1 crude  2 hot feed  3 overheated  4 steam  5 cold  6 loops  7 trays  8 holdup  9 overfill  0 pumps  - lifted  = pressure  \\ drum  K reactor",
 	], DIM, 16, 20.0, PANEL_X - 30.0 - 24.0)
 	if halted != "":
 		var stop := "HALTED — %s" % halted
 		if _untested():
-			stop += "   (this plant's keys are not tested: %s starts it over)" % ("0" if plant_key == "pumps_grade" else "-")
+			stop += "   (this plant's keys are not tested: %s starts it over)" % {"pumps_grade": "0", "pumps_lifted": "-"}.get(plant_key, "K")
 		draw_multiline_string(
 			ThemeDB.fallback_font, Vector2(30, 90), stop, HORIZONTAL_ALIGNMENT_LEFT,
 			get_viewport_rect().size.x - 60, 15, 3, BAD
@@ -2984,17 +3064,56 @@ func _draw_products() -> void:
 			DIM,
 			12
 		)
+	if plant.has("reactor"):
+		_draw_reactor_line(plant["reactor"])
 	# The legend: the slate's cuts, lightest first, three to a row.
-	for c in slate.size():
+	for c in _cuts_shown():
 		var at := Vector2(PANEL_X + (c % 3) * 112, 84 + (c / 3) * 16)
 		draw_rect(Rect2(at, Vector2(12, 12)), CUT_COLORS[c % CUT_COLORS.size()])
 		_text(at + Vector2(16, 11), str(slate[c]["name"]).replace("_", " "), DIM, 11)
 
 
+## How many of the slate's members the legend names: all, but for those the
+## plant lists as `absent` from its column, which end its slate.
+func _cuts_shown() -> int:
+	return snapshot["slate"].size() - PLANTS[plant_key].get("absent", []).size()
+
+
+## On a plant whose gas oil feeds a reactor (M91.6): what the reactor does with
+## it, under the gas oil's bar. Snapshot fields only; the bed's trip in red once
+## it fired, the gas oil sent to its tank in warning.
+func _draw_reactor_line(reactor: Dictionary) -> void:
+	var at := Vector2(PRODUCT_X, 442.0)
+	var bed: Dictionary = _node(sim.node_id(reactor["bed"]))["kind"]["bed"]
+	var fired := false
+	for trip in snapshot.get("trips", []):
+		if trip["name"] == reactor["trip"]:
+			fired = trip["state"]["status"] == "tripped"
+	var spill := float(_edge(sim.edge_id(reactor["divert"]))["stream"]["mass_flow"])
+	_text(at, "→ THE REACTOR (Enter: the map, then Enter on it)", DIM, 12, PANEL_X - PRODUCT_X - 12.0)
+	_text(at + Vector2(0, 17), "bed %s%s" % [_c(float(bed["temperature"])), "   TRIPPED" if fired else ""], BAD if fired else INK, 13)
+	_text(
+		at + Vector2(0, 33),
+		"feed drum %.2f m   charge %.1f kg/s" % [_reactor_drum_m(reactor), float(_edge(sim.edge_id(reactor["charge"]))["stream"]["mass_flow"])],
+		INK, 13
+	)
+	if spill > 0.01:
+		_text(at + Vector2(0, 49), "%.1f kg/s to its tank, uncracked" % spill, WARN, 13)
+
+
+## The feed drum's level [m], as the level loop on it measures it.
+func _reactor_drum_m(reactor: Dictionary) -> float:
+	var drum := sim.node_id(reactor["drum"])
+	for control in snapshot.get("controls", []):
+		if control["watches"].has("node") and int(control["watches"]["node"]) == drum and control.has("measurement"):
+			return float(control["measurement"]["m"])
+	return NAN
+
+
 ## The right-hand panel: the column's books.
 func _draw_panel() -> void:
 	# Below the slate's legend, three cuts to a row.
-	var y := 108.0 + ceili(snapshot["slate"].size() / 3.0) * 16.0
+	var y := 108.0 + ceili(_cuts_shown() / 3.0) * 16.0
 	_text(Vector2(PANEL_X, y), "COLUMN", DIM)
 	y += 24
 	_text(Vector2(PANEL_X, y), "feed            %s" % _c(_feed_k()), INK)
@@ -3077,7 +3196,7 @@ func _draw_panel() -> void:
 		_text(Vector2(PANEL_X, y), "coil           %s" % _c(_coil_k()), INK)
 
 	var plant: Dictionary = PLANTS[plant_key]
-	if _untested():
+	if _untested() and not plant.has("pressure_loop"):
 		# Kept short, so it ends above the message line (§84.7).
 		y += 24
 		_text(Vector2(PANEL_X, y), "KEY LIMITS — NOT TESTED ON THIS PLANT", WARN)
@@ -3096,7 +3215,7 @@ func _draw_panel() -> void:
 		_text(Vector2(PANEL_X, y), "reboiler held  %.0f–%.0f MW, or free" % [plant["reboiler_mw"][0], plant["reboiler_mw"][1]], DIM, 14)
 		return
 	y += 24 if plant.has("pressure_loop") else 40
-	_text(Vector2(PANEL_X, y), "SAFE RANGE OF THE KEYS", DIM)
+	_text(Vector2(PANEL_X, y), "KEY LIMITS — NOT TESTED ON THIS PLANT" if _untested() else "SAFE RANGE OF THE KEYS", WARN if _untested() else DIM)
 	y += 22
 	if plant.has("pressure_loop"):
 		# Three lines, so the panel ends above the legend (M89.3).

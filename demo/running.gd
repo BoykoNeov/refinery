@@ -37,6 +37,10 @@ var holes: Array = []
 ## that takes the plant over later reads its design from, so a setting moved
 ## since is not mistaken for the design. {} after a save is loaded.
 var as_loaded: Dictionary = {}
+## The unit's screen Enter on the map last opened on this plant, "" before the
+## first: on a plant that joins two units, the one Enter with nothing pointed
+## at goes back to (M91.6). Forgotten on a fresh load.
+var closer := ""
 ## What loading the last save noticed (the bridge's `load_note`): "" when
 ## nothing, or that its plant came out different from when it was saved —
 ## the simulation changed since; the save loads anyway. Forgotten on a fresh
@@ -79,3 +83,4 @@ func _forget() -> void:
 	holes.clear()
 	as_loaded = {}
 	load_note = ""
+	closer = ""

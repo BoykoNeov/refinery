@@ -12182,10 +12182,13 @@ it inside the bigger plant.
   user kept 8 m³ (2026-12-08). The loop keeps its own flare: joined to the
   drum plant's, the plant is refused (a gas system joined to a liquid one,
   §3a), which opened M92.
-- [ ] **M91.6** — the column and reactor screens on the joined plant; the
-  map's layout. *Paused for M92* (the user, 2026-12-08); resumes after it,
-  on the plant the user picks then.
-- [ ] **M91.7** — the key range. *Paused for M92.*
+- [x] **M91.6** — the column and reactor screens on the joined plant; the
+  map's layout — **landed 2026-12-28** (DESIGN §88.6), on
+  `crude_unit_hydrocracker_mixed` (the user's choice after M92). Enter on the
+  map opens the screen of the unit pointed at. The reactor's restart stopped
+  Newton: fixed, a longer line-search ladder for a shut disc, no shipped plant
+  moved.
+- [ ] **M91.7** — the key range, on the same plant.
 
 ## M92 — hydrogen mixed into the oil: gas and liquid in one stream, a selectable part; plan `docs/plans/hydrogen-mixed-into-oil.md`
 

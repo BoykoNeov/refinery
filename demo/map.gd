@@ -1523,12 +1523,17 @@ func _draw_legend(size: Vector2) -> void:
 	_text(Vector2(x + 272, 60), "20", DIM, 12)
 	_text(Vector2(x + 486, 60), "450 °C", DIM, 12)
 	if message != "":
-		draw_multiline_string(ThemeDB.fallback_font, Vector2(30, size.y - 66.0), message, HORIZONTAL_ALIGNMENT_LEFT, size.x - 60.0, 13, 2, message_color)
+		# Short of the panel, which reaches this low; a third line goes above.
+		var font := ThemeDB.fallback_font
+		var width := _panel_rect(size).position.x - 45.0
+		var tall := font.get_multiline_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, width, 13, 3).y
+		var over := maxf(0.0, tall - 2.0 * font.get_height(13))
+		draw_multiline_string(font, Vector2(30, size.y - 66.0 - over), message, HORIZONTAL_ALIGNMENT_LEFT, width, 13, 3, message_color)
 	# Two lines: the plant's controls, then the keys that move between plants
 	# and screens — what keeps the plant running and what starts one over.
 	var controls := "click a valve/furnace/cooler: Up/Down, M by hand   click a pump: on/off   a compressor: O L F   P+click a pipe: hole/mend   Tab A Q Z loops   R reset trips   Ctrl+drag/Ctrl+S layout"
 	var moves := "Space pause   [ ] speed   wheel zoom (Shift: the panel), right-drag scroll, Home whole plant   Left/Right start another plant over"
-	Screen.legend(self, Vector2(30, size.y - 30.0), [controls, moves], DIM, 13, 16.0, size.x - 60.0, "Enter closer look, same plant")
+	Screen.legend(self, Vector2(30, size.y - 30.0), [controls, moves], DIM, 13, 16.0, size.x - 60.0, "Enter closer look, same plant" if Screen.screens_for(running.scenario).size() < 2 else "Enter closer look at the unit pointed at")
 
 
 ## The largest flow on the map this tick [kg/s], never zero.
@@ -1802,7 +1807,7 @@ func _label_boxes(node: Dictionary, at: Vector2) -> Array:
 ## under that. A tower's depends on how tall it is drawn (`_label_y`).
 func _label_offset(type: String) -> float:
 	match type:
-		"tank", "vessel":
+		"tank", "vessel", "separator":
 			return 34.0
 		"valve", "relief_valve", "check_valve":
 			return 24.0
@@ -1821,7 +1826,7 @@ func _extent(type: String) -> Vector2:
 			return Vector2(12, 12)
 		"compressor":
 			return Vector2(14, 13)
-		"tank", "vessel":
+		"tank", "vessel", "separator":
 			return Vector2(17, 20)
 		"valve", "relief_valve", "check_valve":
 			return Vector2(12, 9)
@@ -1956,10 +1961,18 @@ func _draw_node(node: Dictionary, at: Vector2) -> void:
 					var y := rect.position.y + rect.size.y * (i + 1) / (trays + 1.0)
 					draw_line(Vector2(rect.position.x + 4, y), Vector2(rect.end.x - 4, y), SHELL, 1.0)
 			draw_rect(rect, SHELL, false, 2.5)
+		"separator":
+			# Gas over oil at a real pressure (M92): its oil's level and both.
+			var rect := Rect2(at - Vector2(17, 20), Vector2(34, 40))
+			draw_rect(rect, BODY)
+			var level := clampf(float(node.get("separator_level_m", 0.0)) / float(kind["height"]), 0.0, 1.0)
+			draw_rect(Rect2(rect.position + Vector2(0, rect.size.y * (1.0 - level)), Vector2(rect.size.x, rect.size.y * level)), _warmth(float(node["temperature_k"])))
+			draw_rect(rect, SHELL, false, 2.0)
 		_:
 			draw_rect(Rect2(at - Vector2(14, 14), Vector2(28, 28)), BODY)
 			draw_rect(Rect2(at - Vector2(14, 14), Vector2(28, 28)), SHELL, false, 2.0)
-			reading = type.replace("_", " ")
+			# A bed's temperature is what a fault upstream of it moves (M91.6).
+			reading = "%.0f °C" % (float(kind["bed"]["temperature"]) - 273.15) if type == "bed_reactor" else type.replace("_", " ")
 	if float(node.get("heat_input_w", 0.0)) > 0.0:
 		# A fire on the node: the engine's own heat source (CLAUDE.md, damage).
 		for i in 3:
@@ -1980,9 +1993,10 @@ func _tank_fraction(node: Dictionary) -> float:
 	var slate: Array = snapshot["slate"]
 	var specific_volume := 0.0
 	for i in mini(fractions.size(), slate.size()):
-		var density := float(slate[i].get("density_kg_per_m3", 0.0))
-		if density > 0.0:
-			specific_volume += float(fractions[i]) / density
+		# A gas in the slate has no liquid density: the snapshot says null.
+		var density = slate[i].get("density_kg_per_m3")
+		if density != null and float(density) > 0.0:
+			specific_volume += float(fractions[i]) / float(density)
 	var volume := float(kind["area"]) * float(kind["height"])
 	if specific_volume <= 0.0 or volume <= 0.0:
 		return 0.0
@@ -2346,12 +2360,45 @@ func _halt(reason: String) -> void:
 
 
 ## Enter (M84): the screen that draws the plant running up close, on the same
-## plant as it stands — or, when no screen but this one draws it, says so.
+## plant as it stands — or, when no screen but this one draws it, says so. On a
+## plant that joins two units (M91.6) it is the screen of the unit pointed at:
+## the node under the mouse (a pipe's, where it starts), else the one picked,
+## else the unit whose screen Enter came from last.
 func _closer() -> void:
-	var scene := Screen.screen_for(running.scenario)
+	var name := _pointed_name()
+	var scene := Screen.screen_for(running.scenario, name)
+	if name == "" and running.closer != "":
+		for screen in Screen.screens_for(running.scenario):
+			if screen["scene"] == running.closer:
+				scene = running.closer
 	if scene == "":
 		_say("only the map draws %s: no screen shows it closer" % plants[plant_index], WARN)
 		print("map: Enter — only the map draws %s" % plants[plant_index])
 		queue_redraw()
 		return
+	running.closer = scene
+	print("map: Enter — %s on the %s screen" % [plants[plant_index], Screen.screen_name(scene)])
 	Screen.open_running(get_tree(), scene)
+
+
+## The node pointed at, or picked where nothing is, by name; for a pipe the
+## node it starts at. A tube-burst or leak point's own name is the pipe's, so
+## what it was split from is followed upstream. "" for nothing.
+func _pointed_name() -> String:
+	var target := hovered if not hovered.is_empty() else selected
+	var id := -1
+	if target.has("node"):
+		id = int(target["node"])
+	elif target.has("edge"):
+		id = int(_entry("edges", int(target["edge"]))["from"])
+	for step in snapshot.get("nodes", []).size():
+		var node := _entry("nodes", id)
+		if node.is_empty():
+			return ""
+		if not str(node["name"]).ends_with("__leak_point"):
+			return str(node["name"])
+		for edge in snapshot["edges"]:
+			if int(edge["to"]) == id:
+				id = int(edge["from"])
+				break
+	return ""

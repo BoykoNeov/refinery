@@ -85,13 +85,13 @@ func _ready() -> void:
 	if is_running:
 		var title := _title_of(running_scenario)
 		var at := _running_time()
-		var screen_scene := Screen.screen_for(running_scenario)
 		y += HEADING
 		headings.append({"name": "The plant running", "about": "%s, t = %s" % [title, at], "y": y})
 		y += 4.0
-		if screen_scene != "":
+		# One row a screen: a plant that joins two units has one for each (M91.6).
+		for screen in Screen.screens_for(running_scenario):
 			y += ROW
-			rows.append({"scene": screen_scene, "plant": "", "running": true, "label": "Carry on, on the %s screen" % _screen_name(screen_scene), "y": y, "scenario": running_scenario})
+			rows.append({"scene": screen["scene"], "plant": "", "running": true, "label": "Carry on, on the %s screen" % Screen.screen_name(screen["scene"]), "y": y, "scenario": running_scenario})
 		y += ROW
 		rows.append({"scene": Screen.MAP, "plant": "", "running": true, "label": "Carry on, on the plant map", "y": y, "scenario": running_scenario})
 		selected = 0
@@ -172,14 +172,6 @@ func _title_of(scenario: String) -> String:
 		if key != "":
 			return str(plants[key].get("title", key))
 	return scenario.get_file().trim_suffix(".toml")
-
-
-## The menu's heading for the screen `scene`, lower case: "distillation column".
-func _screen_name(scene: String) -> String:
-	for screen in SCREENS:
-		if screen["scene"] == scene:
-			return str(screen["name"]).to_lower()
-	return scene.get_file().get_basename()
 
 
 ## How far the plant running has got, in plant time: "1234 s".

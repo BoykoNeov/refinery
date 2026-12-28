@@ -16,7 +16,7 @@
 
 use refinery_core::components::{Composition, Slate};
 use refinery_core::error::SimError;
-use refinery_core::graph::{LeakRole, Node, NodeKind, Pipe, PlantGraph};
+use refinery_core::graph::{EdgeId, LeakRole, Node, NodeKind, Pipe, PlantGraph};
 use refinery_core::traits::{FlowSolver, HydraulicSolution};
 use refinery_core::units::*;
 use refinery_solvers::{NewtonFlowSolver, SimpleFlowSolver};
@@ -152,5 +152,99 @@ fn newton_answers_a_valve_1_percent_open_behind_a_narrow_disc() {
     assert!(
         (a - b).abs() <= 1e-6 * b,
         "the game solver's {a} kg/s against Newton's {b}"
+    );
+}
+
+/// A separator's letdown: 150 bar header → valve (Kv 12) at `opening` → disc
+/// (Kv 100, 0.1 bar to full lift) → a receiver at 10 bar, the joined plant's
+/// product line (M91.6, docs/DESIGN.md §88.6). `charge` is the opening of a
+/// valve on a second line beside it, 194 bar into 150 bar.
+fn letdown(opening: f64, charge: f64) -> PlantGraph {
+    let fixed = |pressure: f64, source: bool| {
+        let (pressure, temperature) = (Pascal(pressure), T_AMBIENT);
+        let composition = Composition::pure(1, 0);
+        if source {
+            NodeKind::Source {
+                pressure,
+                temperature,
+                composition,
+            }
+        } else {
+            NodeKind::Sink {
+                pressure,
+                temperature,
+                composition,
+            }
+        }
+    };
+    let valve = |kv: f64, opening: f64| NodeKind::Valve {
+        cv_max: kv / 3600.0 / 1e5_f64.sqrt() * 1e3_f64.sqrt(),
+        opening,
+        x_t: None,
+    };
+    let mut g = PlantGraph::new();
+    let separator = g.add_node(node("separator", fixed(150e5, true)));
+    let letdown = g.add_node(node("letdown", valve(12.0, opening)));
+    let disc = g.add_node(node(
+        "product_check",
+        NodeKind::CheckValve {
+            cv_max: 100.0 / 3600.0 / 1e5_f64.sqrt() * 1e3_f64.sqrt(),
+            full_open: Pascal(1.0e4),
+            x_t: None,
+        },
+    ));
+    let product = g.add_node(node("product", fixed(10e5, false)));
+    g.add_pipe(separator, letdown, pipe("liquid_line", 10.0));
+    g.add_pipe(letdown, disc, pipe("letdown_line", 10.0));
+    g.add_pipe(disc, product, pipe("product_line", 10.0));
+    let pump = g.add_node(node("pump", fixed(194e5, true)));
+    let charge_valve = g.add_node(node("charge", valve(30.0, charge)));
+    let mix = g.add_node(node("mix", fixed(150e5, false)));
+    g.add_pipe(pump, charge_valve, pipe("charge_discharge", 10.0));
+    g.add_pipe(charge_valve, mix, pipe("charge_inlet", 10.0));
+    g
+}
+
+/// The letdown opening from shut, at every opening from 1e-6 to 1, after a tick
+/// with it shut: the disc stands shut at the warm start and the linear model
+/// raises its inlet by the separator's whole pressure. The reactor screen's
+/// joined plant met it four ticks after its charge was restarted, and Newton
+/// stopped the plant (M91.6, docs/DESIGN.md §88.6). A scan, because which
+/// openings failed depended on where the line had been left.
+#[test]
+fn newton_opens_a_letdown_behind_a_shut_disc_at_every_opening() {
+    let slate = Slate::water_only();
+    let mut refused = Vec::new();
+    for charge in [0.0, 0.0184, 0.3] {
+        for before in [1e-4, 3e-3, 0.3] {
+            for step in 0..=300 {
+                let opening = 1e-6 * 10f64.powf(f64::from(step) / 50.0);
+                let mut solver = NewtonFlowSolver::default();
+                let mut solve =
+                    |g: &PlantGraph| solver.solve(g, &slate, &Default::default(), Seconds(0.5));
+                solve(&letdown(before, 0.7 * charge)).expect("the line flowing");
+                solve(&letdown(0.0, 0.7 * charge)).expect("the letdown shut");
+                match solve(&letdown(opening, charge)) {
+                    Ok(solution) => {
+                        let flow = |edge| solution.edge_mass_flow[&EdgeId(edge)];
+                        // Pipes 0, 1 and 2 are the letdown's, in series.
+                        assert!(flow(0) > 0.0, "opening {opening:e}: product leaves");
+                        assert!(
+                            (flow(0) - flow(2)).abs() <= 1e-6 + 1e-6 * flow(0),
+                            "opening {opening:e}: {} kg/s in, {} out",
+                            flow(0),
+                            flow(2)
+                        );
+                    }
+                    Err(e) => refused.push(format!("{opening:.2e} from {before}: {e}")),
+                }
+            }
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "{} of 2709 refused, the first {}",
+        refused.len(),
+        refused[0]
     );
 }

@@ -30,13 +30,21 @@
 #           ahead of it, and a backup trip that DEPRESSURES the loop (opens the
 #           vent, shuts the makeup). D opens or closes the vent by hand.
 #
+#   joined  scenarios/crude_unit_hydrocracker_mixed.toml (M91.6) — the bed on a
+#           crude unit's gas oil, its hydrogen IN the oil: a feed drum, a charge
+#           pump, a furnace, the bed, a cooler and a separator whose gas a
+#           compressor sends back into the oil ahead of the furnace. The crude
+#           unit is on the column screen, the same running plant: Enter, the
+#           map, Enter pointing at the unit. Its keys' range is M91.7's to
+#           measure; until then the screen says so.
+#
 # Since M58 every bed's wall can fail (docs/DESIGN.md §63): the calm plant's
 # runaway breaks its wall too, and its story patches and repairs it. Since M59
 # a plant may have a hydrogen loop (§64), drawn under the oil line: the
 # separator's pressure, the compressor, the gas heater, a pass beside each bed,
 # the makeup and the vent, and a hydrogen quench where there is one.
 #
-# Each plant runs on the solver its own file names — Newton, for all six
+# Each plant runs on the solver its own file names — Newton, for all seven
 # (§62.13 decision 1; ledger row A27).
 #
 # Same rule as plant.gd, furnace.gd and pump.gd: this script computes nothing
@@ -46,19 +54,19 @@
 # percent.
 #
 # The plants take minutes to hours to tell their stories, so the screen keeps a
-# MEMORY: one sample every SAMPLE_TICKS, drawn two ways. The time chart is each
+# MEMORY: one sample every SAMPLE_S, drawn two ways. The time chart is each
 # bed's temperature and the temperature of the oil entering it over the last
 # half hour — the creep before a runaway. The trail is the same samples as dots
 # at (entering oil, bed): warming the feed and cooling it again traces the jump
 # up and the bed staying hot. Neither draws a curve the engine did not report.
 #
 # Interactive:  godot --path . res://demo/reactor.tscn
-#               (keys listed on screen and in _input; 1 to 6 switch plants)
+#               (keys listed on screen and in _input; 1 to 7 switch plants)
 #               Enter: the plant map, on this same running plant (M84; the
 #               map's Enter opens this screen on a plant it draws, as it stands)
-# Recorded:     godot --headless --path . res://demo/reactor.tscn --quit-after 400000 -- --auto [--plant=trip|quench|wall|hydrogen|h2quench]
+# Recorded:     godot --headless --path . res://demo/reactor.tscn --quit-after 400000 -- --auto [--plant=trip|quench|wall|hydrogen|h2quench|joined]
 #               ...runs that plant's scripted timeline (TIMELINES) and prints a
-#               `t=` line every PRINT_EVERY ticks plus one line per command and
+#               `t=` line every PRINT_EVERY_S plus one line per command and
 #               event. Those lines are the observation in ROADMAP.md's M57.5
 #               section; `crates/godot-ext/tests/reactor_screen.rs` replays them.
 # Screenshots:  add --shots=<dir> to a WINDOWED --auto run (headless renders
@@ -67,11 +75,12 @@ extends Node2D
 
 const Screen := preload("res://demo/screen.gd")
 
-## The four plants, and the names on each the scene draws. A name missing from
+## The plants, and the names on each the scene draws. A name missing from
 ## a plant is a load-time halt, not a guess. Optional entries are absent on the
 ## plants that do not have them.
 ##
-## Speeds are ticks of 0.1 s per 60 Hz frame. The editor loads the extension's
+## `tick_s` is a plant's tick where it is not 0.1 s; the samples and the
+## recorded lines keep their plant time by it. Speeds are ticks per 60 Hz frame. The editor loads the extension's
 ## DEBUG build, where a tick costs about 0.17 ms on the calm bed, 0.27 ms on the
 ## trip plant, 1.1 ms on the quench plant, 1.7 ms on the hydrogen wall and
 ## 2.7 ms on the hydrogen quench on a quiet machine (twice that on a busy one),
@@ -167,6 +176,45 @@ const PLANTS := {
 		"ticks_per_frame": 2,
 		"max_ticks_per_frame": 16,
 	},
+	# The joined plant (M91.6): the crude unit's gas oil into this bed, its
+	# hydrogen in the oil (`mixed`: no pass beside the bed, one gas loop from
+	# the separator back to the mix). `unit` is the nodes this screen draws, so
+	# Enter on the map comes here from any of them; `elsewhere` the loops of
+	# the crude unit, on the column screen's keys and not listed here.
+	"joined":
+	{
+		"scenario": "res://scenarios/crude_unit_hydrocracker_mixed.toml",
+		"title": "The crude unit's gas oil cracked: its hydrogen travels in the oil, and one trip shuts the charge",
+		"unit":
+		[
+			"feed_drum", "charge_pump", "charge_valve", "oil_check", "divert_valve", "gas_oil_tank", "mix", "feed_furnace",
+			"gas_oil_bed", "effluent_cooler", "separator", "gas_tee", "compressor", "discharge_check", "loop_valve", "makeup",
+			"makeup_valve", "vent_valve", "letdown", "product_check", "cracked_oil",
+		],
+		"elsewhere": ["column_pressure", "charge_flow", "outlet_temperature"],
+		"mixed": true,
+		"untested": true,
+		"tick_s": 0.5,
+		"feed": "feed_drum",
+		"feed_from": "gas_oil_draw",
+		"divert": "divert_rundown",
+		"charge": "charge_inlet",
+		"cracks": "gas_oil",
+		"feed_valve": "charge_valve",
+		"mix": "mix",
+		"preheater": "feed_furnace",
+		"beds": ["gas_oil_bed"],
+		"cooler": "effluent_cooler",
+		"product": "cracked_oil",
+		"product_pipe": "product_line",
+		"separator": "separator",
+		"compressor": "compressor",
+		"recycle": "recycle_line",
+		"makeup_valve": "makeup_valve",
+		"vent_valve": "vent_valve",
+		"ticks_per_frame": 1,
+		"max_ticks_per_frame": 16,
+	},
 }
 
 ## Scripted timelines for the recorded runs, in ticks of 0.1 s. Each beat is one
@@ -247,6 +295,25 @@ const AUTO_H2QUENCH := {
 	13200: ["reset", "vent_close", "auto:separator_pressure", "auto:bed2_temperature"],
 	36000: ["quit"],
 }
+## joined (M91.6, §88.6), in ticks of 0.5 s: at 2 min the compressor stops and
+## the cracking with it, the hydrogen travelling in the oil; at 10 min it is
+## started again. At 20 min the feed furnace is asked for 415 °C and the bed
+## runs into its trip, which cuts the fire and the charge and vents the loop,
+## and the falling pressure takes the second trip; the crude unit runs on, its
+## gas oil filling the drum and then going to its tank. At 35 min the bed's
+## trip is reset and the vent shut, and the loop refills (the pressure's own
+## trip refuses its reset until it has); at 45 min that is reset too, and the
+## charge and the fire go back to their loops at the old target. The drum
+## empties what it kept through the bed.
+const AUTO_JOINED := {
+	240: ["compressor_off"],
+	1200: ["compressor_on"],
+	2400: ["target_c:feed_furnace_outlet:415"],
+	4200: ["reset", "vent_close", "auto:separator_pressure"],
+	5400: ["reset"],
+	5402: ["target_c:feed_furnace_outlet:384.8", "auto:charge_oil_flow", "auto:feed_furnace_outlet"],
+	9600: ["quit"],
+}
 const TIMELINES := {
 	"calm": AUTO_CALM,
 	"trip": AUTO_TRIP,
@@ -254,6 +321,7 @@ const TIMELINES := {
 	"wall": AUTO_WALL,
 	"hydrogen": AUTO_HYDROGEN,
 	"h2quench": AUTO_H2QUENCH,
+	"joined": AUTO_JOINED,
 }
 const AUTO_SHOT_TICKS := {
 	"calm": [600, 6000, 12000, 15000, 21000, 30000, 33000, 47999],
@@ -262,24 +330,28 @@ const AUTO_SHOT_TICKS := {
 	"wall": [2700, 2760, 6000, 9000, 12000, 15000, 32999],
 	"hydrogen": [3000, 5400, 7200, 9000, 12000, 15000, 24000, 35999],
 	"h2quench": [1200, 5600, 9000, 13200, 18000, 35999],
+	"joined": [230, 1190, 2850, 4190, 5390, 9599],
 }
-## Print a `t=` line every this many ticks (1 minute) in a recorded run.
-const PRINT_EVERY := 600
-## One chart sample every this many ticks (10 s of plant time).
-const SAMPLE_TICKS := 100
+## Print a `t=` line every this much plant time in a recorded run [s].
+const PRINT_EVERY_S := 60.0
+## One chart sample every this much plant time [s].
+const SAMPLE_S := 10.0
 ## The time chart's span, in samples: 30 minutes.
 const CHART_SAMPLES := 180
 ## The trail's memory, in samples: 2 hours.
 const TRAIL_SAMPLES := 720
 
 ## Key steps: 5 K on a temperature, 5% on a valve, 0.5 MW of firing, 5 MW of
-## cooling; a loop target by 5 K, 0.25 kg/s or 0.5 m, by its own variable.
+## cooling (on a water cooler, 50 kg/s of its water); a loop target by 5 K,
+## 0.25 kg/s, 0.5 m or 5 bar, by its own variable.
 const TEMPERATURE_STEP_K := 5.0
 const VALVE_STEP := 0.05
 const FIRING_STEP_W := 5.0e5
 const COOLING_STEP_W := 5.0e6
 const FLOW_STEP_KG_S := 0.25
 const LEVEL_STEP_M := 0.5
+const PRESSURE_STEP_PA := 5.0e5
+const WATER_STEP_KG_S := 50.0
 
 ## The one running plant (M84, demo/running.gd), and its simulator.
 @onready var running: Node = Screen.running(get_tree())
@@ -304,6 +376,18 @@ var gas_cooler_id := -1
 var gas_mix_id := -1
 var makeup_id := -1
 var vent_id := -1
+## The joined plant's (M91.6): the crude unit's draw into the drum, the drum's
+## way to the tank, the oil charged ahead of the mix, the oil leaving, the
+## hydrogen going back to the mix; -1 elsewhere.
+var feed_from_id := -1
+var divert_id := -1
+var charge_id := -1
+var product_pipe_id := -1
+var recycle_id := -1
+## A plant's tick [s], and the ticks between two samples and two `t=` lines.
+var tick_s := 0.1
+var sample_ticks := 100
+var print_ticks := 600
 ## The edge out of the compressor: its flow and the pressure it delivers to.
 var compressor_out_edge := -1
 ## Per bed, in the plant's order: node id, the edge into it, the edge out of it.
@@ -318,7 +402,11 @@ var pass_ids: Array[int] = []
 var pass_in_edges: Array[int] = []
 ## Where each bed's vessel was last drawn [px]: its pass is drawn under it.
 var bed_xs: Array[float] = []
-## Where "vgo" sits in the slate: the uncracked share of a bed's outflow.
+## Where the mix and the separator were last drawn (the joined plant's loop).
+var gas_mix_x := 0.0
+var separator_x := 0.0
+## Where the cut the bed cracks sits in the slate ("vgo", or the plant's
+## `cracks`): the uncracked share of a bed's outflow.
 var vgo_index := -1
 var snapshot: Dictionary = {}
 ## Each: {"tick": int, "beds": [[bed_k, inlet_k], ...]}. Newest last.
@@ -359,7 +447,7 @@ func _ready() -> void:
 	if _took_over():
 		return
 	if not PLANTS.has(plant_key):
-		_halt("no plant '%s' (calm | trip | quench | wall | hydrogen | h2quench)" % plant_key)
+		_halt("no plant '%s' (calm | trip | quench | wall | hydrogen | h2quench | joined)" % plant_key)
 		return
 	_load(plant_key)
 
@@ -380,6 +468,9 @@ func _load(key: String, fresh: bool = true) -> void:
 	var plant: Dictionary = PLANTS[key]
 	ticks_per_frame = plant["ticks_per_frame"]
 	max_ticks_per_frame = plant["max_ticks_per_frame"]
+	tick_s = plant.get("tick_s", 0.1)
+	sample_ticks = roundi(SAMPLE_S / tick_s)
+	print_ticks = roundi(PRINT_EVERY_S / tick_s)
 
 	var err = JSON.parse_string(running.load_scenario(plant["scenario"])) if fresh else null
 	if err != null:
@@ -401,12 +492,18 @@ func _load(key: String, fresh: bool = true) -> void:
 	gas_mix_id = sim.node_id(plant["gas_mix"]) if plant.has("gas_mix") else -1
 	makeup_id = sim.node_id(plant["makeup_valve"]) if plant.has("makeup_valve") else -1
 	vent_id = sim.node_id(plant["vent_valve"]) if plant.has("vent_valve") else -1
+	feed_from_id = sim.edge_id(plant["feed_from"]) if plant.has("feed_from") else -1
+	divert_id = sim.edge_id(plant["divert"]) if plant.has("divert") else -1
+	charge_id = sim.edge_id(plant["charge"]) if plant.has("charge") else -1
+	product_pipe_id = sim.edge_id(plant["product_pipe"]) if plant.has("product_pipe") else -1
+	recycle_id = sim.edge_id(plant["recycle"]) if plant.has("recycle") else -1
 	var missing := feed_id < 0 or feed_valve_id < 0 or product_id < 0
 	for optional in [
 		["preheater", preheater_id], ["mix", mix_id], ["cooler", cooler_id], ["drum", drum_id],
 		["quench_pipe", quench_pipe_id], ["separator", separator_id], ["compressor", compressor_id],
 		["gas_heater", gas_heater_id], ["gas_cooler", gas_cooler_id], ["gas_mix", gas_mix_id],
-		["makeup_valve", makeup_id], ["vent_valve", vent_id],
+		["makeup_valve", makeup_id], ["vent_valve", vent_id], ["feed_from", feed_from_id], ["divert", divert_id],
+		["charge", charge_id], ["product_pipe", product_pipe_id], ["recycle", recycle_id],
 	]:
 		if plant.has(optional[0]) and int(optional[1]) < 0:
 			missing = true
@@ -475,7 +572,7 @@ func _load(key: String, fresh: bool = true) -> void:
 				pass_in = int(edge["id"])
 		pass_ids.append(pass_id)
 		pass_in_edges.append(pass_in)
-	if separator_id >= 0 and pass_ids.has(-1):
+	if separator_id >= 0 and not _mixed() and pass_ids.has(-1):
 		_halt("this plant names a hydrogen loop, but a bed has no hydrogen pass")
 		return
 	compressor_out_edge = -1
@@ -483,11 +580,12 @@ func _load(key: String, fresh: bool = true) -> void:
 		if compressor_id >= 0 and int(edge["from"]) == compressor_id:
 			compressor_out_edge = int(edge["id"])
 	vgo_index = -1
+	var cracks: String = plant.get("cracks", "vgo")
 	for i in snapshot["slate"].size():
-		if snapshot["slate"][i]["name"] == "vgo":
+		if snapshot["slate"][i]["name"] == cracks:
 			vgo_index = i
 	if vgo_index < 0:
-		_halt("this scenario has no 'vgo' component")
+		_halt("this scenario has no '%s' component" % cracks)
 		return
 
 	started_tick = sim.tick_index()
@@ -534,7 +632,7 @@ func _step(last: bool) -> bool:
 	if Screen.escape_due(started_tick, tick):
 		Screen.to_menu(get_tree())
 		return false
-	if not (auto_run or last or tick % SAMPLE_TICKS == 0):
+	if not (auto_run or last or tick % sample_ticks == 0):
 		return true
 	start = Time.get_ticks_usec()
 	snapshot = JSON.parse_string(sim.snapshot_json())
@@ -542,13 +640,13 @@ func _step(last: bool) -> bool:
 	read_usec_total += spent
 	read_usec_worst = maxi(read_usec_worst, spent)
 	reads_timed += 1
-	if tick % SAMPLE_TICKS == 0:
+	if tick % sample_ticks == 0:
 		_sample(tick)
 	_report_events(tick)
 
 	if not auto_run:
 		return true
-	if tick % PRINT_EVERY == 0:
+	if tick % print_ticks == 0:
 		print(_readout(tick))
 	var timeline: Dictionary = TIMELINES[plant_key]
 	if timeline.has(tick):
@@ -658,6 +756,10 @@ func _input(event: InputEvent) -> void:
 			_load("hydrogen")
 		KEY_6:
 			_load("h2quench")
+		KEY_7:
+			_load("joined")
+		KEY_O:
+			_do("compressor_toggle")
 		KEY_D:
 			_do("vent_toggle")
 		KEY_ENTER, KEY_KP_ENTER:
@@ -764,6 +866,15 @@ func _do(action: String) -> void:
 				"%s %s" % [PLANTS[plant_key]["vent_valve"], "opened (depressuring)" if open else "closed"],
 				{"cmd": "set_valve_opening", "node": int(vent_id), "opening": 1.0 if open else 0.0}
 			)
+		"compressor_toggle", "compressor_off", "compressor_on":
+			if not _mixed():
+				_say("no compressor on a key on this plant (the map stops one)", true)
+				return
+			var on := action == "compressor_on" or (action == "compressor_toggle" and not _compressor_on())
+			_send(
+				"start the compressor" if on else "stop the compressor: no hydrogen back to the oil",
+				{"cmd": "set_compressor_on", "node": int(compressor_id), "on": on}
+			)
 		"firing_up", "firing_down":
 			if preheater_id < 0:
 				_say("this plant has no preheater", true)
@@ -773,6 +884,14 @@ func _do(action: String) -> void:
 		"cooling_up", "cooling_down":
 			if cooler_id < 0:
 				_say("this plant has no product cooler", true)
+				return
+			if _node(cooler_id)["kind"]["type"] == "water_cooler":
+				var more := WATER_STEP_KG_S if action == "cooling_up" else -WATER_STEP_KG_S
+				var water := maxf(0.0, snappedf(float(_node(cooler_id)["kind"]["water_flow"]) + more, WATER_STEP_KG_S))
+				_send(
+					"%s on %.0f kg/s of water" % [PLANTS[plant_key]["cooler"], water],
+					{"cmd": "set_cooling_water_flow", "node": int(cooler_id), "flow": water}
+				)
 				return
 			var step := COOLING_STEP_W if action == "cooling_up" else -COOLING_STEP_W
 			var duty := maxf(0.0, snappedf(_duty_w(cooler_id) + step, COOLING_STEP_W))
@@ -838,6 +957,9 @@ func _do(action: String) -> void:
 
 
 func _set_feed_k(kelvin: float) -> void:
+	if feed_from_id >= 0:
+		_say("the feed here is the crude unit's gas oil: its furnace is on the crude unit's own screen (Enter, the map; Enter, pointing at it)", true)
+		return
 	_send(
 		"%s to %.0f C" % [PLANTS[plant_key]["feed"], kelvin - 273.15],
 		{"cmd": "set_source_temperature", "node": int(feed_id), "temperature": kelvin}
@@ -879,11 +1001,13 @@ func _step_target(loop: Dictionary, sign: float) -> void:
 			_set_target(loop, snappedf(float(setpoint["kg_per_s"]) + sign * FLOW_STEP_KG_S, FLOW_STEP_KG_S))
 		"level":
 			_set_target(loop, snappedf(float(setpoint["m"]) + sign * LEVEL_STEP_M, LEVEL_STEP_M))
+		"pressure":
+			_set_target(loop, snappedf(float(setpoint["pa"]) + sign * PRESSURE_STEP_PA, PRESSURE_STEP_PA))
 		_:
 			_say("%s: no key step for a %s target" % [loop["name"], setpoint["variable"]], true)
 
 
-## Send a loop's target, `value` in the loop's own SI unit (K, kg/s or m).
+## Send a loop's target, `value` in the loop's own SI unit (K, kg/s, m or Pa).
 func _set_target(loop, value: float) -> void:
 	if loop == null:
 		_say("this plant has no such loop", true)
@@ -901,6 +1025,9 @@ func _set_target(loop, value: float) -> void:
 		"level":
 			tagged["m"] = value
 			shown = "%.2f m" % value
+		"pressure":
+			tagged["pa"] = value
+			shown = "%.0f bar" % (value / 1.0e5)
 		_:
 			_say("%s: no target form for a %s loop" % [loop["name"], variable], true)
 			return
@@ -916,6 +1043,8 @@ func _send(what: String, command: Dictionary) -> void:
 	var text := JSON.stringify(command)
 	var err = JSON.parse_string(sim.apply_command(text))
 	if err == null:
+		if PLANTS[plant_key].get("untested", false):
+			what += " — range not measured on this plant"
 		_say(what, false)
 		if auto_run:
 			print("reactor: t=%d  %s  %s" % [sim.tick_index(), what, text])
@@ -989,7 +1118,29 @@ func _residence_s(i: int) -> float:
 	return NAN if value == null else float(value)
 
 
-## The share of bed `i`'s outflow still uncracked feed: the `vgo` mass fraction
+## Whether the plant's hydrogen travels in its oil (M91.6): one gas loop from
+## the separator back to the mix, no pass beside the bed.
+func _mixed() -> bool:
+	return PLANTS[plant_key].get("mixed", false)
+
+
+func _compressor_on() -> bool:
+	return bool(_node(compressor_id)["kind"].get("on", true))
+
+
+## On the joined plant, the share of the cut charged that does not leave bed
+## `i`: flow in less flow out over flow in, each the snapshot's. NAN with next
+## to nothing charged (a check valve shut passes its rounding, not a feed).
+func _cracked(i: int) -> float:
+	if not _solved():
+		return NAN
+	var charged := _flow(charge_id) * float(_edge(charge_id)["stream"]["composition"]["mass_fractions"][vgo_index])
+	if charged < 0.01:
+		return NAN
+	return 1.0 - _flow(bed_out_edges[i]) * _uncracked(i) / charged
+
+
+## The share of bed `i`'s outflow still uncracked feed: that cut's mass fraction
 ## on its outlet edge.
 func _uncracked(i: int) -> float:
 	if not _solved():
@@ -1002,6 +1153,8 @@ func _feed_k() -> float:
 
 
 func _feed_flow() -> float:
+	if charge_id >= 0:
+		return _flow(charge_id)
 	return float(_edge(bed_in_edges[0])["stream"]["mass_flow"]) if _solved() else NAN
 
 
@@ -1037,6 +1190,10 @@ func _bar(pa: float) -> String:
 
 
 func _duty_w(id: int) -> float:
+	if _node(id)["kind"]["type"] == "water_cooler":
+		# What its water took over the last tick, a result; unknown before one.
+		var took = _node(id).get("water_cooler")
+		return NAN if took == null else float(took["duty_w"])
 	return float(_node(id)["kind"]["duty"])
 
 
@@ -1054,8 +1211,10 @@ func _trips() -> Array:
 	return snapshot.get("trips", [])
 
 
+## The plant's loops, less those another screen's unit has (M91.6).
 func _loops() -> Array:
-	return snapshot.get("controls", [])
+	var others: Array = PLANTS[plant_key].get("elsewhere", [])
+	return snapshot.get("controls", []).filter(func(loop): return not loop["name"] in others)
 
 
 func _selected() -> Variant:
@@ -1152,7 +1311,7 @@ func _tank_fraction(id: int) -> float:
 
 
 func _readout(tick: int) -> String:
-	var line := "t=%6d (%5.1f min)  feed=%6.1f C  valve=%3d%%" % [tick, tick / 600.0, _feed_k() - 273.15, roundi(_valve_opening() * 100.0)]
+	var line := "t=%6d (%5.1f min)  feed=%6.1f C  valve=%3d%%" % [tick, tick * tick_s / 60.0, _feed_k() - 273.15, roundi(_valve_opening() * 100.0)]
 	if preheater_id >= 0:
 		line += "  fired=%5.2f MW  preheated=%6.1f C" % [_duty_w(preheater_id) / 1.0e6, _node_k(preheater_id) - 273.15]
 	for i in bed_ids.size():
@@ -1167,6 +1326,11 @@ func _readout(tick: int) -> String:
 			]
 		)
 		line += " wall=%s fire=%6.2f MW" % ["FAILED" if _wall_failed(i) else "intact", _wall_fire_w(i) / 1.0e6]
+	if _mixed():
+		line += (
+			"  | cracked=%6s drum=%4.2f m drawn=%5.2f charged=%5.2f to tank=%5.2f recycle=%5.2f kg/s"
+			% [_pct(_cracked(0)), _drum_level_m(), _flow(feed_from_id), _flow(charge_id), _flow(divert_id), _flow(recycle_id)]
+		)
 	if quench_pipe_id >= 0:
 		line += "  | quench=%5.2f kg/s" % _quench_flow()
 	if separator_id >= 0:
@@ -1174,7 +1338,7 @@ func _readout(tick: int) -> String:
 			"  | loop=%7.2f bar makeup=%3d%% vent=%3d%%"
 			% [_pressure_pa(separator_id) / 1.0e5, roundi(_opening(makeup_id) * 100.0), roundi(_opening(vent_id) * 100.0)]
 		)
-		for i in bed_ids.size():
+		for i in bed_ids.size() if not _mixed() else 0:
 			line += "  %s=%7.2f bar %5.2f kg/s" % [_node(pass_ids[i])["name"], _pressure_pa(pass_ids[i]) / 1.0e5, _flow(pass_in_edges[i])]
 	for i in bed_ids.size():
 		if _wall_failed(i):
@@ -1246,14 +1410,16 @@ func _draw() -> void:
 	_text(
 		Vector2(30, 60),
 		(
-			"t = %d min %02d s    %d tick(s) of 0.1 s per frame%s"
-			% [tick / 600, (tick / 10) % 60, ticks_per_frame, "    PAUSED" if paused else ""]
+			"t = %d min %02d s    %d tick(s) of %.1f s per frame%s"
+			% [int(tick * tick_s) / 60, int(tick * tick_s) % 60, ticks_per_frame, tick_s, "    PAUSED" if paused else ""]
 		),
 		DIM
 	)
 
 	_draw_line()
-	if separator_id >= 0:
+	if _mixed():
+		_draw_mixed_loop()
+	elif separator_id >= 0:
 		_draw_gas_loop()
 	_draw_chart()
 	_draw_trail()
@@ -1264,8 +1430,8 @@ func _draw() -> void:
 		get_viewport_rect().size.x - 60, 15, 2, BAD if message_bad else GOOD
 	)
 	Screen.legend(self, Vector2(30, 768), [
-		"W/S feed temperature   Up/Down feed valve   F/V preheater firing   C/X product cooler   D hydrogen vent   Tab pick loop   A auto/manual   Q/Z loop target",
-		"E emergency stop   R reset trips   P patch holes   M repair wall   T clear charts   Space pause   [ ] speed   start over:  1 calm  2 trip  3 quench  4 wall  5 hydrogen  6 h2 quench",
+		"W/S feed temperature   Up/Down feed valve   F/V preheater firing   C/X product cooler   D hydrogen vent%s   Tab pick loop   A auto/manual   Q/Z loop target" % ("   O compressor" if _mixed() else ""),
+		"E emergency stop   R reset trips   P patch holes   M repair wall   T clear charts   Space pause   [ ] speed   start over:  1 calm  2 trip  3 quench  4 wall  5 hydrogen  6 h2 quench  7 crude unit",
 	], DIM, 14, 22.0)
 	if halted != "":
 		_text(Vector2(30, 90), "HALTED — %s" % halted, BAD)
@@ -1276,6 +1442,8 @@ func _draw() -> void:
 ## drum, the product. The quench returns underneath, from the drum to the mix.
 func _draw_line() -> void:
 	var stations: Array = [["feed", feed_id], ["valve", feed_valve_id]]
+	if _mixed():
+		stations.append(["mix", mix_id])
 	if preheater_id >= 0:
 		stations.append(["preheater", preheater_id])
 	for i in bed_ids.size():
@@ -1286,6 +1454,8 @@ func _draw_line() -> void:
 		stations.append(["cooler", cooler_id])
 	if drum_id >= 0:
 		stations.append(["drum", drum_id])
+	if _mixed():
+		stations.append(["separator", separator_id])
 	stations.append(["product", product_id])
 
 	var step := (LINE_X1 - LINE_X0) / (stations.size() - 1)
@@ -1297,6 +1467,8 @@ func _draw_line() -> void:
 	for s in stations.size():
 		var x := LINE_X0 + step * s
 		match stations[s][0]:
+			"feed" when feed_from_id >= 0:
+				_draw_feed_drum(x)
 			"feed":
 				draw_circle(Vector2(x, LINE_Y), 16.0, _temperature_color(_feed_k()))
 				_label_under(x, LINE_Y + 30, ["feed", _c(_feed_k()), "%.1f kg/s" % _feed_flow() if _solved() else "-- kg/s"])
@@ -1307,6 +1479,7 @@ func _draw_line() -> void:
 				_draw_preheater(x)
 			"mix":
 				mix_x = x
+				gas_mix_x = x
 				draw_circle(Vector2(x, LINE_Y), 7.0, PIPE)
 			"bed":
 				bed_xs[int(stations[s][1])] = x
@@ -1315,17 +1488,24 @@ func _draw_line() -> void:
 				var box := Rect2(x - 22, LINE_Y - 22, 44, 44)
 				draw_rect(box, Color(0.13, 0.20, 0.28))
 				draw_rect(box, LIQUID, false, 2.0)
-				_label_under(x, LINE_Y + 40, ["cooler", "-%.0f MW" % (_duty_w(cooler_id) / 1.0e6)])
+				var cools := ["cooler", "-%s" % _mw(_duty_w(cooler_id))] if _mixed() else ["cooler", "-%.0f MW" % (_duty_w(cooler_id) / 1.0e6)]
+				if _mixed():
+					cools.append("out %s" % _c(_node_k(cooler_id)))
+					cools.append("water %.0f kg/s" % float(_node(cooler_id)["kind"]["water_flow"]))
+				_label_under(x, LINE_Y + 40, cools)
 			"drum":
 				drum_x = x
 				_draw_drum(x)
+			"separator":
+				separator_x = x
+				_draw_separator(x)
 			"product":
 				draw_polygon(
 					PackedVector2Array([Vector2(x - 12, LINE_Y - 14), Vector2(x + 12, LINE_Y), Vector2(x - 12, LINE_Y + 14)]),
 					PackedColorArray([PIPE])
 				)
-				_label_under(x, LINE_Y + 30, ["product"])
-	if mix_x >= 0.0 and drum_x >= 0.0:
+				_label_under(x, LINE_Y + 30, ["product", "%.1f kg/s" % _flow(product_pipe_id) if _solved() else "-- kg/s"] if product_pipe_id >= 0 else ["product"])
+	if mix_x >= 0.0 and drum_x >= 0.0 and quench_pipe_id >= 0:
 		_draw_quench(mix_x, drum_x)
 
 
@@ -1420,10 +1600,90 @@ func _draw_bed(x: float, i: int) -> void:
 			_c(kelvin),
 			"in %s" % _c(_inlet_k(i)),
 			"heat %s" % _mw(_reaction_w(i)),
-			"uncracked %s" % _pct(_uncracked(i)),
+			"cracked %s" % _pct(_cracked(i)) if _mixed() else "uncracked %s" % _pct(_uncracked(i)),
 			"%s in bed" % ("--" if is_nan(_residence_s(i)) else "%.0f s" % _residence_s(i)),
 		]
 	)
+
+
+## The joined plant's feed drum (M91.6): the crude unit's gas oil in over the
+## top, its level, what the charge takes, and the way to the tank it opens when
+## the drum runs high.
+func _draw_feed_drum(x: float) -> void:
+	var rect := Rect2(x - 26, LINE_Y - 45, 52, 90)
+	draw_line(Vector2(x, rect.position.y - 38), Vector2(x, rect.position.y), PIPE, 4.0)
+	draw_rect(rect, BACKGROUND)
+	var fraction := _tank_fraction(feed_id)
+	draw_rect(
+		Rect2(rect.position + Vector2(0, rect.size.y * (1.0 - fraction)), Vector2(rect.size.x, rect.size.y * fraction)),
+		_temperature_color(_feed_k())
+	)
+	draw_rect(rect, SHELL, false, 3.0)
+	var drawn := _flow(feed_from_id)
+	_text(Vector2(x - 30, rect.position.y - 58), "from the crude unit", INK, 13)
+	_text(Vector2(x + 8, rect.position.y - 40), "-- kg/s" if is_nan(drawn) else "%.1f kg/s" % drawn, DIM, 13)
+	_text(Vector2(x + 8, rect.position.y - 24), _c(float(_edge(feed_from_id)["stream"]["temperature"])) if _solved() else "--", DIM, 13)
+	var lines := ["feed drum", "%.2f m" % _drum_level_m(), _c(_feed_k()), "charges %s" % ("--" if is_nan(_feed_flow()) else "%.1f kg/s" % _feed_flow())]
+	_label_under(x, rect.end.y + 18, lines)
+	var spill := _flow(divert_id)
+	if spill > 0.01:
+		draw_polyline(PackedVector2Array([Vector2(rect.position.x, LINE_Y), Vector2(x - 42, LINE_Y), Vector2(x - 42, rect.end.y + 82)]), Screen.WARN, 3.0)
+		_text(Vector2(x - 42, rect.end.y + 98), "%.1f kg/s to its tank, uncracked" % spill, Screen.WARN, 13)
+
+
+## The feed drum's level [m], from its share of the height the snapshot declares.
+func _drum_level_m() -> float:
+	return _tank_fraction(feed_id) * float(_node(feed_id)["kind"]["height"])
+
+
+## The joined plant's separator, on the oil line: its oil's level, its pressure.
+func _draw_separator(x: float) -> void:
+	var rect := Rect2(x - 24, LINE_Y - 45, 48, 90)
+	draw_rect(rect, Color(0.12, 0.17, 0.16))
+	var level := float(_node(separator_id).get("separator_level_m", 0.0))
+	var fraction := clampf(level / float(_node(separator_id)["kind"]["height"]), 0.0, 1.0)
+	draw_rect(
+		Rect2(rect.position + Vector2(0, rect.size.y * (1.0 - fraction)), Vector2(rect.size.x, rect.size.y * fraction)),
+		_temperature_color(_node_k(separator_id))
+	)
+	draw_rect(rect, SHELL, false, 3.0)
+	_label_over(x, rect.position.y - 26, ["separator", _bar(_pressure_pa(separator_id))], HYDROGEN)
+	_label_under(x, rect.end.y + 18, ["oil %.2f m" % level, _c(_node_k(separator_id))])
+
+
+## The joined plant's gas (M91.6): out of the separator's top, the makeup into
+## it and the vent off it, through the compressor and back along the bottom to
+## the mix, where it joins the oil. Every number is a snapshot field.
+func _draw_mixed_loop() -> void:
+	var dim := HYDROGEN.darkened(0.3)
+	var right := separator_x + 44.0
+	draw_polyline(
+		PackedVector2Array([
+			Vector2(separator_x + 24, LINE_Y - 34), Vector2(right, LINE_Y - 34), Vector2(right, GAS_Y), Vector2(gas_mix_x, GAS_Y), Vector2(gas_mix_x, LINE_Y),
+		]),
+		dim, 3.0
+	)
+	draw_circle(Vector2(gas_mix_x, LINE_Y), 7.0, PIPE)
+	_text(Vector2(gas_mix_x + 10, GAS_Y - 40), "hydrogen back", HYDROGEN, 13)
+	_text(Vector2(gas_mix_x + 10, GAS_Y - 24), "%.2f kg/s" % _flow(recycle_id) if _solved() else "-- kg/s", DIM, 13)
+
+	# The vent to the crude unit's flare, and the makeup that holds the pressure.
+	var vent_open := _opening(vent_id)
+	var vent_x := separator_x - 70.0
+	draw_line(Vector2(vent_x, GAS_Y), Vector2(vent_x, GAS_Y + 50), dim, 2.0)
+	_draw_small_valve(Vector2(vent_x, GAS_Y + 26), BAD if vent_open > 0.0 else SHELL)
+	_text(Vector2(vent_x + 14, GAS_Y + 30), "vent %d%%, to the crude unit's flare" % roundi(vent_open * 100.0), BAD if vent_open > 0.0 else DIM, 13)
+	draw_line(Vector2(right, LINE_Y + 150), Vector2(right + 90, LINE_Y + 150), dim, 2.0)
+	_draw_small_valve(Vector2(right + 45, LINE_Y + 150), SHELL)
+	_text(Vector2(right + 12, LINE_Y + 136), "makeup %d%%" % roundi(_opening(makeup_id) * 100.0), DIM, 13)
+
+	var on := _compressor_on()
+	var at := Vector2(separator_x - 190.0, GAS_Y)
+	draw_circle(at, 15.0, Color(0.14, 0.16, 0.18))
+	draw_arc(at, 15.0, 0.0, TAU, 24, SHELL if on else BAD, 3.0)
+	draw_colored_polygon(PackedVector2Array([at + Vector2(7, -9), at + Vector2(-9, 0), at + Vector2(7, 9)]), HYDROGEN if on else DIM)
+	var delivers := _pressure_pa(int(_edge(compressor_out_edge)["to"])) if compressor_out_edge >= 0 else NAN
+	_label_under(at.x, GAS_Y + 32, ["compressor" if on else "compressor OFF", "to %s" % _bar(delivers)])
 
 
 func _vessel_y(rect: Rect2, kelvin: float) -> float:
@@ -1631,7 +1891,7 @@ func _draw_chart() -> void:
 		series.append([bed_points, color, 2.5])
 	Screen.chart(
 		self, rect, "temperature, last 30 minutes (bold: bed, thin: oil entering it)", series, marks,
-		CHART_AXIS, int(samples[-1]["tick"]) if not samples.is_empty() else 0, float(CHART_SAMPLES * SAMPLE_TICKS), ["-30 min", "now"]
+		CHART_AXIS, int(samples[-1]["tick"]) if not samples.is_empty() else 0, float(CHART_SAMPLES * sample_ticks), ["-30 min", "now"]
 	)
 
 
@@ -1721,7 +1981,7 @@ func _draw_panel() -> void:
 			_value_text(loop["setpoint"]), _value_text(loop.get("measurement")), float(loop["output"]) * 100.0
 		]
 		if loop.has("drives"):
-			line += "  -> sets %s" % loops[int(loop["drives"])]["name"]
+			line += "  -> sets %s" % snapshot["controls"][int(loop["drives"])]["name"]
 		_text(Vector2(PANEL_X, y), line, DIM, 13)
 		y += 17
 		if loop.has("quench"):
