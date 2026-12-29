@@ -27,6 +27,8 @@
 //! drops across the trays above fed back (M73.2, §78.9, `fractionate`).
 
 use crate::replay::{try_bisect, Known};
+use std::cell::Cell;
+
 use refinery_core::components::{Composition, Slate};
 use refinery_core::energy::{COOLING_WATER_BOILING, COOLING_WATER_CP, T_REF};
 use refinery_core::error::SimError;
@@ -2140,6 +2142,7 @@ fn stepped_pass(
         gas,
         off_gas: drum_vapour(setup.pass.slate, condenser, state),
         tried: Vec::new(),
+        too_low: Cell::new(false),
     };
     let solved = pressure.top_pressure(&mut trials)?.value();
     let Some(index) = trials.tried.iter().rposition(|(at, _, _, _)| *at == solved) else {
@@ -2318,6 +2321,9 @@ struct ColumnTrials<'s, 'a> {
     /// Each trial: its top pressure [Pa], its step, its balance and, with a
     /// drop, its overhead line.
     tried: Vec<(f64, Separation, Balance, Option<OverheadReading>)>,
+    /// Whether the last trial was refused with its overhead line dropping
+    /// more than its top had (M97.1, docs/DESIGN.md §96).
+    too_low: Cell<bool>,
 }
 
 impl ColumnTrials<'_, '_> {
@@ -2395,6 +2401,7 @@ impl ColumnTrials<'_, '_> {
                     .value();
             let drum = pressure - drop;
             if !drum.is_finite() || drum <= 0.0 {
+                self.too_low.set(drum.is_finite());
                 return Err(SimError::Numerical(format!(
                     "the column's overhead line drops {:.4} bar of its top's {:.4}: its drum                      would stand at no pressure (docs/DESIGN.md §87).",
                     drop / 1.0e5,
@@ -2568,6 +2575,10 @@ impl PressureTrials for ColumnTrials<'_, '_> {
         self.line.and(self.state.pressure_slope)
     }
 
+    fn refused_too_low(&self) -> bool {
+        self.too_low.get()
+    }
+
     fn floor(&mut self) -> Result<Pascal, SimError> {
         let floor = self.setup.thermo.bubble_pressure(
             self.setup.pass.slate,
@@ -2583,6 +2594,7 @@ impl PressureTrials for ColumnTrials<'_, '_> {
     }
 
     fn trial(&mut self, pressure: Pascal) -> Result<PressureBalance, SimError> {
+        self.too_low.set(false);
         let pressure = pressure.value();
         let previous = self.previous;
         let venting = self

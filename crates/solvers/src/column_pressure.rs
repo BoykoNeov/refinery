@@ -114,7 +114,13 @@ fn search(
     let upper = trials.upper().value();
     let tick = trials.tick().value();
     let start = trials.previous().value().clamp(lower, upper);
-    let first = trials.trial(Pascal(start))?;
+    let first = match trials.trial(Pascal(start)) {
+        Ok(first) => first,
+        Err(failed) if trials.refused_too_low() => {
+            return raised(trials, start, upper, failed).map(Pascal)
+        }
+        Err(failed) => return Err(failed),
+    };
     let residual = first.residual.value();
     if accept(residual, first.store.value(), start) {
         return Ok(Pascal(start));
@@ -186,6 +192,85 @@ fn search(
         distance *= 2.0;
     }
 }
+
+/// The tick's top pressure [Pa] where last tick's, `start`, is too low for
+/// the vapour the column now sends up (M97.1, docs/DESIGN.md §96): its
+/// overhead line would drop more than the top has, so that trial has no
+/// balance to read. The liquid on the trays boils less the higher the top
+/// stands, so the pressure is raised, by `RAISE_SHARE` of itself and then
+/// twice as far each time, until the column's step runs. What it reads there
+/// is one end of the bracket; if the condenser copes there, the other end,
+/// where it does not, is looked for by halves between that pressure and the
+/// highest one refused. `failed`, the refusal at `start`, is the answer where
+/// there is none.
+fn raised(
+    trials: &mut dyn PressureTrials,
+    start: f64,
+    upper: f64,
+    failed: SimError,
+) -> Result<f64, SimError> {
+    // The highest pressure known to be too low, and the highest trial whose
+    // condenser falls short of what arrives.
+    let mut too_low = start;
+    let mut short: Option<PressureTrial> = None;
+    let mut distance = (start * RAISE_SHARE).max(PRESSURE_TOLERANCE);
+    let mut pressure = start;
+    let coping = loop {
+        if pressure >= upper {
+            // The most it rises to, as the search's own end; refused there
+            // as well, the column has no pressure that carries its vapour.
+            return match short {
+                Some((at, _)) if at == upper => Ok(upper),
+                _ => Err(failed),
+            };
+        }
+        pressure = (start + distance).min(upper);
+        distance *= 2.0;
+        // A step refused for a reason of its own is passed over: it says
+        // nothing of which side the answer lies on.
+        match trials.trial(Pascal(pressure)) {
+            Ok(trial) if trial.residual.value() == 0.0 => return Ok(pressure),
+            Ok(trial) if trial.residual.value() > 0.0 => break (pressure, trial),
+            Ok(trial) => short = Some((pressure, trial)),
+            Err(_) if trials.refused_too_low() => too_low = pressure,
+            Err(_) => {}
+        }
+    };
+    if let Some(short) = short {
+        return illinois(trials, short, coping);
+    }
+    let (mut low, mut high) = (too_low, coping);
+    // The span of steps refused for a reason of their own, between `low` and
+    // `high`: the halves look below it first, then above it.
+    let mut stalled: Option<(f64, f64)> = None;
+    for _ in 0..MAX_PRESSURE_SOLVES {
+        let end = stalled.map_or(high.0, |(from, _)| from);
+        if end - low <= PRESSURE_TOLERANCE {
+            match stalled.take() {
+                Some((_, to)) => low = to,
+                None => break,
+            }
+            continue;
+        }
+        let middle = 0.5 * (low + end);
+        match trials.trial(Pascal(middle)) {
+            Ok(trial) if trial.residual.value() == 0.0 => return Ok(middle),
+            Ok(trial) if trial.residual.value() > 0.0 => {
+                high = (middle, trial);
+                stalled = None;
+            }
+            Ok(trial) => return illinois(trials, (middle, trial), high),
+            Err(_) if trials.refused_too_low() => low = middle,
+            Err(_) => stalled = Some((middle, stalled.map_or(middle, |(_, to)| to))),
+        }
+    }
+    Err(failed)
+}
+
+/// The first raise of a top pressure too low for its vapour, as a share of
+/// it [-] (M97.1): 180 Pa at 1.8 bar, where the overhead's flow falls by
+/// some tenths of a percent a pascal.
+const RAISE_SHARE: f64 = 1.0e-3;
 
 /// The most trial steps a column's top pressure takes within a tick
 /// (M75.1, docs/DESIGN.md §80.1) before the tick is refused.
@@ -480,5 +565,119 @@ mod tests {
             steep(None),
             "flatter than the store"
         );
+    }
+
+    /// A column whose vapour does not get through its overhead line below
+    /// `carries` [Pa] (M97.1, docs/DESIGN.md §96), its balance a straight
+    /// line above it; between `stalls.0` and `stalls.1` [Pa] its step does
+    /// not converge.
+    struct Choked {
+        carries: f64,
+        root: f64,
+        stalls: (f64, f64),
+        too_low: bool,
+        tried: Vec<f64>,
+    }
+
+    impl PressureTrials for Choked {
+        fn previous(&self) -> Pascal {
+            Pascal(SET)
+        }
+        fn set_pressure(&self) -> Pascal {
+            Pascal(SET)
+        }
+        fn upper(&self) -> Pascal {
+            Pascal(3.52e5)
+        }
+        fn tick(&self) -> Seconds {
+            Seconds(0.1)
+        }
+        fn declared(&self) -> ColumnPressureLevel {
+            ColumnPressureLevel::Controlled
+        }
+        fn floor(&mut self) -> Result<Pascal, SimError> {
+            Ok(Pascal(0.5e5))
+        }
+        fn trial(&mut self, pressure: Pascal) -> Result<PressureBalance, SimError> {
+            let p = pressure.value();
+            self.tried.push(p);
+            self.too_low = p < self.carries;
+            if self.too_low {
+                return Err(SimError::Numerical(format!("too low at {p}")));
+            }
+            if p > self.stalls.0 && p < self.stalls.1 {
+                return Err(SimError::Numerical("a stage did not converge".into()));
+            }
+            Ok(PressureBalance {
+                residual: Watt(STORE * (p - self.root)),
+                store: WattPerPascal(STORE),
+            })
+        }
+        fn refused_too_low(&self) -> bool {
+            self.too_low
+        }
+    }
+
+    fn choked(carries: f64, root: f64, stalls: (f64, f64)) -> Choked {
+        Choked {
+            carries,
+            root,
+            stalls,
+            too_low: false,
+            tried: Vec::new(),
+        }
+    }
+
+    /// **A top too low for its vapour is raised to the balance's root**
+    /// (M97.1, docs/DESIGN.md §96), wherever that lies above the pressure the
+    /// vapour gets through at: just above it (no trial of the raise falls
+    /// between the two), well above it, and either side of a stretch where
+    /// the column's step does not converge; at both levels that search.
+    #[test]
+    fn a_top_too_low_for_its_vapour_is_raised_to_the_root() {
+        let nowhere = (0.0, 0.0);
+        for (carries, root, stalls) in [
+            (SET + 3.0e3, SET + 3.02e3, nowhere),
+            (SET + 3.0e3, SET + 4.0e3, nowhere),
+            (SET + 10.0, SET + 5.0e4, nowhere),
+            (SET + 3.0e3, SET + 4.0e3, (SET + 5.0e3, SET + 9.0e3)),
+            (SET + 3.0e3, SET + 4.6e3, (SET + 2.9e3, SET + 4.5e3)),
+        ] {
+            for model in [
+                &ControlledPressure as &dyn ColumnPressureModel,
+                &CondenserLimitPressure,
+            ] {
+                let mut trials = choked(carries, root, stalls);
+                let p = model.top_pressure(&mut trials).unwrap().value();
+                assert!((p - root).abs() <= PRESSURE_TOLERANCE, "{root}: {p}");
+                assert!(trials.tried.contains(&p), "{p} was never tried");
+                assert!(trials.tried.len() <= 30, "{} trials", trials.tried.len());
+            }
+        }
+    }
+
+    /// Short of capacity all the way, it rises to its ceiling as the search
+    /// does; with no pressure that carries the vapour, or none where the
+    /// balance closes, the tick is refused in the first trial's own words.
+    #[test]
+    fn a_top_too_low_everywhere_is_refused_as_it_was() {
+        let ceiling = 3.52e5;
+        let mut trials = choked(SET + 3.0e3, 9.0e5, (0.0, 0.0));
+        let p = ControlledPressure.top_pressure(&mut trials).unwrap();
+        assert_eq!(p.value(), ceiling);
+        for (carries, root) in [(9.0e5, 9.5e5), (SET + 3.0e3, SET + 1.0e3)] {
+            let mut trials = choked(carries, root, (0.0, 0.0));
+            let e = ControlledPressure.top_pressure(&mut trials).unwrap_err();
+            assert!(e.to_string().contains(&format!("too low at {SET}")), "{e}");
+        }
+    }
+
+    /// Only that refusal raises it: a first trial that fails for another
+    /// reason refuses the tick at once, as before.
+    #[test]
+    fn a_first_trial_that_does_not_converge_still_refuses() {
+        let mut trials = choked(0.0, SET + 4.0e3, (SET - 1.0, SET + 1.0));
+        assert!(ControlledPressure.top_pressure(&mut trials).is_err());
+        assert_eq!(trials.tried, vec![SET]);
     }
 }

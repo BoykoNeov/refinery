@@ -10,8 +10,11 @@
 //!    the latent heat it carries counted; the water back, it shuts by itself;
 //! 4. the same without any make-up gas;
 //! 5. nitrogen left in the drum goes out mixed with the oil's vapour;
-//! 6. the flare's pressure reaches it.
+//! 6. the flare's pressure reaches it;
+//! 7. a crude turned light in one tick, whose vapour the overhead line cannot
+//!    carry at last tick's pressure (M97.1, §96), with and without the vent.
 
+use refinery_core::components::Composition;
 use refinery_core::engine::Engine;
 use refinery_core::error::SimError;
 use refinery_core::graph::{ControlMode, HoldupState};
@@ -589,4 +592,78 @@ fn the_flares_pressure_reaches_the_vent() {
         .unwrap();
     let vent = holdup(&engine).condenser.unwrap().off_gas.unwrap();
     assert_eq!(vent.flare_pressure.value(), 1.1e5);
+}
+
+/// **A crude turned light in one tick runs** (M97.1, docs/DESIGN.md §96): half
+/// of it light naphtha in place of 8 %, so much more vapour within the tick that
+/// at last tick's top the overhead line would drop more than the top has, which
+/// refused the tick. The top rises instead, by about a hundredth of a bar a tick
+/// and no more, the line's drop its friction at the pressure the tick settles
+/// at, and the books close on every tick.
+fn light_at_once(src: &str, solver: &str) {
+    const NAPHTHA: f64 = 0.5;
+    let mut engine = engine(src, solver);
+    let vented = src.contains(OFF_GAS);
+    let rest = run(&mut engine, 20);
+    let of = Books::of(&engine);
+    let node = engine.graph.find_node("crude_source").unwrap();
+    let others = (1.0 - NAPHTHA) / 0.92;
+    let mut crude = vec![NAPHTHA];
+    crude.extend([0.14, 0.16, 0.20, 0.14, 0.28].map(|w| w * others));
+    crude.resize(engine.slate.len(), 0.0);
+    let composition = Composition::from_weights(&crude).unwrap();
+    engine
+        .apply(Command::SetSourceComposition { node, composition })
+        .unwrap();
+    let top = |s: &Snapshot| {
+        let line = condenser(s).overhead.unwrap();
+        line.drum_pressure_pa + line.drop_pa
+    };
+    let mut last = top(&rest);
+    let start = last;
+    let (mut most, mut worst_mass, mut worst_heat) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for _ in 0..100 {
+        let before = state(&engine);
+        let s = run(&mut engine, 1);
+        let (mass, heat) = if vented {
+            books(&of, &engine, &s, &before)
+        } else {
+            of.close(&engine, &before)
+        };
+        worst_mass = worst_mass.max(mass.abs());
+        worst_heat = worst_heat.max(heat.abs());
+        let line = condenser(&s).overhead.unwrap();
+        assert!(line.drum_pressure_pa > 0.0 && line.line_flow_kg_s > 0.0);
+        most = most.max((top(&s) - last).abs());
+        last = top(&s);
+    }
+    println!(
+        "M97.1 {solver}, vent {vented}: top {:.4} to {:.4} bar, at most {most:.0} Pa a tick; \
+         books {worst_mass:.1e} kg/s, {worst_heat:.1e} W",
+        start / 1e5,
+        last / 1e5
+    );
+    assert!(last > start + 5.0e3, "it rises: {start} to {last}");
+    assert!(most < 5.0e3, "{most} Pa in one tick");
+    assert!(worst_mass < 1e-8, "{worst_mass} kg/s");
+    assert!(worst_heat < 20.0, "{worst_heat} W");
+}
+
+#[test]
+fn a_crude_turned_light_at_once_runs_newton() {
+    light_at_once(&with_off_gas(), "newton");
+}
+
+#[test]
+fn a_crude_turned_light_at_once_runs_simple() {
+    light_at_once(&with_off_gas(), "simple");
+}
+
+/// The drum plant as shipped, no vent and no nitrogen: C38's refusal, met on it.
+#[test]
+fn a_crude_turned_light_at_once_runs_without_a_vent() {
+    light_at_once(
+        include_str!("../../../scenarios/crude_unit_overhead.toml"),
+        "newton",
+    );
 }

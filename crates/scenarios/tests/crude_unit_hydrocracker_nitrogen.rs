@@ -3,7 +3,7 @@
 //!
 //! 1. it is `crude_unit_hydrocracker_relief` and the gas, nothing else, and at
 //!    rest the gas is not there;
-//! 2. the fault that stopped that plant (DEFERRED C38): the column in a vacuum,
+//! 2. the fault that stopped that plant until M97.1 (DEFERRED C38): the column in a vacuum,
 //!    its feed restored at once. This one runs through it, and is brought back to
 //!    its set by the operator's own keys.
 
@@ -191,18 +191,24 @@ fn slow_the_plant_runs_through_the_vacuum_fault_simple() {
     through_it("simple");
 }
 
-/// The same fault without the gas: the column is pulled to a fifth of a bar, and
-/// the feed's return stops the plant (C38).
+/// The same fault without the gas: the column is pulled to a fifth of a bar.
+/// The feed's return stopped the plant there (C38) until M97.1 (docs/DESIGN.md
+/// §96); it runs now, but only the operator's keys take the column out of the
+/// vacuum, which the gas keeps it from.
 #[test]
-fn slow_without_the_gas_the_vacuum_stops_the_plant() {
+fn slow_without_the_gas_the_column_is_left_in_a_vacuum() {
     let mut engine = plant(WITHOUT, "newton");
     into_the_cold(&mut engine);
     let s = run(&mut engine, 15 * MINUTE);
     let lowest = drum_bar(&s);
     feed(&mut engine, 1.0);
-    let stopped = (0..MINUTE).find_map(|_| engine.tick().err());
-    println!("M94 without: {lowest:.3} bar, then {stopped:?}");
+    let fed = drum_bar(&run(&mut engine, 5 * MINUTE));
+    water(&mut engine, 35.0);
+    mode(&mut engine, "column_pressure", ControlMode::Auto);
+    mode(&mut engine, "outlet_temperature", ControlMode::Auto);
+    let back = drum_bar(&run(&mut engine, 5 * MINUTE));
+    println!("M94 without: {lowest:.3} bar, fed again {fed:.3}, put back {back:.4}");
     assert!(lowest < 0.3, "{lowest}");
-    let why = stopped.expect("it stops").to_string();
-    assert!(why.contains("would stand at no pressure"), "{why}");
+    assert!(fed < 0.5, "{fed}");
+    assert!((back - 1.23).abs() < 0.01, "{back}");
 }

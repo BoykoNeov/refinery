@@ -12,6 +12,18 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M97 is CLOSED (2026-12-29): a crude turned light at once no longer stops the plant (DESIGN
+§96), the user's choice after M96.**
+- **The engine**: where last tick's top pressure is too low for the vapour the column now sends
+  up, the search raises it within the tick, where the tick was refused before. No new key; 86
+  shipped plants byte-identical on both solvers.
+- **What it does**: 2.5 and 3 % of light gas in one tick run, the drum peaking at 1.28 bar and
+  back on its vent's 1.25. From 3.5 % the supply refuses the crude by name, it would be boiling.
+- **Also closed by it**: the feed put back at once into a deep vacuum (C38's overhead-line stop,
+  walk 35). Without nitrogen the plant now runs through that, but stays in the vacuum until the
+  operator puts the water and the loops back.
+- **Left open**: C38's trays that do not settle; C47, C49, C50, C51, C45, C37.
+
 **M96 is CLOSED (2026-12-29): the drum's vent on a pressure controller (DESIGN §95), the
 user's choice after M95.**
 - **The engine**: `off_gas.vent` may be a plain `valve` driven by a loop on the column's

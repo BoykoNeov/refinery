@@ -36346,3 +36346,67 @@ controller's law worked by hand within 1e-9, the flow by hand within 1e-6 kg/s, 
 1e-8 kg/s and 20 W; a new target met; a hand on the valve; the water back) and
 `crude_unit_hydrocracker_vent_control.rs`. Mutations: eight, all caught (the position never
 copied, the opening ignored, the outlet pipe's friction, and each refusal dropped).
+
+## 96. A crude turned light in one tick (M97.1, 2026-12-29)
+
+Ledger C48: 2.5 % or more of light gas appearing in the crude within one tick stopped the joined
+plant, "the column's overhead line drops 1.9524 bar of its top's 1.7998: its drum would stand at
+no pressure".
+
+**The cause was the search, not the physics.** The tick's top pressure is searched for from last
+tick's (§80.2), and each trial settles the drum below it by the overhead line's drop (§87.1).
+Traced on that tick, the vapour the column sends up against the top it is tried at:
+
+| top tried | overhead vapour | drum |
+|---|---|---|
+| 1.800 bar, last tick's | 211 kg/s (114 the tick before) | none: the line would drop 1.95 bar |
+| 1.890 bar | none | at the top's pressure |
+
+The liquid on the trays boils less the higher the top stands, so the tick has an answer, inside
+0.09 bar of where it started. The search never looked: a trial that fails after the first is passed
+over (§80.7), but a first trial that fails refused the tick.
+
+**What changed.** `PressureTrials::refused_too_low` says that a trial was refused for this one
+reason. Where the first trial is, `column_pressure::raised` lifts the top, by a thousandth of
+itself and then twice as far each time, until the column's step runs. That is one end of the
+bracket; the other, a pressure whose condenser falls short of what arrives, is met on the way up
+or found by halves below it, and the search ends as it always did. The answer meets the same
+balance to the same tolerance. With no such pressure up to the ceiling, the tick is refused in the
+first trial's words.
+
+The refusal is read as "higher" though it is one guess at the drum that failed, not all of them.
+On the traced tick a drum does exist at 1.800 bar, at about 0.1: a line taking nine tenths of the
+top's pressure, 196 kg/s through it, far more than the condenser takes, so its balance too says
+higher.
+
+**Nothing that ran before moves**: the new path starts only where the tick was refused. 86 shipped
+plants byte-identical on both solvers.
+
+**What it does**, the light gas in one tick on `crude_unit_hydrocracker_vent_control`:
+
+| light gas at once | drum's peak | off-gas at its most | |
+|---|---|---|---|
+| 2 % | 1.25 bar | 4.3 kg/s | ran before |
+| 2.5 % | 1.27 | 6.9 | stopped before |
+| 3 % | 1.28 | 10.1 | stopped before |
+| 3.5 % and more | | | the supply refuses it: it would be boiling at its 40 bar (B46) |
+
+After 3 % at once the drum is back on the vent's 1.25 bar, 5.5 kg/s going to the flare; the relief
+valve stays shut. At half the feed all three run too.
+
+**The same stop from the other side** (C38). A column in a deep vacuum whose feed comes back at
+once was refused in the same words. It runs now: on `crude_unit_hydrocracker_relief`, the drum at
+0.227 bar, the feed put back leaves it in the vacuum (0.37 bar five minutes on), and the water and
+the loops put back bring it to 1.23 in five more. Walk 35 of §88.7 runs to its end. So the
+nitrogen (§92) no longer keeps the plant from stopping there; it keeps the column out of a vacuum
+no real one is built for. C38's other refusal, tray drops that do not settle (§86.3), is untouched.
+
+Tests: `column_pressure.rs`'s own (the root just above, well above and either side of a stretch
+where the step does not converge; the ceiling; no pressure at all; a first trial that fails for
+another reason), `column_off_gas.rs` (the drum plant, half its crude light naphtha at once, with the
+vent on both solvers and as shipped: a hundred ticks, the
+first eight traced and each raised this way, the top moving at most 1 366 Pa a tick, the books within 1e-8 kg/s and 20 W),
+`crude_unit_hydrocracker_vent_control.rs` (3 % at once, both solvers) and
+`crude_unit_hydrocracker_nitrogen.rs` (the vacuum without the gas; it asserted the stop until now).
+Mutations: seven, all caught; one survived at first, the stretch above a stall never looked at, and
+a case was added for it.

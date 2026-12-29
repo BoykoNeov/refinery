@@ -67,7 +67,7 @@ fn light(engine: &Engine) -> usize {
 }
 
 /// The crude with `share` of its mass light gas.
-fn crude(engine: &mut Engine, share: f64) {
+pub(crate) fn crude(engine: &mut Engine, share: f64) {
     let s = engine.snapshot();
     let source = node(&s, "crude_source");
     let NodeKind::Source { composition, .. } = &source.kind else {

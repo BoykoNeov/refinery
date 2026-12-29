@@ -1156,6 +1156,14 @@ pub trait PressureTrials {
     fn slope_hint(&self) -> Option<WattPerPascal> {
         None
     }
+    /// Whether the last trial was refused because its top stood too low to
+    /// push the vapour it sent up through the overhead line (M97.1,
+    /// docs/DESIGN.md §96): the tick's pressure, if it has one, is higher.
+    /// `false` (the default) after any other refusal and after a trial that
+    /// ran.
+    fn refused_too_low(&self) -> bool {
+        false
+    }
 }
 
 /// How a column that declares its condenser finds its top pressure each

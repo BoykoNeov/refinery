@@ -12313,3 +12313,10 @@ The user's choice after M95 (ledger C47): the vent holds a pressure the operator
 - [x] **M96.1** `off_gas.vent` may be a `valve` on a loop of the column's pressure (DESIGN §95),
   on the new `crude_unit_hydrocracker_vent_control.toml`; both screens draw it, the target on
   `,` and `.`. C47's controller half closed; C50 opened.
+
+## M97 — a crude turned light at once
+
+Ledger C48, the user's choice after M96.
+
+- [x] **M97.1** the column's pressure search raises a top too low for its vapour within the tick
+  (DESIGN §96). C48 closed, and C38's overhead-line refusal with it.
