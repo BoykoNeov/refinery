@@ -2289,6 +2289,9 @@ impl Engine {
         //    before anything is solved. See `run_control_loops` for why this is
         //    an ordering decision and not a convenience.
         self.run_control_loops(dt)?;
+        // A drum's vent on a control valve stands where they left it (M96.1,
+        // docs/DESIGN.md §95).
+        self.graph.position_drum_vents();
 
         // 1. Quasi-steady hydraulic solve, and the zero-volume states its flows
         //    resolve (`solve_tick`). `mut` because step 2b′ writes prescribed

@@ -12,6 +12,24 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M96 is CLOSED (2026-12-29): the drum's vent on a pressure controller (DESIGN §95), the
+user's choice after M95.**
+- **The engine**: `off_gas.vent` may be a plain `valve` driven by a loop on the column's
+  pressure; no new key. 85 shipped plants byte-identical on both solvers.
+- **The plant**: `crude_unit_hydrocracker_vent_control`, M95's joined plant with that valve and
+  its loop, nothing else changed.
+- **What it does**: the drum stands on the target you set, 1.250 bar where the spring vent
+  stood anywhere from 1.26 to 1.30, and a sudden hot day lifts it to 1.278 in place of 1.320.
+  A higher target flares less: at 2 % of light gas, 3.8 kg/s at 1.25 bar and 2.5 at 1.60.
+  144 of 148 cases of the key range ran; M95's plant stops at the same tick on the other four.
+- **The screens**: both draw this plant now; on the column screen `,` and `.` move the target.
+- **Found**: the pipe behind a vent valve booked its friction as heat; the tests' heat balance
+  showed it before any plant shipped with it.
+- **Left open**: no plant can vent at rest (C47); the vent lifts a little before its target
+  (C50); one random walk stops on densities that do not settle (C51); C48, C49, C45, C37.
+
+---
+
 **M95 is CLOSED (2026-12-28): a crude with light gas in it, and a reflux drum that lets
 vapour go (DESIGN §93, §94), the user's choices after M94.**
 - **The study** (M95.0): light gas is propane and butane, which mostly dissolve, so it cannot be

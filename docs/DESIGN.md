@@ -36252,3 +36252,97 @@ survived at first (the condenser read as a total one, the heat its uncondensed v
 nitrogen left out of the mixture the valve passes), and two checks were added for them: the
 condenser's capacity by hand on a condensing curve worked out in the test, to 1e-6 (measured
 6e-13; a total condenser's is 0.4 % off), and the mixed stream's flow by hand.
+
+## 95. The drum's vent on a pressure controller (M96.1, 2026-12-29)
+
+The user's choice after §94, its first limit (ledger C47): M95's vent is a spring valve, so the
+drum stands wherever in its 0.1 bar band the flow asks for. A refinery's drum vent is on a
+pressure controller, and the operator sets the pressure.
+
+**What is declared.** `off_gas = { vent }` may name a plain `valve` in place of a
+`relief_valve`. A `[[controls]]` loop on the column's pressure drives it, an ordinary loop:
+its target moves by `set_setpoint`, and in MANUAL the valve is moved by hand. No new key.
+Refused by name: a valve no loop drives; a loop that measures anything but that column's
+pressure; a target not above the column's own; a valve or a loop that starts open (the first
+tick still sizes the condenser on all its overhead condensed); such a vent under `make_up_gas`
+alone, since a control valve would let the oil's vapour go too.
+
+**The model.** §94's, but for the opening: `VentOpening::Positioned`, the valve's own, copied
+to the column once a tick after the trips and the loops (`position_drum_vents`). A loop that
+moves the valve in tick n reads the drum as tick n−1 left it, and the flow follows in tick
+n+1: two ticks round the loop, 1 s here.
+
+**Two loops on one pressure.** The condenser's loop
+holds 1.23 bar by flooding tubes; the vent's stands shut at 1.25. When the condenser has all
+its tubes and the drum still climbs, the first stands on its stop and the second has the
+pressure; when the vapour is gone it goes back the same way. Nothing arbitrates; the two
+targets' distance does.
+
+**The plant**: `crude_unit_hydrocracker_vent_control.toml`, a new file: `_offgas` (§94) with
+the vent a `valve` and the loop, its last, so the other loops keep their numbers. A test holds
+the two files to that. Both screens' joined plant is this one now.
+
+**The tuning** (`m96_1/probe.rs`): one story of half an hour, 2 % of light gas in, a day 10 K
+hotter at once, back, ordinary crude again, a tenth of the cooling water, back.
+
+| gain, integral time | the drum's peak on the hot day | after the gas comes in, the drum's range |
+|---|---|---|
+| the spring vent (§94) | 1.320 bar | settles at 1.290 |
+| 2 per bar, 30 s | 1.324 | 1.236–1.305 |
+| 4, 30 s | 1.307 | 1.243–1.279 |
+| 8, 30 s | 1.291 | 1.247–1.264 |
+| 8, 10 s | 1.288 | 1.249–1.259 |
+| **16, 30 s** | **1.278** | **1.249–1.256** |
+
+None rings (the largest tick-to-tick reversal 46 Pa, at 16, as a tenth of the water comes back).
+
+**What it does.** On its target to 0.0001 bar. The target is the operator's trade, read after
+40 minutes (`m96_1/targets.rs`), off-gas in kg/s and the light gas's share of it:
+
+| light gas in the crude | held at 1.25 bar | 1.30 | 1.40 | 1.60 |
+|---|---|---|---|---|
+| 1 % | 1.86, 34 % | 1.65, 36 % | 1.29, 40 % | 0.73, 47 % |
+| 2 % | 3.84, 42 % | 3.61, 43 % | 3.20, 46 % | 2.54, 52 % |
+| 3 % | 5.56, 47 % | 5.32, 48 % | 4.89, 51 % | 4.16, 55 % |
+
+At 2 %, 1.25 to 1.60 bar nearly halves the naphtha flared, 2.2 to 1.2 kg/s; the top of the
+column goes from 1.77 to 2.05 bar with it. The naphtha product does not grow (20.6 to 20.4):
+at the higher pressure what is kept leaves in the draws below.
+
+**It opens a little early.** A PI controller standing on its stop with this anti-windup (§10:
+its memory is whatever gives the stop at the error it stands at) answers a pressure that RISES,
+not one that is over the target. So the vent lifts off its seat while the drum is still under
+1.25 bar, and shuts again as the memory runs down: on the first ticks a few grams, on ordinary
+crude's upsets (water at 5 °C at once, the condenser
+put back to AUTO out of a vacuum) 5 to 94 kg each, the drum never past 1.25 bar. Real controllers do this too. A
+memory held inside the output's range would wait for the target; it would change every PI loop
+on every plant, so it is ledger C50.
+
+**One fault found on the way.** The pipe leaving a control valve was not on the list of pipes
+whose flow is prescribed (`is_draw_line_edge`), so the vent's outlet booked its own friction
+twice over, 440 W on the fixture. The tests' heat balance showed it. No shipped plant had such
+a pipe: 85 byte-identical on both solvers before and after.
+
+**The key range** (`m96_1/range.rs`, `m96_1/results.txt`): 148 cases on the
+key bridge: the vent's target and mode with light gas in the crude and an upset on top, targets
+under the condenser's own (1.10 and 1.20 bar: the vent then takes the pressure for good, the
+plant runs), the column's corners, the vacuum cases, §94's light-gas cases, 48 half-hour random
+walks, 24 of them moving the target. 144 ran. The four stops are all walks, and M95's plant
+stops at the same tick on each: three on the effluent cooler left at 50 kg/s of water (walks
+301, 311, 323, §94's stop), and one new, walk 315 (ledger C51), the densities of the
+zero-volume nodes not settling within a tick. The condenser's water stopped altogether is past
+the vent: the drum reaches 3.2–3.6 bar and the relief valve opens at full feed, as before.
+
+**What it is not.** The condenser is still sized as a total one at rest, so no plant can vent on
+its calm day (C47, what is left of it). The stops on a crude turned light in one jump (C48) and
+on a feed drum run dry (C49) are as they were.
+
+**The screen**: `,` and `.` move the vent's target, 1.25 to 1.60 bar by 0.05; the panel says
+what the vent holds, or that it is in MANUAL. The map takes the valve by hand (M80).
+
+Tests: `column_vent_control.rs` (the drum plant with the loop inline: refusals; shut at rest;
+on a fifth of the cooling water, both solvers, every tick the valve's position by the
+controller's law worked by hand within 1e-9, the flow by hand within 1e-6 kg/s, the books within
+1e-8 kg/s and 20 W; a new target met; a hand on the valve; the water back) and
+`crude_unit_hydrocracker_vent_control.rs`. Mutations: eight, all caught (the position never
+copied, the opening ignored, the outlet pipe's friction, and each refusal dropped).

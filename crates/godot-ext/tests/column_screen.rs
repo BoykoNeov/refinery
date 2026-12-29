@@ -1712,11 +1712,12 @@ fn slow_the_overhead_plant_timeline() {
 /// back at 1 440, which the feed furnace's loop keeps from the bed; at 2 640
 /// the feed halved and the reboiler turned down, and the reactor's charge
 /// halves with the gas oil behind the drum; all of it back at 5 040, and at
-/// 6 240 the crude turns light, 2 % of it gas (M95.1, §94): the drum's vent opens.
+/// 6 240 the crude turns light, 2 % of it gas (M95.1, §94): the drum's vent opens and
+/// its loop holds the drum at 1.25 bar, then at 1.40 from 7 440 (M96, §95).
 #[test]
 fn slow_the_joined_plant_timeline() {
     let mut screen = Screen::load(
-        "crude_unit_hydrocracker_offgas.toml",
+        "crude_unit_hydrocracker_vent_control.toml",
         "furnace",
         "transfer_line",
         &[
@@ -1798,5 +1799,14 @@ fn slow_the_joined_plant_timeline() {
     screen.run_to(7440);
     let (off_gas, drum) = vent(&screen);
     println!("JOINED light crude: {off_gas} kg/s of off-gas, drum {drum} bar");
-    assert!(off_gas > 2.0 && drum < 1.35, "{off_gas} {drum}");
+    assert!(off_gas > 2.0, "{off_gas}");
+    assert!((drum - 1.25).abs() < 0.005, "{drum}");
+    screen.send(
+        r#"{"cmd":"set_setpoint","loop_id":9,"value":{"pa":140000.0,"variable":"pressure"}}"#,
+    );
+    screen.run_to(8640);
+    let (less, higher) = vent(&screen);
+    println!("JOINED vent at 1.40: {less} kg/s of off-gas, drum {higher} bar");
+    assert!((higher - 1.40).abs() < 0.005, "{higher}");
+    assert!(less < off_gas, "{less} {off_gas}");
 }

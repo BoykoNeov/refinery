@@ -87,7 +87,7 @@
 #               meets in the overhead line and the condenser; less vapour and
 #               the gap closes. The pressure plant's keys.
 #
-#   joined      scenarios/crude_unit_hydrocracker_offgas.toml — the drum plant
+#   joined      scenarios/crude_unit_hydrocracker_vent_control.toml — the drum plant
 #               feeding a hydrocracker (M91.6, §88.6): its gas oil goes to the
 #               reactor's feed drum, its reactor to the same flare. The drum
 #               plant's keys, and beside the gas oil what the reactor does with
@@ -95,10 +95,11 @@
 #               plant (Enter, the map, Enter pointing at the unit). The keys'
 #               range is the drum plant's, measured again here (M91.7, §88.7).
 #               Nitrogen holds its overhead out of a vacuum (M94, §92): M, then
-#               L to 5 °C water. Its vent opens once the drum is past 1.25 bar
-#               and takes the drum's own vapour, any nitrogen with it, to the
-#               flare (M95.1, §94): N puts light gas into the crude, B takes it
-#               out again.
+#               L to 5 °C water. Its vent takes the drum's own vapour, any
+#               nitrogen with it, to the flare (M95.1, §94): N puts light gas
+#               into the crude, B takes it out again. The vent is on a pressure
+#               loop of its own (M96, §95), which holds the drum at 1.25 bar
+#               when the condenser cannot; . and , move that target.
 #
 # Same rule as every screen: this script computes nothing physical. Every
 # number it draws is a snapshot field — the stage temperatures and vapour, the
@@ -547,7 +548,7 @@ const PLANTS := {
 	},
 	"joined":
 	{
-		"scenario": "res://scenarios/crude_unit_hydrocracker_offgas.toml",
+		"scenario": "res://scenarios/crude_unit_hydrocracker_vent_control.toml",
 		"title": "The drum plant feeding a hydrocracker: push the crude unit and see what reaches the reactor",
 		"furnace": "furnace",
 		"feed_pipe": "transfer_line",
@@ -578,6 +579,9 @@ const PLANTS := {
 		"crude": "crude_source",
 		"vent_pipe": "drum_vent_flare_line",
 		"light_gas_pct": [0.0, 3.0],
+		# The vent's own loop and its target [bar] on . and , (M96, §95).
+		"vent_loop": "drum_vent_pressure",
+		"vent_bar": [1.25, 1.6],
 		# The drum plant's keys and box, measured again with the reactor on its
 		# gas oil (M91.7, §88.7).
 		# Ticks of 0.5 s here, 0.1 s on the other crude units.
@@ -600,7 +604,7 @@ const PLANTS := {
 		"loop_flow": [0.0, 2.0],
 		"loop_return_k": [-60.0, 60.0],
 		"reboiler_mw": [0.0, 215.0],
-		"range_ref": "§87.4, §88.7, §94",
+		"range_ref": "§87.4, §88.7, §95",
 	},
 }
 
@@ -816,14 +820,16 @@ const AUTO_OVERHEAD := {
 ## reboiler turned down with it, as the drum plant's story does: the gas oil
 ## and the charge halve, and the oil stays longer in the bed. All of it back at
 ## 42 min; at 52 min the crude turns light, 2 % of it gas, and the reflux drum's
-## vent opens (M95.1, §94).
+## vent opens (M95.1, §94) and its loop holds the drum at 1.25 bar (M96, §95);
+## at 62 min that target goes up to 1.40.
 const AUTO_JOINED := {
 	240: ["outlet_c_375"],
 	1440: ["outlet_c_355"],
 	2640: ["feed_share_0.5", "reboiler_mw_72.5"],
 	5040: ["feed_share_1.0", "reboiler_mw_86.7"],
 	6240: ["light_gas_2.0"],
-	7440: ["quit"],
+	7440: ["vent_bar_1.4"],
+	8640: ["quit"],
 }
 ## The reboiler key pressed every `[2]` ticks from `[0]` to `[1]` on a timeline.
 const WALKS := {"cold": [510, 2390, 10]}
@@ -847,7 +853,7 @@ const AUTO_SHOT_TICKS := {
 	"pumps_lifted": [6000, 13200, 17400],
 	"pressure": [2400, 4800, 7800, 12000, 26400],
 	"overhead": [2400, 4800, 7800, 16200],
-	"joined": [200, 1400, 5000, 7400],
+	"joined": [200, 1400, 5000, 7400, 8600],
 }
 const PRINT_EVERY := 300
 
@@ -873,6 +879,8 @@ const FEED_STEP := 0.1
 const OUTLET_STEP_K := 5.0
 ## The light gas in the crude [mass %] a press adds or takes (M95.1).
 const LIGHT_GAS_STEP := 0.5
+## The vent's target [bar] a press moves (M96).
+const VENT_STEP_BAR := 0.05
 
 ## The one running plant (M84, demo/running.gd), and its simulator.
 @onready var running: Node = Screen.running(get_tree())
@@ -1167,6 +1175,10 @@ func _input(event: InputEvent) -> void:
 			_do("crude_lighter")
 		KEY_B:
 			_do("crude_heavier")
+		KEY_PERIOD:
+			_do("vent_higher")
+		KEY_COMMA:
+			_do("vent_lower")
 		KEY_M:
 			_do("pressure_auto" if _loop_manual("pressure_loop") else "pressure_manual")
 		KEY_H:
@@ -1248,6 +1260,9 @@ func _do(action: String) -> void:
 		return
 	if action.begins_with("light_gas_"):
 		_set_light_gas(float(action.substr(10)))
+		return
+	if action.begins_with("vent_bar_"):
+		_set_vent_bar(float(action.substr(9)))
 		return
 	if action.begins_with("feed_share_"):
 		_set_feed_share(float(action.substr(11)))
@@ -1408,6 +1423,10 @@ func _do(action: String) -> void:
 			_set_feed_share(snappedf(_feed_share() + (FEED_STEP if action == "feed_up" else -FEED_STEP), FEED_STEP))
 		"crude_lighter", "crude_heavier":
 			_set_light_gas(snappedf(_light_gas_pct() + (LIGHT_GAS_STEP if action == "crude_lighter" else -LIGHT_GAS_STEP), LIGHT_GAS_STEP))
+		"vent_higher", "vent_lower":
+			var vent := _loop("vent_loop")
+			var target := float(vent["setpoint"]["pa"]) / 1.0e5 if not vent.is_empty() else 0.0
+			_set_vent_bar(snappedf(target + (VENT_STEP_BAR if action == "vent_higher" else -VENT_STEP_BAR), VENT_STEP_BAR))
 		"pressure_manual", "pressure_auto":
 			_set_loop_mode("pressure_loop", "manual" if action == "pressure_manual" else "auto")
 		"outlet_manual", "outlet_auto":
@@ -1544,6 +1563,23 @@ func _set_feed_share(share: float) -> void:
 	_send(
 		"the feed to %.0f %% (%.1f kg/s): its loop moves the feed valve" % [held * 100.0, held * design_charge],
 		{"cmd": "set_setpoint", "loop_id": int(charge["id"]), "value": {"variable": "flow", "kg_per_s": held * design_charge}}
+	)
+
+
+## The pressure the drum's vent holds when the condenser cannot (M96, §95).
+func _set_vent_bar(bar: float) -> void:
+	var vent := _loop("vent_loop")
+	if vent.is_empty():
+		_say("this plant's drum has no vent on a pressure loop", true)
+		return
+	var limits: Array = PLANTS[plant_key]["vent_bar"]
+	var held := clampf(bar, limits[0], limits[1])
+	if not is_equal_approx(held, bar) and is_equal_approx(held, float(vent["setpoint"]["pa"]) / 1.0e5):
+		_hold("the vent's target", "%.2f bar" % held)
+		return
+	_send(
+		"the vent's loop to hold the drum at %.2f bar once the condenser cannot" % held,
+		{"cmd": "set_setpoint", "loop_id": int(vent["id"]), "value": {"variable": "pressure", "pa": roundf(held * 1.0e5)}}
 	)
 
 
@@ -2524,7 +2560,7 @@ func _draw() -> void:
 	if PLANTS[plant_key].has("pressure_loop"):
 		keys = "Up/Down furnace  O/L U/J water  A/Z feed  M H loops  W/S reflux  E/D R/F loops  T/G Y reboiler  C X V  Space [ ]"
 		if crude_id >= 0:
-			keys = keys.replace("A/Z feed", "A/Z feed  N/B light gas")
+			keys = keys.replace("A/Z feed", "A/Z feed  N/B light gas  , . vent target")
 	elif PLANTS[plant_key].has("overhead"):
 		keys = "Up/Down furnace   W/S reflux   E/D loops' flow   R/F loops' return   T/G reboiler   Y free it   C cooling   X total reflux   V drain   Space pause   [ ] speed"
 	elif not pump_ids.is_empty():
@@ -2721,6 +2757,12 @@ func _draw_overhead_panel(y: float) -> float:
 		out = "relief %.0f %% open, %.1f kg/s   off-gas vent %.0f %%, %.1f kg/s" % [
 			float(relief.get("opening", 0.0)) * 100.0, venting, float(off["opening"]) * 100.0, off_kg_s
 		]
+		var vent := _loop("vent_loop")
+		if not vent.is_empty():
+			out = "relief %.0f %%, %.1f kg/s   vent %.0f %%, %.1f kg/s, holds %s" % [
+				float(relief.get("opening", 0.0)) * 100.0, venting, float(off["opening"]) * 100.0, off_kg_s,
+				"nothing: MANUAL" if _loop_manual("vent_loop") else "%.2f bar" % (float(vent["setpoint"]["pa"]) / 1.0e5)
+			]
 	_text(Vector2(PANEL_X, y), out, BAD if venting > 0.0 else (WARN if off_kg_s > 0.0 else INK), 14)
 	y += 18
 	var flooded := float(ran.get("flooded_share", 0.0))

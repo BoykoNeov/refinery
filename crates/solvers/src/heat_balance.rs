@@ -1974,11 +1974,14 @@ impl OverheadGas {
         );
         let vent = flow(
             &declared.vent,
-            crate::elements::relief_opening(
-                drum,
-                declared.vent_set.value(),
-                declared.vent_accumulation.value(),
-            ),
+            // Without a spring the drum's off-gas says what leaves (§95).
+            declared.spring.map_or(0.0, |spring| {
+                crate::elements::relief_opening(
+                    drum,
+                    spring.vent_set.value(),
+                    spring.vent_accumulation.value(),
+                )
+            }),
             drum,
             declared.flare_pressure.value(),
         )

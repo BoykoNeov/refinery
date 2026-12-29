@@ -1029,7 +1029,9 @@ pub struct CondenserDef {
 /// `relief_valve` with one pipe into it from the column and one out of it to
 /// the flare, set above the column's own pressure, `x_t` declared. A drum has
 /// one vent: beside `make_up_gas` it is the valve that names, which then
-/// carries the gas and the oil's vapour mixed. **`deny_unknown_fields`**.
+/// carries the gas and the oil's vapour mixed. Or a `valve`, shut at load, that
+/// a [[controls]] loop on the column's pressure drives (M96.1, §95), its
+/// setpoint above the column's own pressure. **`deny_unknown_fields`**.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OffGasDef {

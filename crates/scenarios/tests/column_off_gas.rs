@@ -23,9 +23,9 @@ use crate::column_empty::{engine_of, holdup, refused, run, state, Books, FLARE_P
 use crate::column_make_up_gas::{condenser, drum, operate, pipe, smooth, with_gas};
 use crate::product_pumps::on_solver;
 
-const VENT: &str = "drum_vent_flare_line";
+pub(crate) const VENT: &str = "drum_vent_flare_line";
 const SET: f64 = 1.23e5;
-const VENT_SET: f64 = 1.25e5;
+pub(crate) const VENT_SET: f64 = 1.25e5;
 const BAND: f64 = 0.10e5;
 const KV: f64 = 1500.0;
 const P_ATM: f64 = 101_325.0;
@@ -39,11 +39,11 @@ const DT: f64 = 0.1;
 const WATER_CP: f64 = 4186.0;
 
 const BOTH: &str = "make_up_gas = { supply = \"nitrogen_check\", vent = \"drum_vent\" }";
-const OFF_GAS: &str = "off_gas = { vent = \"drum_vent\" }";
-const SMALL: &str = "[nodes.drum_vent]\ntype = \"relief_valve\"\nkv = 100.0";
+pub(crate) const OFF_GAS: &str = "off_gas = { vent = \"drum_vent\" }";
+pub(crate) const SMALL: &str = "[nodes.drum_vent]\ntype = \"relief_valve\"\nkv = 100.0";
 
 /// M94's fixture, its vent large enough for the vapour and carrying it.
-fn with_off_gas() -> String {
+pub(crate) fn with_off_gas() -> String {
     let src = with_gas();
     assert_eq!(
         (src.matches(BOTH).count(), src.matches(SMALL).count()),
@@ -54,7 +54,7 @@ fn with_off_gas() -> String {
 }
 
 /// The vent and its two pipes alone: no nitrogen on the plant.
-fn off_gas_alone() -> String {
+pub(crate) fn off_gas_alone() -> String {
     let src = with_off_gas().replace(&format!("{BOTH}, "), "");
     let mut kept = String::new();
     for (i, table) in src.split("\n[").enumerate() {
@@ -79,16 +79,16 @@ fn off_gas_alone() -> String {
     kept
 }
 
-fn engine(src: &str, solver: &str) -> Engine {
+pub(crate) fn engine(src: &str, solver: &str) -> Engine {
     engine_of(&on_solver(src, solver)).unwrap()
 }
 
-fn off_gas(s: &Snapshot) -> OffGasOperation {
+pub(crate) fn off_gas(s: &Snapshot) -> OffGasOperation {
     condenser(s).off_gas.expect("the column declares it")
 }
 
 /// The cooling water's flow, of its 1000 kg/s at rest.
-fn water(engine: &mut Engine, kg_per_s: f64) {
+pub(crate) fn water(engine: &mut Engine, kg_per_s: f64) {
     let node = engine.graph.find_node("column").unwrap();
     engine
         .apply(Command::SetCoolingWaterFlow {
@@ -123,7 +123,12 @@ fn off_gas_is_refused_where_it_has_no_vent() {
         &named("nowhere"),
         &["no node has that name"],
     );
-    says(&alone, OFF_GAS, &named("flare"), &["not a `relief_valve`"]);
+    says(
+        &alone,
+        OFF_GAS,
+        &named("flare"),
+        &["not a `relief_valve`", "nor a `valve`"],
+    );
     says(
         &alone,
         OFF_GAS,
@@ -165,7 +170,7 @@ fn at_rest_the_vent_is_shut_and_nothing_moves() {
 /// Raoult's vapour over the drum's liquid by hand (mole fractions), its cuts'
 /// vapour pressures by Trouton's rule, `P_sat = 1 atm·exp(88/R·(1 − T_b/T))`;
 /// and `Σ K·x`, 1 at the liquid's bubble point.
-fn over_the_drum(engine: &Engine, st: &HoldupState) -> (Vec<f64>, f64) {
+pub(crate) fn over_the_drum(engine: &Engine, st: &HoldupState) -> (Vec<f64>, f64) {
     let t = st.drum_temperature.value();
     let p = st.drum_pressure.unwrap().value();
     let cuts = st.drum_composition.fractions().iter().enumerate();
@@ -185,8 +190,13 @@ fn over_the_drum(engine: &Engine, st: &HoldupState) -> (Vec<f64>, f64) {
     (y.into_iter().map(|v| v / sum).collect(), sum)
 }
 
-/// The vent by hand [kg/s] (ISA-75.01, IEC 60534-2-1), `y` through it.
+/// The spring vent by hand [kg/s]: the valve's law at the opening its spring gives.
 fn by_hand(engine: &Engine, y: &[f64], p1: f64, t: f64) -> f64 {
+    valve_by_hand(engine, y, p1, t, smooth((p1 - VENT_SET) / BAND))
+}
+
+/// The vent's valve by hand [kg/s] (ISA-75.01, IEC 60534-2-1), `y` through it.
+pub(crate) fn valve_by_hand(engine: &Engine, y: &[f64], p1: f64, t: f64, opening: f64) -> f64 {
     let cut = |c: usize| engine.slate.get(c);
     let m: f64 = (0..y.len()).map(|c| y[c] * cut(c).molar_mass.value()).sum();
     let cp: f64 = (0..y.len())
@@ -196,7 +206,6 @@ fn by_hand(engine: &Engine, y: &[f64], p1: f64, t: f64) -> f64 {
     let x = ((p1 - P_ATM) / p1).clamp(0.0, choke);
     let expansion = 1.0 - x / (3.0 * choke);
     let rho = p1 * m / (R * t);
-    let opening = smooth((p1 - VENT_SET) / BAND);
     rho * KV * opening * expansion * (x * p1 / 1e5 / (rho / 998.0)).sqrt() / 3600.0
 }
 
@@ -338,7 +347,7 @@ fn capacity_by_hand(engine: &Engine, s: &Snapshot, off_gas: f64, water: f64) -> 
 
 /// The column's books with the vent's pipe counted: the worst component [kg/s]
 /// and the heat [W].
-fn books(of: &Books, engine: &Engine, s: &Snapshot, before: &HoldupState) -> (f64, f64) {
+pub(crate) fn books(of: &Books, engine: &Engine, s: &Snapshot, before: &HoldupState) -> (f64, f64) {
     let vent = pipe(s, VENT);
     let flow = vent.mass_flow.value();
     let cp = |c: usize| engine.slate.get(c).cp.value();

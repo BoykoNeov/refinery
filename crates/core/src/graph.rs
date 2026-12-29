@@ -1229,19 +1229,41 @@ pub struct ColumnCondenser {
 /// drum's own equilibrium vapour (Kister, *Distillation Operation*, §17.2: the
 /// pressure held by the vapour let off the drum).
 ///
-/// The valve is a node on the map, a spring valve reading the drum, its
-/// datasheet copied here by the loader and both its pipes prescribed (as a
-/// [`MakeUpGas`]'s). A drum has one vent: with make-up gas declared too, this is
+/// The valve is a node on the map, a spring valve reading the drum or one a
+/// pressure loop drives, its datasheet copied here by the loader and both its
+/// pipes prescribed (as a [`MakeUpGas`]'s). A drum has one vent: with make-up gas declared too, this is
 /// the same valve, and it carries the two mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OffGas {
     pub vent: GasValve,
-    /// The drum's pressure the vent starts to open at [Pa], and its band to
-    /// full opening [Pa] (`NodeKind::ReliefValve`'s).
-    pub set_pressure: Pascal,
-    pub accumulation: Pascal,
+    #[serde(flatten)]
+    pub opens: VentOpening,
     /// The pressure it vents against [Pa]: the node its line ends at.
     pub flare_pressure: Pascal,
+}
+
+/// What opens a reflux drum's vent (M96.1, docs/DESIGN.md §95).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum VentOpening {
+    /// A `NodeKind::ReliefValve`'s spring: the drum's pressure it starts to
+    /// open at [Pa], and its band to full opening [Pa].
+    Spring {
+        set_pressure: Pascal,
+        accumulation: Pascal,
+    },
+    /// A `NodeKind::Valve` stands where its loop, a hand or a trip put it [-],
+    /// 0 to 1: copied off the node each tick once they have moved it
+    /// ([`PlantGraph::position_drum_vents`]).
+    Positioned { opening: f64 },
+}
+
+/// The spring of a make-up gas's own vent: the drum's pressure it starts to
+/// open at [Pa], and its band to full opening [Pa] (`NodeKind::ReliefValve`'s).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct VentSpring {
+    pub vent_set: Pascal,
+    pub vent_accumulation: Pascal,
 }
 
 /// Make-up gas on a column's overhead (M94, docs/DESIGN.md §92; Kister,
@@ -1274,10 +1296,11 @@ pub struct MakeUpGas {
     pub full_open: Pascal,
     /// The vent's valve.
     pub vent: GasValve,
-    /// The drum's pressure the vent starts to open at [Pa], and its band to
-    /// full opening [Pa] (`NodeKind::ReliefValve`'s).
-    pub vent_set: Pascal,
-    pub vent_accumulation: Pascal,
+    /// Its vent's spring. `None`, and not serialized, where that vent is the
+    /// drum's off-gas valve on a pressure loop: [`OffGas`] then says what it
+    /// passes.
+    #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
+    pub spring: Option<VentSpring>,
     /// The pressure it vents against [Pa]: the node its line ends at.
     pub flare_pressure: Pascal,
 }
@@ -3866,7 +3889,7 @@ impl PlantGraph {
     /// (M75.3.2, §80.6): prescribed, every one. Asked of every edge on every
     /// pass of a flow solve, so it answers from the edge's own ends first: a
     /// line pipe leaves a column, a pump, a cooler or a relief valve — or,
-    /// since M91.2 (docs/DESIGN.md §88.2), a check valve, a furnace, a
+    /// since M91.2 (docs/DESIGN.md §88.2), a check valve, since M96.1 a valve, a furnace, a
     /// catalyst bed or a holed pipe's junction — and every other pipe is refused before any
     /// walk.
     pub fn is_draw_line_edge(&self, edge: EdgeId) -> bool {
@@ -3886,6 +3909,8 @@ impl PlantGraph {
                 | NodeKind::BedReactor { .. }
                 // A make-up gas's supply (M94, §92).
                 | NodeKind::Source { .. }
+                // A drum's vent on a pressure loop (M96.1, §95).
+                | NodeKind::Valve { .. }
         ) || (matches!(node.kind, NodeKind::Junction)
             && node.name.ends_with("__leak_point")
             && !matches!(self.pipe(edge).leak, LeakRole::Orifice { .. }));
@@ -4103,6 +4128,7 @@ impl PlantGraph {
                 | NodeKind::Source { .. }
                 | NodeKind::CheckValve { .. }
                 | NodeKind::ReliefValve { .. }
+                | NodeKind::Valve { .. }
         ) {
             return None;
         }
@@ -4116,11 +4142,11 @@ impl PlantGraph {
     }
 
     /// The column whose make-up gas's supply or drum's vent `node` is the valve of
-    /// (M94): its opening is the column's, never its own law's.
+    /// (M94): what it passes is the column's, never its own law's.
     pub fn gas_valve_column(&self, node: NodeId) -> Option<NodeId> {
         if !matches!(
             self.node(node).kind,
-            NodeKind::CheckValve { .. } | NodeKind::ReliefValve { .. }
+            NodeKind::CheckValve { .. } | NodeKind::ReliefValve { .. } | NodeKind::Valve { .. }
         ) {
             return None;
         }
@@ -4129,6 +4155,36 @@ impl PlantGraph {
                 .is_some_and(|gas| gas.supply.valve == node)
                 || self.drum_vent(id).is_some_and(|vent| vent.valve == node)
         })
+    }
+
+    /// Every drum's vent on a control valve told where that valve stands
+    /// (M96.1, docs/DESIGN.md §95): once a tick, after the trips and the loops.
+    pub fn position_drum_vents(&mut self) {
+        for column in self.node_ids().collect::<Vec<_>>() {
+            let Some(vent) = self.column_off_gas(column).map(|gas| gas.vent.valve) else {
+                continue;
+            };
+            let NodeKind::Valve {
+                opening: stands, ..
+            } = self.node(vent).kind
+            else {
+                continue;
+            };
+            if let NodeKind::Column {
+                cascade: Some(spec),
+                ..
+            } = &mut self.node_mut(column).kind
+            {
+                if let Some(gas) = spec
+                    .holdup
+                    .as_mut()
+                    .and_then(|holdup| holdup.condenser.as_mut())
+                    .and_then(|condenser| condenser.off_gas.as_mut())
+                {
+                    gas.opens = VentOpening::Positioned { opening: stands };
+                }
+            }
+        }
     }
 
     /// Every make-up gas and off-gas pipe's flow this tick [kg/s] (M94,

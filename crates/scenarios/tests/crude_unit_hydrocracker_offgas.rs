@@ -18,7 +18,7 @@ const PLANT: &str = include_str!("../../../scenarios/crude_unit_hydrocracker_off
 const WITHOUT: &str = include_str!("../../../scenarios/crude_unit_hydrocracker_nitrogen.toml");
 
 /// Everything from `[simulation]` on.
-fn body(src: &str) -> &str {
+pub(crate) fn body(src: &str) -> &str {
     &src[src.find("[simulation]").unwrap()..]
 }
 
@@ -50,12 +50,12 @@ fn the_plant_is_the_nitrogen_one_with_off_gas() {
     assert!(src == body(WITHOUT), "something else differs");
 }
 
-fn condenser(s: &Snapshot) -> CondenserOperation {
+pub(crate) fn condenser(s: &Snapshot) -> CondenserOperation {
     let operation = node(s, "column").column_operation.as_ref().unwrap();
     operation.holdup.unwrap().condenser.unwrap()
 }
 
-fn drum_bar(s: &Snapshot) -> f64 {
+pub(crate) fn drum_bar(s: &Snapshot) -> f64 {
     condenser(s).overhead.unwrap().drum_pressure_pa / 1e5
 }
 
@@ -96,7 +96,7 @@ fn crude(engine: &mut Engine, share: f64) {
 }
 
 /// A minute calm, then the light gas in over five.
-fn lighter(engine: &mut Engine, share: f64) {
+pub(crate) fn lighter(engine: &mut Engine, share: f64) {
     run(engine, MINUTE);
     for step in 1..=30 {
         crude(engine, share * f64::from(step) / 30.0);
@@ -104,7 +104,7 @@ fn lighter(engine: &mut Engine, share: f64) {
     }
 }
 
-fn of_light(engine: &Engine, s: &Snapshot, pipe: &str) -> f64 {
+pub(crate) fn of_light(engine: &Engine, s: &Snapshot, pipe: &str) -> f64 {
     flow(s, pipe) * edge(s, pipe).stream.composition.fractions()[light(engine)]
 }
 

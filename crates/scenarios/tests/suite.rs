@@ -69,6 +69,8 @@ mod column_relief;
 mod column_relief_line;
 #[path = "column_steam_reference.rs"]
 mod column_steam_reference;
+#[path = "column_vent_control.rs"]
+mod column_vent_control;
 #[path = "compressor_liquid_reference.rs"]
 mod compressor_liquid_reference;
 #[path = "consumption_reference.rs"]
@@ -95,6 +97,8 @@ mod crude_unit_hydrocracker_nitrogen;
 mod crude_unit_hydrocracker_offgas;
 #[path = "crude_unit_hydrocracker_relief.rs"]
 mod crude_unit_hydrocracker_relief;
+#[path = "crude_unit_hydrocracker_vent_control.rs"]
+mod crude_unit_hydrocracker_vent_control;
 #[path = "crude_unit_loops.rs"]
 mod crude_unit_loops;
 #[path = "crude_unit_steam_reference.rs"]

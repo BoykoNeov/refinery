@@ -12305,3 +12305,11 @@ Taken 2026-12-28, the user's choice after M94 (plan `docs/plans/column-pressure-
 - [x] **M95.1** a drum that lets vapour go, the user's choice (DESIGN §94):
   `condenser_limit.off_gas`, on the new `crude_unit_hydrocracker_offgas.toml`; both screens
   draw it, the crude's light gas on a key. C46 closed; C47, C48 opened.
+
+## M96 — the drum's vent on a pressure controller
+
+The user's choice after M95 (ledger C47): the vent holds a pressure the operator sets.
+
+- [x] **M96.1** `off_gas.vent` may be a `valve` on a loop of the column's pressure (DESIGN §95),
+  on the new `crude_unit_hydrocracker_vent_control.toml`; both screens draw it, the target on
+  `,` and `.`. C47's controller half closed; C50 opened.

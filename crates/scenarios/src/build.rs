@@ -6126,7 +6126,7 @@ fn resolve_make_up_gas(
     slate: &Slate,
     scenario: &ScenarioFile,
 ) -> Result<(), SimError> {
-    use refinery_core::graph::{GasValve, MakeUpGas};
+    use refinery_core::graph::{GasValve, MakeUpGas, VentOpening, VentSpring};
     let mut claimed: BTreeMap<NodeId, String> = BTreeMap::new();
     for (name, def) in &scenario.nodes {
         let NodeDef::Column {
@@ -6233,7 +6233,37 @@ fn resolve_make_up_gas(
         };
         let temperature = *temperature;
 
-        let vent = resolve_drum_vent(graph, column, &condenser, &declared.vent, &vent_says)?;
+        let vent = resolve_drum_vent(
+            graph,
+            &scenario.controls,
+            column,
+            &condenser,
+            &declared.vent,
+            &vent_says,
+        )?;
+        let spring = match vent.opens {
+            VentOpening::Spring {
+                set_pressure,
+                accumulation,
+            } => Some(VentSpring {
+                vent_set: set_pressure,
+                vent_accumulation: accumulation,
+            }),
+            VentOpening::Positioned { .. } => {
+                let off_gas = cascade
+                    .condenser_limit
+                    .as_ref()
+                    .is_some_and(|condenser| condenser.off_gas.is_some());
+                if !off_gas {
+                    return Err(vent_says(
+                        "it is a control valve, which lets the drum's own vapour go as well: \
+                         declare off_gas = { vent } on it (§95), or make it a `relief_valve`"
+                            .into(),
+                    ));
+                }
+                None
+            }
+        };
         for (key, valve, says) in [
             (
                 "supply",
@@ -6255,8 +6285,7 @@ fn resolve_make_up_gas(
             supply: gas_supply,
             full_open,
             vent: vent.vent,
-            vent_set: vent.set_pressure,
-            vent_accumulation: vent.accumulation,
+            spring,
             flare_pressure: vent.flare_pressure,
         };
         if let NodeKind::Column {
@@ -6273,39 +6302,66 @@ fn resolve_make_up_gas(
 }
 
 /// A reflux drum's vent on the map, `name` (M94, M95.1; docs/DESIGN.md §92,
-/// §94): a `relief_valve` off `column` to its flare, its datasheet copied.
+/// §94): a `relief_valve` off `column` to its flare, or a `valve` whose loop
+/// holds the column's pressure (M96.1, §95), its datasheet copied.
 /// `says` words a refusal, which names the key it was declared under.
 fn resolve_drum_vent(
     graph: &PlantGraph,
+    controls: &[ControlDef],
     column: NodeId,
     condenser: &refinery_core::graph::ColumnCondenser,
     name: &str,
     says: &dyn Fn(String) -> SimError,
 ) -> Result<refinery_core::graph::OffGas, SimError> {
+    use refinery_core::graph::VentOpening;
     let bar = |pascal: f64| pascal / 1e5;
     let at_rest = condenser.set_pressure.value();
     let vent = graph
         .find_node(name)
         .ok_or_else(|| says("no node has that name".into()))?;
-    let NodeKind::ReliefValve {
-        cv_max,
-        set_pressure,
-        accumulation,
-        x_t,
-        blowdown,
-    } = &graph.node(vent).kind
-    else {
-        return Err(says(
-            "it is not a `relief_valve`, which opens as the drum's pressure rises".into(),
-        ));
+    // `vent_set`: the drum's pressure it starts to open at.
+    let (cv_max, x_t, opens, vent_set) = match &graph.node(vent).kind {
+        NodeKind::ReliefValve {
+            blowdown: Some(_), ..
+        } => {
+            return Err(says(
+                "it declares blowdown_bar, a pop valve, and the vent opens gradually".into(),
+            ))
+        }
+        NodeKind::ReliefValve {
+            cv_max,
+            set_pressure,
+            accumulation,
+            x_t,
+            blowdown: None,
+        } => (
+            *cv_max,
+            *x_t,
+            VentOpening::Spring {
+                set_pressure: *set_pressure,
+                accumulation: *accumulation,
+            },
+            *set_pressure,
+        ),
+        NodeKind::Valve {
+            cv_max,
+            opening,
+            x_t,
+        } => (
+            *cv_max,
+            *x_t,
+            VentOpening::Positioned { opening: *opening },
+            controlled_vent_set(controls, name, &graph.node(column).name, *opening, says)?,
+        ),
+        _ => {
+            return Err(says(
+                "it is not a `relief_valve`, which opens as the drum's pressure rises, nor a \
+                 `valve` a pressure loop drives"
+                    .into(),
+            ))
+        }
     };
-    if blowdown.is_some() {
-        return Err(says(
-            "it declares blowdown_bar, a pop valve, and the vent opens gradually".into(),
-        ));
-    }
-    let (cv_max, vent_set, vent_accumulation) = (*cv_max, *set_pressure, *accumulation);
-    let vent_x_t = gas_x_t(*x_t).map_err(says)?;
+    let vent_x_t = gas_x_t(x_t).map_err(says)?;
     let (into, out) = one_pipe_through(graph, vent)
         .filter(|(into, _)| into.1 == column)
         .ok_or_else(|| {
@@ -6352,10 +6408,52 @@ fn resolve_drum_vent(
             valve: vent,
             line: [into.0, out.0],
         },
-        set_pressure: vent_set,
-        accumulation: vent_accumulation,
+        opens,
         flare_pressure,
     })
+}
+
+/// The pressure [Pa] the loop on `vent`, a control valve on `column`'s reflux
+/// drum, holds (M96.1, docs/DESIGN.md §95): one loop, on that column's
+/// pressure, and the valve shut at load.
+fn controlled_vent_set(
+    controls: &[ControlDef],
+    vent: &str,
+    column: &str,
+    opening: f64,
+    says: &dyn Fn(String) -> SimError,
+) -> Result<refinery_core::units::Pascal, SimError> {
+    let drives =
+        |def: &&ControlDef| matches!(&def.actuator, ActuatorDef::Node(node) if node == vent);
+    let Some(def) = controls.iter().find(drives) else {
+        return Err(says(format!(
+            "it is a control valve that no loop drives, so nothing would open it: declare a \
+             [[controls]] loop on '{column}''s pressure with the valve its actuator, or make it \
+             a `relief_valve`"
+        )));
+    };
+    if def.measurement.node.as_deref() != Some(column) || def.measurement.variable != "pressure" {
+        return Err(says(format!(
+            "its loop '{}' does not measure '{column}''s pressure, which is what a drum's vent \
+             holds",
+            def.name
+        )));
+    }
+    let Some(set) = def.setpoint_bar else {
+        return Err(says(format!(
+            "its loop '{}' declares no setpoint_bar",
+            def.name
+        )));
+    };
+    if opening != 0.0 || def.initial_output.is_some_and(|start| start != 0.0) {
+        return Err(says(format!(
+            "it starts open (opening = {opening}, its loop '{}''s initial_output = {}); a column \
+             starts with all its overhead condensed, so its vent starts shut: write 0 in both",
+            def.name,
+            def.initial_output.unwrap_or(0.0)
+        )));
+    }
+    Ok(refinery_core::units::Pascal(set * 1e5))
 }
 
 /// Each column's off-gas vent on the map (M95.1, docs/DESIGN.md §94),
@@ -6405,7 +6503,14 @@ fn resolve_off_gas(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Result<()
             _ => None,
         }
         .ok_or_else(internal)?;
-        let vent = resolve_drum_vent(graph, column, &condenser, &declared.vent, &says)?;
+        let vent = resolve_drum_vent(
+            graph,
+            &scenario.controls,
+            column,
+            &condenser,
+            &declared.vent,
+            &says,
+        )?;
         if let NodeKind::Column {
             cascade: Some(spec),
             ..

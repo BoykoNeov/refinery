@@ -12,7 +12,7 @@
 use refinery_core::components::{Composition, Slate};
 use refinery_core::energy::T_REF;
 use refinery_core::error::SimError;
-use refinery_core::graph::{GasValve, HoldupState, OffGas, OffGasState};
+use refinery_core::graph::{GasValve, HoldupState, OffGas, OffGasState, VentOpening};
 use refinery_core::traits::ThermoModel;
 use refinery_core::units::{JPerKg, Kelvin, KgPerSec, Pascal, Seconds, R_GAS};
 
@@ -141,11 +141,17 @@ pub(crate) fn next_off_gas(
         mean_temperature += gas.temperature * share;
     }
     let mixture = MoleFractions::from_amounts(&mixed)?.to_mass(slate)?;
-    let opening = crate::elements::relief_opening(
-        pressure.value(),
-        declared.set_pressure.value(),
-        declared.accumulation.value(),
-    );
+    let opening = match declared.opens {
+        VentOpening::Spring {
+            set_pressure,
+            accumulation,
+        } => crate::elements::relief_opening(
+            pressure.value(),
+            set_pressure.value(),
+            accumulation.value(),
+        ),
+        VentOpening::Positioned { opening } => opening,
+    };
     let through = molar_mass(slate, &mixed);
     let asked = gas_valve_mass_flow(
         &declared.vent,
@@ -388,8 +394,10 @@ mod tests {
         };
         let declared = OffGas {
             vent: valve(),
-            set_pressure: Pascal(1.2e5),
-            accumulation: Pascal(0.1e5),
+            opens: VentOpening::Spring {
+                set_pressure: Pascal(1.2e5),
+                accumulation: Pascal(0.1e5),
+            },
             flare_pressure: Pascal(1.01325e5),
         };
         let thermo = TroutonThermo::new();

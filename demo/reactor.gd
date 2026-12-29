@@ -30,7 +30,7 @@
 #           ahead of it, and a backup trip that DEPRESSURES the loop (opens the
 #           vent, shuts the makeup). D opens or closes the vent by hand.
 #
-#   joined  scenarios/crude_unit_hydrocracker_offgas.toml (M91.6, M95.1) — the bed on a
+#   joined  scenarios/crude_unit_hydrocracker_vent_control.toml (M91.6, M96) — the bed on a
 #           crude unit's gas oil, its hydrogen IN the oil: a feed drum, a charge
 #           pump, a furnace, the bed, a cooler and a separator whose gas a
 #           compressor sends back into the oil ahead of the furnace, and a relief
@@ -184,7 +184,7 @@ const PLANTS := {
 	# the crude unit, on the column screen's keys and not listed here.
 	"joined":
 	{
-		"scenario": "res://scenarios/crude_unit_hydrocracker_offgas.toml",
+		"scenario": "res://scenarios/crude_unit_hydrocracker_vent_control.toml",
 		"title": "The crude unit's gas oil cracked: its hydrogen travels in the oil, and one trip shuts the charge",
 		"unit":
 		[
