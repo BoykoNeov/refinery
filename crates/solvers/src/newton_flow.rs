@@ -275,7 +275,8 @@ impl NewtonFlowSolver {
     /// needs neither guard is untouched by them:
     ///
     /// - its steps start short of taking any pressure below a tenth of itself
-    ///   (`vacuum_cut`);
+    ///   (`vacuum_cut`), but for a dry tank's suction (`dry_suctions`;
+    ///   M98.1, docs/DESIGN.md §97);
     /// - an iterate whose ladder ran out takes its direction once more, from
     ///   the slopes on the far side of its shortest rung. A line at rest between
     ///   a gas and a liquid flows by one's density forward and the other's back,
@@ -399,6 +400,16 @@ impl NewtonFlowSolver {
         let polish = self.step_even_when_converged;
         let mut polished = balanced(&r, &scale);
 
+        let dry_suctions = if guarded {
+            let starved = capacitive
+                .iter()
+                .filter(|(_, own)| matches!(own, Capacitance::Starved { .. }))
+                .map(|(&tank, _)| tank);
+            dry_suctions(graph, starved, |eid| compiled[&eid].conducts)
+        } else {
+            BTreeSet::new()
+        };
+
         // The far side's slopes, for the next direction from this same iterate.
         let mut far_side: Option<Vec<Vec<f64>>> = None;
 
@@ -444,7 +455,7 @@ impl NewtonFlowSolver {
             // `head_cut`.
             let mut t = band_cut(&compiled, &idx, &dp).min(head_cut(graph, &inlets, &dp));
             if guarded {
-                t = t.min(vacuum_cut(&pressures, &unknowns, &dp));
+                t = t.min(vacuum_cut(&pressures, &unknowns, &dp, &dry_suctions));
             }
             let mut accepted = false;
             // A step that opens a disc the Jacobian holds shut may halve on past
@@ -742,13 +753,61 @@ fn head_cut(graph: &PlantGraph, inlets: &[PumpInlet], dp: &[f64]) -> f64 {
 /// there cannot find its way back: the joined plant's reactor, let down to
 /// 1 bar, had its oil line turn round on one step, stood its mixing point at
 /// −0.17 bar, and set its next step 57 000 bar long.
-fn vacuum_cut(pressures: &BTreeMap<NodeId, f64>, unknowns: &[NodeId], dp: &[f64]) -> f64 {
+///
+/// Not asked of `dry_suctions`, whose answer may lie below zero.
+fn vacuum_cut(
+    pressures: &BTreeMap<NodeId, f64>,
+    unknowns: &[NodeId],
+    dp: &[f64],
+    dry_suctions: &BTreeSet<NodeId>,
+) -> f64 {
     unknowns
         .iter()
         .zip(dp)
+        .filter(|(nid, _)| !dry_suctions.contains(nid))
         .map(|(nid, step)| (0.9 * pressures[nid], -step))
         .filter(|(room, fall)| *room > 0.0 && fall > room)
         .fold(1.0, |t, (room, fall)| t.min(room / fall))
+}
+
+/// The nodes a pump pulls down with a tank it has run dry (M98.1,
+/// docs/DESIGN.md §97): each of the `starved` tanks that feeds a running pump, and
+/// what its conducting lines join to it, up to and with the pump's inlet.
+///
+/// The pump sends out what the tank is given, less than its curve would pass, and
+/// keeps its whole head: the balance is a suction as far below zero as that head
+/// is too much (§28 fork 6). The lines hold liquid, whose density does not
+/// follow the pressure, so nothing there is lost at vacuum as a gas's slope is.
+fn dry_suctions(
+    graph: &PlantGraph,
+    starved: impl Iterator<Item = NodeId>,
+    conducts: impl Fn(EdgeId) -> bool,
+) -> BTreeSet<NodeId> {
+    let mut suctions = BTreeSet::new();
+    for tank in starved {
+        let mut joined = BTreeSet::from([tank]);
+        let mut stack = vec![tank];
+        let mut pumped = false;
+        while let Some(nid) = stack.pop() {
+            for (eid, other, incoming) in graph.incident(nid) {
+                // Neither back through a pump that feeds the tank, nor on past
+                // the one it feeds.
+                let through = matches!(graph.node(other).kind, NodeKind::Pump { .. });
+                if !conducts(eid) || (through && incoming) || !joined.insert(other) {
+                    continue;
+                }
+                if through {
+                    pumped |= matches!(graph.node(other).kind, NodeKind::Pump { on: true, .. });
+                } else {
+                    stack.push(other);
+                }
+            }
+        }
+        if pumped {
+            suctions.extend(joined);
+        }
+    }
+    suctions
 }
 
 /// The longest step `t ≤ 1` the line search may start from: short of carrying a
@@ -920,6 +979,9 @@ fn solve_linear(jac: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use refinery_core::graph::{LeakRole, Node, Pipe};
+    use refinery_core::stream::Stream;
+    use refinery_core::units::{Meter, Watt, WattPerKelvin, P_ATM, T_AMBIENT};
 
     /// A guarded step stops a tenth of the way from vacuum, whichever unknown
     /// is nearest it, and is whole where none goes there (M91.7,
@@ -928,10 +990,81 @@ mod tests {
     fn a_guarded_step_keeps_a_tenth_of_every_pressure() {
         let unknowns = [NodeId(0), NodeId(1)];
         let pressures = BTreeMap::from([(NodeId(0), 1e5), (NodeId(1), 2e5)]);
-        let cut = |step: [f64; 2]| vacuum_cut(&pressures, &unknowns, &step);
+        let none = BTreeSet::new();
+        let cut = |step: [f64; 2]| vacuum_cut(&pressures, &unknowns, &step, &none);
         assert_eq!(cut([-8.9e4, 5e9]), 1.0);
         assert_eq!(cut([-1.8e5, 0.0]), 0.5);
         assert_eq!(cut([-1.8e5, -1.8e6]), 0.1);
+        // A dry tank's suction is not asked, and the others still are.
+        let dry = BTreeSet::from([NodeId(1)]);
+        let cut = |step: [f64; 2]| vacuum_cut(&pressures, &unknowns, &step, &dry);
+        assert_eq!(cut([0.0, -1.8e6]), 1.0);
+        assert_eq!(cut([-1.8e5, -1.8e6]), 0.5);
+    }
+
+    /// What a pump pulls down with its dry tank (M98.1, docs/DESIGN.md §97):
+    /// feed pump -> tank -> filter -> charge pump -> outlet, with a side line
+    /// off the tank. The tank, the filter, the charge pump's inlet and the side
+    /// line where it is open; neither pump's far side; and nothing at all under
+    /// a pump that stands still.
+    #[test]
+    fn a_dry_suction_ends_at_the_pump_that_pulls_it() {
+        let line = || Pipe {
+            name: String::new(),
+            length: Meter(10.0),
+            diameter: Meter(0.1),
+            friction_factor: 0.02,
+            elevation_change: Meter(0.0),
+            leak: LeakRole::None,
+            ambient_ua: WattPerKelvin::ZERO,
+            stream: Stream::stagnant(1, T_AMBIENT, P_ATM),
+        };
+        let pump = |on| NodeKind::Pump {
+            h0: Meter(50.0),
+            a: 800.0,
+            on,
+            suction: None,
+            gas_locked: false,
+            gas_pocket: 0.0,
+            gas_fill_time: None,
+        };
+        let plant = |on| {
+            let mut graph = PlantGraph::new();
+            let mut node = |kind| {
+                graph.add_node(Node {
+                    name: String::new(),
+                    kind,
+                    heat_input: Watt(0.0),
+                })
+            };
+            // The walk reads pumps alone: a junction stands for the rest.
+            let ids = [
+                node(pump(true)),
+                node(NodeKind::Junction),
+                node(NodeKind::Junction),
+                node(pump(on)),
+                node(NodeKind::Junction),
+                node(NodeKind::Junction),
+            ];
+            let [feed, tank, filter, charge, outlet, side] = ids;
+            for (from, to) in [
+                (feed, tank),
+                (tank, filter),
+                (filter, charge),
+                (charge, outlet),
+            ] {
+                graph.add_pipe(from, to, line());
+            }
+            let side_line = graph.add_pipe(tank, side, line());
+            (graph, ids, side_line)
+        };
+        let (graph, [_, tank, filter, charge, _, side], side_line) = plant(true);
+        let pulled =
+            |open: bool| dry_suctions(&graph, [tank].into_iter(), |eid| open || eid != side_line);
+        assert_eq!(pulled(true), BTreeSet::from([tank, filter, charge, side]));
+        assert_eq!(pulled(false), BTreeSet::from([tank, filter, charge]));
+        let (stopped, [_, tank, ..], _) = plant(false);
+        assert!(dry_suctions(&stopped, [tank].into_iter(), |_| true).is_empty());
     }
 
     /// The relation DESIGN §11 derives, asserted against the shipped defaults.

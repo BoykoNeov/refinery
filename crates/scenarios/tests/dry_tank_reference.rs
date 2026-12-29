@@ -1211,3 +1211,150 @@ fn a_dry_tank_passes_on_only_what_its_column_draws_newton() {
 fn a_dry_tank_passes_on_only_what_its_column_draws_simple() {
     a_dry_tank_passes_on_only_what_its_column_draws(&on_simple(&drawn_dry()));
 }
+
+/// The joined plant's charge line on its own: a drum with `supply` [kg/s] left
+/// for the tick, a pump of 2 200 m, a valve and a check valve into a header.
+fn charge_line(supply: f64, opening: f64, header_bar: f64) -> String {
+    // 4 m² of water at 0.5 s a tick.
+    let level = supply * 0.5 / (4.0 * 998.2);
+    format!(
+        r#"
+[meta]
+name = "charge_line"
+
+[simulation]
+dt = 0.5
+
+[fidelity]
+flow = "newton"
+thermo = "constant"
+reactions = "none"
+
+[nodes.feed_drum]
+type = "tank"
+area_m2 = 4.0
+height_m = 6.0
+initial_level_m = {level:?}
+temperature_c = 20.0
+
+[nodes.charge_pump]
+type = "pump"
+h0_m = 2200.0
+a = 500000.0
+on = true
+
+[nodes.charge_valve]
+type = "valve"
+kv = 30.0
+opening = {opening:?}
+
+[nodes.oil_check]
+type = "check_valve"
+kv = 200.0
+full_open_bar = 0.1
+
+[nodes.header]
+type = "sink"
+pressure_bar = {header_bar:?}
+temperature_c = 20.0
+
+[[pipes]]
+name = "charge_suction"
+from = "feed_drum"
+to = "charge_pump"
+length_m = 10.0
+diameter_m = 0.2
+
+[[pipes]]
+name = "charge_discharge"
+from = "charge_pump"
+to = "charge_valve"
+length_m = 30.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "charge_check_line"
+from = "charge_valve"
+to = "oil_check"
+length_m = 5.0
+diameter_m = 0.15
+
+[[pipes]]
+name = "charge_inlet"
+from = "oil_check"
+to = "header"
+length_m = 5.0
+diameter_m = 0.15
+"#
+    )
+}
+
+/// One tick of the charge line on a drum too empty for it: refused, or the flow
+/// into the header against what the drum held [kg/s]; `None` if it is not dry.
+fn dry_tick(src: &str) -> Result<Option<(f64, f64)>, SimError> {
+    let mut engine = build(src);
+    engine.tick()?;
+    Ok(starved(&engine, "feed_drum")
+        .map(|report| (flow(&engine, "charge_inlet"), report.supply.value())))
+}
+
+/// **A drum that runs dry under a high-pressure pump and a check valve sends out
+/// what it holds, whatever is left and whatever it pumps against.** The headers
+/// stand above the atmosphere: DEFERRED B85 is one below it.
+fn a_dry_drum_feeds_its_charge_pump(fidelity: fn(&str) -> String) {
+    let mut dry = 0;
+    for opening in [0.1, 0.3, 0.5, 0.7, 0.9, 1.0] {
+        for header_bar in [2.0, 50.0, 100.0, 150.0, 180.0, 200.0, 210.0] {
+            for supply in [0.0, 0.1, 0.3, 1.0, 2.0, 2.9, 4.0, 6.0, 8.0, 10.0, 12.0] {
+                let case = format!("{supply} kg/s, valve {opening}, {header_bar} bar");
+                let ran = dry_tick(&fidelity(&charge_line(supply, opening, header_bar)));
+                if let Some((sent, held)) = ran.unwrap_or_else(|e| panic!("{case}: {e}")) {
+                    dry += 1;
+                    assert!((sent - held).abs() < 1e-3, "{case}: {sent} of {held}");
+                }
+            }
+        }
+    }
+    assert!(dry > 400, "premise: the drum runs dry in most cases, {dry}");
+}
+
+#[test]
+fn a_dry_drum_feeds_its_charge_pump_newton() {
+    a_dry_drum_feeds_its_charge_pump(str::to_string);
+}
+
+#[test]
+fn a_dry_drum_feeds_its_charge_pump_simple() {
+    a_dry_drum_feeds_its_charge_pump(on_simple);
+}
+
+/// **A step that leaves the check valve a hair off its seat is found its way
+/// back** (M98.1, docs/DESIGN.md §97, ledger row C49). From the wet answer the
+/// first step on a dry drum halves the flow twice over; at these settings it
+/// lands the open disc just short of shut, where its slope is as good as gone,
+/// and until M98 the solve gave up there: nine settings of 53 680. The joined
+/// plant met one 26 minutes into a story. Newton only: it is that solver's
+/// search.
+#[test]
+fn a_step_that_all_but_shuts_the_check_valve_is_recovered() {
+    // The supply is `10^(-6 + 0.12·k)`, the scan's own grid, to the bit.
+    for (k, twentieths, header_bar) in [
+        (58, 4, 81.0),
+        (60, 6, 6.0),
+        (59, 6, 96.0),
+        (58, 7, 161.0),
+        (60, 8, 76.0),
+        (59, 8, 136.0),
+        (58, 10, 181.0),
+        (59, 14, 171.0),
+        (60, 15, 141.0),
+    ] {
+        let supply = 10f64.powf(-6.0 + 7.2 * f64::from(k) / 60.0);
+        let opening = f64::from(twentieths) * 0.05;
+        let case = format!("{supply} kg/s, valve {opening}, {header_bar} bar");
+        let (sent, held) = dry_tick(&charge_line(supply, opening, header_bar))
+            .unwrap_or_else(|e| panic!("{case}: {e}"))
+            .expect("premise: the drum runs dry");
+        assert!((sent - held).abs() < 1e-3, "{case}: {sent} of {held}");
+    }
+}

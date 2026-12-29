@@ -36410,3 +36410,51 @@ first eight traced and each raised this way, the top moving at most 1 366 Pa a t
 `crude_unit_hydrocracker_nitrogen.rs` (the vacuum without the gas; it asserted the stop until now).
 Mutations: seven, all caught; one survived at first, the stretch above a stall never looked at, and
 a case was added for it.
+
+## 97. A drum run dry under a high-pressure pump (M98.1, 2026-12-29)
+
+Ledger C49: the joined plant stopped, "hydraulic solver diverged after 2 iterations", 26 minutes
+into walk 209 (§94), its feed drum empty and its charge valve left open by hand.
+
+**What a dry tank asks of the solve.** It is a free node supplying what it is given (§28). The pump
+behind it sends that on, less than its curve would pass, and keeps its whole head, so the balance
+is a suction as far below zero as the head is too much: the drum reads about −29 bar on the ticks
+before the stop. That is the published reading the user chose in §28 fork 6, a symptom and not a
+pressure; nothing here changes it.
+
+**Why it stopped.** Each tick starts from the wet answer (B38), 14 kg/s, and has to find 2.9. The
+first Newton step on a square-root law from there is too long, and the guard against a step that
+shuts an open check valve (§54) cuts it only where it lands on shut or past it. On this tick it
+landed about 10 Pa short, of a band of 10 000. The disc's slope is as good as gone there, the next step
+was 180 bar the wrong way, and the descent gave up. The guarded second descent (§88.7) could not
+help: it keeps every pressure above a tenth of itself, so it crept towards zero, 50 steps, with the
+answer on the other side.
+
+**What changed.** The guarded descent no longer asks that of a dry tank's suction
+(`newton_flow::dry_suctions`): the tank, the pump it feeds if that runs, and what conducting lines
+join to them on this side of the pump. The guard is there for gas, which has no density at vacuum;
+these lines hold liquid. Everything else keeps it. The path runs only where the first descent gave
+up. A second change, cutting the guarded step at the disc's mid-band, was built, measured to add
+nothing, and taken out.
+
+**How narrow it was.** The charge line by itself (drum, 2 200 m pump, valve, check valve, header),
+53 680 settings of supply, opening and header pressure: nine stopped before, none after.
+
+**The joined plant.** Walk 209 runs to its end on `crude_unit_hydrocracker_vent_control` and on
+`_offgas`. Its bed trips on high temperature at tick 3 820, six minutes past the old stop, the
+compressor and the cooler's water having been taken from it as well as its oil. Ten stories written
+for this (`ONLY=dry`: the crude column's cooling cut and half its feed gone, the charge valve by
+hand at 0.5 or 0.9, then a second fault on the reactor, then everything put back) all run; the drum
+goes dry in eight. Dry by itself it trips nothing: the bed stays at or under the 395.5 °C it
+started from, and the separator climbs to 165–168 bar when the oil comes back. With the
+compressor stopped as well the bed reaches 418 °C, two degrees under its trip.
+
+86 shipped plants byte-identical on both solvers.
+
+**Found on the way, left open** (B85): the same line at exactly no supply into a header *below* the
+atmosphere is refused by both solvers, and the game solver gives up on a few grams a second through
+a valve 5 % open.
+
+Tests: `dry_tank_reference.rs`, the nine settings (they fail without the change) and a grid of 462
+on both solvers; `newton_flow.rs`, where the exemption ends, and that the other pressures keep the
+guard. Replays: `tools/steptime/prototypes/m98_1/`.

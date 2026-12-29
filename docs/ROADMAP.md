@@ -12320,3 +12320,13 @@ Ledger C48, the user's choice after M96.
 
 - [x] **M97.1** the column's pressure search raises a top too low for its vapour within the tick
   (DESIGN §96). C48 closed, and C38's overhead-line refusal with it.
+
+## M98 — the joined plant's feed drum
+
+The user's choice after M97 (ledger C49, C45): the vessel every fault passes through on its way
+from the crude unit to the hydrocracker.
+
+- [x] **M98.1** the drum run dry under the charge pump no longer stops the plant (DESIGN §97).
+  C49 closed; B85 opened.
+- [ ] **M98.2** the drum held above its gas oil's bubble point, on a new plant file (C45), so that
+  "cavitating" means a fault. How is the user's choice.
