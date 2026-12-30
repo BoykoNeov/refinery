@@ -36707,6 +36707,7 @@ the kind's own ("pump suction short: charge pump"), so no table of phrases has t
 
 **What moved**: 32 of the 88 plants raise something within 6 000 ticks, the same 32 on both solvers,
 and their snapshots gained the key. With `alarms` taken out all 88 are byte-identical on both.
+The user accepted the 32 as the new baseline (2026-12-30).
 
 Tests: `alarms.rs`. Every kind is raised from the field that says it, or by a shipped plant's own
 story on both solvers. Probes: `tools/steptime/prototypes/m101_1/`.
