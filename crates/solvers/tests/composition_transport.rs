@@ -139,6 +139,7 @@ fn tank_node(name: &str, mass_kg: f64, weights: &[f64]) -> Node {
             temperature: T_AMBIENT,
             composition: composition(weights),
             ambient_ua: WattPerKelvin::ZERO,
+            blanket: None,
         }),
     )
 }

@@ -241,10 +241,10 @@ fn what_the_still_oil_does_not_carry_is_refused() {
         ),
         "'product' where gas reaches it",
     );
-    refused(
-        &base.replace("h0_m = 2200.0", "h0_m = 2200.0\nnpsh_required_m = 3.0"),
-        "npsh_required_m",
-    );
+    // Its oil never boils in the lines, so its pump may have a suction curve
+    // (M98.2, docs/DESIGN.md §98): refused before.
+    build(&base.replace("h0_m = 2200.0", "h0_m = 2200.0\nnpsh_required_m = 3.0"))
+        .expect("a suction curve where the oil is still");
     refused(
         &base.replace("h0_m = 2200.0", "h0_m = 2200.0\ngas_fill_time_s = 3.0"),
         "gas_fill_time_s",

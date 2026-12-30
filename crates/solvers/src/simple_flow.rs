@@ -45,9 +45,9 @@
 
 use crate::network::{
     accumulation, compile_edge_flow, compile_edge_with, compile_edges_with, declared_shares,
-    edge_flows, meets_node_bar, pump_inlets, solve_pump_inlet, solve_remembering_reliefs,
-    solve_with_active_anchoring_with, validate_degrees, AnchorPass, Capacitance, CompiledEdge,
-    LineFlash, OwnedLineFlash, Prepared, PumpInlet, DENSITY_SLOPE_DELTA,
+    edge_flows, meets_node_bar, pump_inlets, solve_holding_last_drops, solve_pump_inlet,
+    solve_remembering_reliefs, solve_with_active_anchoring_with, validate_degrees, AnchorPass,
+    Capacitance, CompiledEdge, LineFlash, OwnedLineFlash, Prepared, PumpInlet, DENSITY_SLOPE_DELTA,
 };
 use refinery_core::components::Slate;
 use refinery_core::energy::NodeStates;
@@ -154,6 +154,9 @@ pub struct SimpleFlowSolver {
     pub eps_dp: f64,
     /// Warm-start pressures from the previous converged solve, keyed by NodeId.
     warm_start: BTreeMap<NodeId, f64>,
+    /// The tanks held at their last drops, and what is in each [kg]
+    /// (`solve_holding_last_drops`, M98.2, docs/DESIGN.md §98).
+    held_drops: BTreeMap<NodeId, f64>,
     /// The line flash this solver reads two-phase densities through (M53,
     /// docs/DESIGN.md §58 fork 3). `NoLineFlash` by default, under which every
     /// compile is the liquid one bit for bit; the loader sets it from
@@ -180,6 +183,7 @@ impl Default for SimpleFlowSolver {
             tol_rel: 1e-6,
             eps_dp: 1.0,
             warm_start: BTreeMap::new(),
+            held_drops: BTreeMap::new(),
             line_flash: OwnedLineFlash::default(),
         }
     }
@@ -200,21 +204,33 @@ impl FlowSolver for SimpleFlowSolver {
         validate_degrees(graph)?;
         self.line_flash.begin_solve();
         let mut warm_start = std::mem::take(&mut self.warm_start);
+        let mut held_drops = std::mem::take(&mut self.held_drops);
         // A relief keeps its last answer where the plant has two (M48.1,
         // docs/DESIGN.md §53): the driver may run a second solve on a copy
         // of the plant, so the pass reads whichever graph it is handed.
-        let out = solve_remembering_reliefs(graph, &mut warm_start, |graph, warm_start| {
-            solve_with_active_anchoring_with(
-                graph,
-                slate,
-                previous_states,
-                warm_start,
-                dt,
-                self.line_flash.view(),
-                |prep| self.pass(prep, graph, slate, previous_states, dt),
-            )
-        });
+        // And a pump whose tank is down to its last drops sends nothing where
+        // the solve gives up on them (M98.2, §98): a copy again.
+        let out = solve_holding_last_drops(
+            graph,
+            slate,
+            &mut warm_start,
+            &mut held_drops,
+            |graph, warm_start| {
+                solve_remembering_reliefs(graph, warm_start, |graph, warm_start| {
+                    solve_with_active_anchoring_with(
+                        graph,
+                        slate,
+                        previous_states,
+                        warm_start,
+                        dt,
+                        self.line_flash.view(),
+                        |prep| self.pass(prep, graph, slate, previous_states, dt),
+                    )
+                })
+            },
+        );
         self.warm_start = warm_start;
+        self.held_drops = held_drops;
         out
     }
 

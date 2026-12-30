@@ -49,9 +49,10 @@
 
 use crate::elements::{cavitation_head_fraction, cavitation_head_fraction_dsigma};
 use crate::network::{
-    accumulation, compile_edges_with, edge_flows, finalize, pump_inlets, solve_pump_inlet,
-    solve_remembering_reliefs, solve_with_active_anchoring_with, validate_degrees, AnchorPass,
-    Capacitance, CompiledEdge, OwnedLineFlash, Prepared, PumpInlet, RHO_WATER_REF,
+    accumulation, compile_edges_with, edge_flows, finalize, pump_inlets, solve_holding_last_drops,
+    solve_pump_inlet, solve_remembering_reliefs, solve_with_active_anchoring_with,
+    validate_degrees, AnchorPass, Capacitance, CompiledEdge, OwnedLineFlash, Prepared, PumpInlet,
+    RHO_WATER_REF,
 };
 use refinery_core::components::Slate;
 use refinery_core::energy::NodeStates;
@@ -128,6 +129,9 @@ pub struct NewtonFlowSolver {
     pub eps_dp: f64,
     /// Warm-start pressures from the previous converged solve, keyed by NodeId.
     warm_start: BTreeMap<NodeId, f64>,
+    /// The tanks held at their last drops, and what is in each [kg]
+    /// (`solve_holding_last_drops`, M98.2, docs/DESIGN.md §98).
+    held_drops: BTreeMap<NodeId, f64>,
     /// A pass takes one step from a converged iterate before it stops (M69.2,
     /// M70.1, `FlowSolver::step_even_when_converged`): set by the engine on a
     /// tick whose solves start from a guess.
@@ -157,6 +161,7 @@ impl Default for NewtonFlowSolver {
             tol_rel: 1e-8,
             eps_dp: 1.0,
             warm_start: BTreeMap::new(),
+            held_drops: BTreeMap::new(),
             step_even_when_converged: false,
             line_flash: OwnedLineFlash::default(),
         }
@@ -187,21 +192,33 @@ impl FlowSolver for NewtonFlowSolver {
         // rejects. Taking it also splits the borrow, so the closure may hold
         // `&self` for the tolerances.
         let mut warm_start = std::mem::take(&mut self.warm_start);
+        let mut held_drops = std::mem::take(&mut self.held_drops);
         // A relief keeps its last answer where the plant has two (M48.1,
         // docs/DESIGN.md §53): the driver may run a second solve on a copy
         // of the plant, so the pass reads whichever graph it is handed.
-        let out = solve_remembering_reliefs(graph, &mut warm_start, |graph, warm_start| {
-            solve_with_active_anchoring_with(
-                graph,
-                slate,
-                previous_states,
-                warm_start,
-                dt,
-                self.line_flash.view(),
-                |prep| self.pass(prep, graph, slate, previous_states, dt),
-            )
-        });
+        // And a pump whose tank is down to its last drops sends nothing where
+        // the solve gives up on them (M98.2, §98): a copy again.
+        let out = solve_holding_last_drops(
+            graph,
+            slate,
+            &mut warm_start,
+            &mut held_drops,
+            |graph, warm_start| {
+                solve_remembering_reliefs(graph, warm_start, |graph, warm_start| {
+                    solve_with_active_anchoring_with(
+                        graph,
+                        slate,
+                        previous_states,
+                        warm_start,
+                        dt,
+                        self.line_flash.view(),
+                        |prep| self.pass(prep, graph, slate, previous_states, dt),
+                    )
+                })
+            },
+        );
         self.warm_start = warm_start;
+        self.held_drops = held_drops;
         out
     }
 
@@ -459,8 +476,12 @@ impl NewtonFlowSolver {
             }
             let mut accepted = false;
             // A step that opens a disc the Jacobian holds shut may halve on past
-            // the usual ladder (A26, docs/DESIGN.md §61.6): `opens_shut_disc`.
-            let halvings = if opens_shut_disc(&compiled, &idx, &dp) {
+            // the usual ladder (A26, docs/DESIGN.md §61.6): `opens_shut_disc`. So
+            // may one that pulls a dry pump's suction down its curve (M98.2, §98):
+            // `falls_down_suction_curve`.
+            let halvings = if opens_shut_disc(&compiled, &idx, &dp)
+                || falls_down_suction_curve(&compiled, &idx, &dp, &dry_suctions)
+            {
                 MAX_HALVINGS + MAX_OPENING_HALVINGS
             } else {
                 MAX_HALVINGS
@@ -875,6 +896,31 @@ fn opens_shut_disc(
         c.check_band.is_some_and(|band| {
             band.full_open > 0.0 && band.drive <= 0.0 && step(&c.src) - step(&c.tgt) > 0.0
         })
+    })
+}
+
+/// Whether the Newton step lowers the suction of a pump that has run its tank dry
+/// and has a suction curve (M98.2, docs/DESIGN.md §98) — the other move the
+/// ladder may halve past `MAX_HALVINGS` on.
+///
+/// Such a pump sheds head by drawing its suction down, and settles where the
+/// curve leaves it the head the flow it is given needs. Above the curve's foot
+/// `φ` is flat at 1, so the linear step finds no head to shed there and drops
+/// the suction by the whole excess instead: 60 bar on the joined plant, whose
+/// curve is a fifth of a bar wide and one bar down. The merit falls along the
+/// way to the foot and leaps past it, and from 2.93 bar the ninth rung still
+/// passed it by. Once a step lands on the curve its slope is in the Jacobian.
+/// Asked only of the nodes `dry_suctions` names, so only on a guarded descent.
+fn falls_down_suction_curve(
+    compiled: &BTreeMap<EdgeId, CompiledEdge>,
+    idx: &BTreeMap<NodeId, usize>,
+    dp: &[f64],
+    dry_suctions: &BTreeSet<NodeId>,
+) -> bool {
+    compiled.values().any(|c| {
+        c.pump_suction.is_some()
+            && dry_suctions.contains(&c.src)
+            && idx.get(&c.src).is_some_and(|&i| dp[i] < 0.0)
     })
 }
 

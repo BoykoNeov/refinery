@@ -35845,9 +35845,9 @@ handing its gasless streams to `NoLineFlash` instead of `EquilibriumLineFlash`.
 **What it admits**: beside §89.1's units, tanks, pumps, columns and relief valves, where
 **no gas reaches them** along the pipes' drawn direction (`gas_reaches`; a separator's oil
 carries its dissolved gas, so it counts). A furnace no gas reaches may keep a lumped
-coil. Refused by name: those units past where the gas joins; `npsh_required_m` and two
-pumps joined by one pipe (the flow solve treats every pump of a plant that carries vapour
-as §59's); `gas_fill_time_s` and free water (nothing would read them). A supply that would
+coil. Refused by name: those units past where the gas joins; two pumps joined by one pipe
+(the flow solve treats every pump of a plant that carries vapour as §59's; `npsh_required_m`
+was refused with it until §98, where the oil carries no vapour to need it); `gas_fill_time_s` and free water (nothing would read them). A supply that would
 boil is refused at load and by its command, as on `"none"`: that is asked of
 `LineFlashModel::boils_oil`, new, `carries_vapour`'s answer on every other model.
 
@@ -36458,3 +36458,97 @@ a valve 5 % open.
 Tests: `dry_tank_reference.rs`, the nine settings (they fail without the change) and a grid of 462
 on both solvers; `newton_flow.rs`, where the exemption ends, and that the other pressures keep the
 guard. Replays: `tools/steptime/prototypes/m98_1/`.
+
+## 98. A feed drum under a gas blanket (M98.2, 2026-12-29)
+
+Ledger C45, the user's choice of the two ways to it: the joined plant's charge pump read
+"cavitating" on a calm day, because its feed drum was open to the air and its gas oil boils at
+1.90 bar. A flag that is always up says nothing.
+
+**The key.** `blanket_bar` on a tank [bar absolute, at least the atmosphere's]: the pressure on
+its liquid, `TankState::blanket`. Everything that read the atmosphere there reads
+`TankState::surface_pressure` now: the outlet's pressure, `P = P_blanket + ρ·g·h`, and the
+pressure the contents boil against. Without the key a tank is as it was, on the wire too. The
+blanket holds its pressure whatever the level does, and its gas is not counted: a supply and a
+vent of its own, which hold it in a real plant, are not built.
+
+**Losing it.** `set_reservoir_pressure` is now accepted on a blanketed tank, down to 101 325 Pa,
+which is the blanket lost. Below that it is refused, and an open tank refuses it as before.
+
+**The pump's limit.** `npsh_required_m` was refused on every plant whose lines may carry vapour,
+since such a pump has §59's multiplier. Where the oil never boils (`line_flash =
+"none_with_gases"`, §89) there is none to apply, and the pump may now carry M50's curve.
+
+**The plant**, `crude_unit_hydrocracker_blanket`: `_vent_control` with the drum at 3.5 bar and
+`npsh_required_m = 5` on its charge pump. The gas oil leaves the column at 1.8 bar, so it needs a
+pump into that drum: 15 m under the draw, with a check valve behind it. 3.5 and not 3 bar, since at
+3 the fall alone still passed 9.5 kg/s with the pump stopped. On a calm day the suction stands at
+3.72 bar against 1.90 and nothing reads "cavitating"; the bed is where it was, 395.5 °C.
+
+| the blanket at [bar] | the charge |
+|---|---|
+| 2.2 and up | as before |
+| 2.0 | held by its loop, the valve further open, the bed within 0.4 °C |
+| 1.9 | falls short; the drum rises to 3.7 m and the bed falls to 391 °C |
+| 1.8 and under | none at first; the drum fills to its divert at 4.5 m and the gas oil goes to its tank; the bed cools to 386 °C |
+
+No trip fires in any of them: no temperature is high and no pressure low. With the gas oil's pump
+stopped instead, the drum drains over some twelve minutes, its level loop turning the charge down
+after it, and the bed rises to 401 °C on the way, the oil spending longer in it.
+
+### 98.1 Dry drums again: three stops and what each was
+
+M98.1's scan (§97) ran one tick at each setting. The tick after was the one that mattered, and the
+new plant reached it on its first try with the pump stopped.
+
+1. **Nothing left.** A drum with a trickle in it is empty on the next tick but for a rounding
+   error, and nearly every setting of the charge line then stopped on both solvers: a flow of
+   nothing through a running pump, the check valve behind it a hair on or off its seat by turns.
+2. **The last tick.** On the tick that empties the drum it has any part of a tick's draw to give.
+   Newton gave up on 1.2 to 3.3 kg/s, 10 of 60 starting levels.
+3. **Passing it on.** A dry drum that is fed passes on what comes, its pump drawn down its suction
+   curve until its head fits the flow. Above the foot of that curve `φ` is flat, so Newton's step sees
+   no head to shed there and drops the suction by the whole excess, 60 bar, where the foot was one
+   bar down. The merit falls all the way to the foot and leaps past it, and the ladder's shortest
+   rung, 1/256, passed it by. Found by `range.rs` at tick 2 360 of "DRY valve 0.9".
+
+**For 1** (`network::solve_holding_last_drops`): where the solve gives up, and a tank with under a
+hundredth of a millimetre in it feeds a running pump, it is run again on a copy with that pump a
+shut valve. What is in the tank stays there, so no mass is made or lost; the refusal stands if the
+copy is refused too. The solver remembers which tanks it holds and what was in each, and holds one
+at once while that has not changed. Without the memory the re-solves of one tick could hold the
+drops and send them by turns and not settle, and the game solver repeated its failed attempt every
+tick: 20 s a dry tick, about 50 ms with it. The tank publishes its surface's pressure. A
+millimetre was tried first, which answers stop 2 as well, by leaving a kilogram or two in the
+drum; the next change made it needless.
+
+**For 2 and 3** (`newton_flow::falls_down_suction_curve`): the guarded descent (§88.7) may halve
+on past the usual ladder on such a step, as it may where a shut disc opens (§61.6).
+
+Trying again from a cold start was built for 3 and taken out: it stopped in the same place.
+
+Both paths run only where a solve had already given up.
+
+**Left open** (B86): on the game solver, the same plant *without* `npsh_required_m` still stops on
+the tick that empties the drum at some levels, with 2 to 11 kg/s left to give. No shipped plant is
+that one.
+
+### 98.2 The key range
+
+`tools/steptime/prototypes/m98_2/range.rs`, M98.1's with the blanket and the gas oil's pump added:
+193 of 194 stories run, and 37 of 40 random half-hour walks on the screens' keys. The four that stop
+are one known refusal, at 50 kg/s of cooler water, which would boil (§88.7). Nothing new stops this
+plant. Those runs were made with stop 1's rule at a millimetre; the 34 blanket and dry-drum stories and
+16 of the walks were run again on the code as it ships, with the same result.
+
+86 shipped plants byte-identical on both solvers.
+
+**The screens.** Both draw this plant. On the reactor screen `B` loses the blanket and puts it
+back, and `G` stops and starts the gas oil's pump; the drum shows its gas, and "charge pump
+CAVITATES" when it does. The recorded story gained both ends of a lost blanket, at 80 and 85 min.
+
+Tests: `network.rs` (the memory); `tank_blanket_reference.rs` (the outlet and the flow by hand, the
+command, the refusals, boiling); `crude_unit_hydrocracker_blanket.rs` (the plant); `dry_tank_reference.rs` (stop 1, and
+where the holding ends); `slow_the_drum_runs_dry_from_any_level` (stop 2) and
+`slow_a_dry_drum_takes_its_feed_back` (stop 3, 2 420 ticks: no shorter run comes to it).
+Replays: `tools/steptime/prototypes/m98_2/`.

@@ -202,9 +202,11 @@ pub enum Command {
     /// would boil at the new pressure (see [`Command::SetSourceTemperature`]).
     /// A destination is not asked: its fluid matters only to a back-feed, and a
     /// shipped destination already stands below its liquid's bubble pressure.
-    /// Refused on every other node — a tank's bottom pressure is its level, which
-    /// no command sets (that would create or destroy liquid), and the atmosphere
-    /// is the atmosphere.
+    /// Also a closed tank's gas blanket (M98.2, docs/DESIGN.md §98): at least
+    /// the atmosphere's pressure, which is the blanket lost. Refused on every
+    /// other node — an open tank's bottom pressure is its level, which no
+    /// command sets (that would create or destroy liquid), and the atmosphere is
+    /// the atmosphere.
     SetReservoirPressure {
         node: NodeId,
         pressure: Pascal,

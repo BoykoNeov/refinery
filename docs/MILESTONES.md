@@ -12,6 +12,23 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M98 is CLOSED (2026-12-29): the joined plant's feed drum (DESIGN §97, §98), the user's choice
+after M97.**
+- **The engine**: a tank may stand under a gas blanket, `blanket_bar`; `set_reservoir_pressure`
+  moves it, down to the atmosphere. `npsh_required_m` is read where the oil in the lines never
+  boils. A drum run dry under a high-pressure pump no longer stops the plant (M98.1), nor on the
+  ticks after its last drops, nor passing on what it is fed (M98.2): M98.1's scan ran one tick a
+  setting and had missed those.
+- **The plant**: `crude_unit_hydrocracker_blanket`, M96's joined plant with its feed drum at 3.5
+  bar and a pump lifting the gas oil into it. The charge pump no longer reads "cavitating" on a
+  calm day.
+- **What it does**: lose the blanket and the charge pump boils its suction and sends nothing; the
+  drum fills and its gas oil goes to the tank; no trip sees it. Down to 2.0 bar the charge holds.
+- **The screens**: both draw this plant; on the reactor screen `B` is the blanket and `G` the gas
+  oil's pump.
+- **Left open**: B86 (the game solver on a last tick, without the pump's limit); the blanket's own
+  gas supply is not built; C47, C50, C37.
+
 **M97 is CLOSED (2026-12-29): a crude turned light at once no longer stops the plant (DESIGN
 §96), the user's choice after M96.**
 - **The engine**: where last tick's top pressure is too low for the vapour the column now sends

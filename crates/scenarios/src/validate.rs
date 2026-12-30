@@ -8,10 +8,10 @@ use refinery_core::components::{Composition, Phase, Slate};
 use refinery_core::error::SimError;
 use refinery_core::graph::{Node, NodeId, NodeKind, PlantGraph};
 use refinery_core::traits::{LineFlashModel, ThermoModel};
-use refinery_core::units::T_AMBIENT;
+use refinery_core::units::{P_ATM, T_AMBIENT};
 use std::collections::BTreeMap;
 
-use crate::schema::{c_to_k, CascadeDef, DrawDef, NodeDef, PipeDef, ScenarioFile};
+use crate::schema::{bar_to_pa, c_to_k, CascadeDef, DrawDef, NodeDef, PipeDef, ScenarioFile};
 
 /// The retired `ambient_ua_w_per_k`, refused by name (M15.1, docs/DESIGN.md
 /// §17 fork 4).
@@ -63,9 +63,19 @@ pub(crate) fn validate_node_def(name: &str, def: &NodeDef) -> Result<(), SimErro
         initial_level_m,
         ambient_exchange_ua_w_per_k,
         retired_ambient_ua_w_per_k,
+        blanket_bar,
         ..
     } = def
     {
+        if let Some(bar) = blanket_bar {
+            if !bar.is_finite() || bar_to_pa(*bar).value() < P_ATM.value() {
+                return Err(SimError::Scenario(format!(
+                    "tank '{name}' has blanket_bar = {bar}: a gas blanket's pressure is \
+                     absolute, finite and at least the atmosphere's, 1.01325 bar. A tank open \
+                     to the air drops the key (docs/DESIGN.md §98)"
+                )));
+            }
+        }
         // A tank's geometry, checked for the first time at M23 (docs/DESIGN.md
         // §27 fork 5). Once a tank has a brim, a shell with no footprint or no
         // height has no capacity, and every level divides by the area.
@@ -1059,18 +1069,6 @@ fn require_gas_and_liquid_plant(scenario: &ScenarioFile) -> Result<(), SimError>
                  supplies, destinations, the atmosphere, junctions, control valves, check \
                  valves, relief valves, compressors, furnaces, coolers, catalyst beds and \
                  separators so far{also}"
-            ));
-        }
-        // The flow solve gives every pump its inlet's two-phase push on a plant
-        // that carries vapour (M54, §59), which M50's suction curve is not.
-        if let NodeDef::Pump {
-            npsh_required_m: Some(_),
-            ..
-        } = def
-        {
-            return refuse(format!(
-                "with pump '{name}' declaring npsh_required_m: a pump's suction curve is not \
-                 read on a plant that carries vapour in its lines (§59). Remove the key"
             ));
         }
         // A bed reads its own stream's hydrogen (M92.2c, §89.4): with no

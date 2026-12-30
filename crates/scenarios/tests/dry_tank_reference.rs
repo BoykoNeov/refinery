@@ -1358,3 +1358,108 @@ fn a_step_that_all_but_shuts_the_check_valve_is_recovered() {
         assert!((sent - held).abs() < 1e-3, "{case}: {sent} of {held}");
     }
 }
+
+/// **A drum left with its last drops stops its pump, not the plant** (M98.2,
+/// docs/DESIGN.md §98). M98.1's grid ran one tick a setting; the drum with a
+/// trickle in it is empty but for a rounding error on the next, and until M98.2
+/// the solve gave up there at nearly every setting, on both solvers. The second
+/// half is DEFERRED B85's: nothing left, into a header below the atmosphere.
+fn the_last_drops_stay_in_the_drum(fidelity: fn(&str) -> String) {
+    for (supply, header_bar) in [
+        (1e-3, 2.0),
+        (1e-3, 150.0),
+        (1e-6, 150.0),
+        (1e-6, 200.0),
+        (0.0, 150.0),
+        (0.0, 0.5),
+        (0.0, 1.0),
+    ] {
+        for opening in [0.1, 0.3345, 1.0] {
+            let case = format!("{supply} kg/s, valve {opening}, {header_bar} bar");
+            let mut engine = build(&fidelity(&charge_line(supply, opening, header_bar)));
+            let mut held = tank(&engine, "feed_drum").mass.value();
+            for t in 1..=4 {
+                engine
+                    .tick()
+                    .unwrap_or_else(|e| panic!("{case}, tick {t}: {e}"));
+                let left = tank(&engine, "feed_drum").mass.value();
+                let sent = flow(&engine, "charge_inlet") * 0.5;
+                assert!(sent > -1e-9, "{case}, tick {t}: {sent} kg");
+                assert!(
+                    (held - left - sent).abs() < 1e-8,
+                    "{case}, tick {t}: {held} kg, {sent} sent, {left} left"
+                );
+                held = left;
+            }
+        }
+    }
+}
+
+#[test]
+fn the_last_drops_stay_in_the_drum_newton() {
+    the_last_drops_stay_in_the_drum(str::to_string);
+}
+
+#[test]
+fn the_last_drops_stay_in_the_drum_simple() {
+    the_last_drops_stay_in_the_drum(on_simple);
+}
+
+/// **Where the solve holds them back the drum reads the pressure it stands at**,
+/// its own surface's, not one left over from its last flow.
+#[test]
+fn a_drum_on_its_last_drops_stands_under_its_own_surface() {
+    for (blanket, surface) in [("", 101_325.0), ("blanket_bar = 3.5\n", 3.5e5)] {
+        let src = charge_line(1e-3, 0.3345, 150.0).replace(
+            "[nodes.feed_drum]\ntype = \"tank\"\n",
+            &format!("[nodes.feed_drum]\ntype = \"tank\"\n{blanket}"),
+        );
+        let mut engine = build(&src);
+        engine.tick().unwrap();
+        for t in 2..=6 {
+            engine.tick().unwrap();
+            let p = solution(&engine).node_pressure[&node(&engine, "feed_drum")].value();
+            assert!((p - surface).abs() < 0.1, "tick {t}: {p}");
+        }
+    }
+}
+
+/// **The pump may draw through a junction**: it is held back all the same.
+#[test]
+fn a_pump_behind_a_junction_is_held_back_too() {
+    let src = charge_line(1e-3, 0.3345, 150.0).replace("to = \"charge_pump\"", "to = \"tee\"")
+        + r#"
+[nodes.tee]
+type = "junction"
+
+[[pipes]]
+name = "from_tee"
+from = "tee"
+to = "charge_pump"
+length_m = 1.0
+diameter_m = 0.2
+"#;
+    let mut engine = build(&src);
+    for t in 1..=4 {
+        engine.tick().unwrap_or_else(|e| panic!("tick {t}: {e}"));
+    }
+    assert!(flow(&engine, "charge_inlet").abs() < 1e-6);
+}
+
+/// **A pump is held back only from a film.** A drum with a centimetre in it
+/// feeds its pump whatever the solve had to do the tick before, and what comes
+/// in after it ran dry is sent on.
+#[test]
+fn a_drum_that_fills_again_feeds_its_pump_again() {
+    let mut engine = build(&charge_line(1e-3, 0.3345, 150.0));
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(flow(&engine, "charge_inlet").abs() < 1e-6);
+    let id = node(&engine, "feed_drum");
+    if let NodeKind::Tank(tank) = &mut engine.graph.node_mut(id).kind {
+        tank.mass = refinery_core::units::Kg(4.0 * 998.2 * 0.01);
+    }
+    engine.tick().unwrap();
+    assert!(flow(&engine, "charge_inlet") > 10.0);
+}

@@ -521,6 +521,12 @@ pub enum NodeDef {
         /// `[fidelity] boiloff` builds no vents at all — see `build.rs`.
         #[serde(default)]
         vent_to: Option<String>,
+        /// The gas blanket's pressure on the liquid [bar absolute] (M98.2,
+        /// docs/DESIGN.md §98): a closed drum held under gas, so that a liquid
+        /// hot enough to boil in the open does not. At least 1.01325. Absent: a
+        /// tank open to the air. See `TankState::blanket`.
+        #[serde(default)]
+        blanket_bar: Option<f64>,
         /// Initial tank contents. Same rule as `Source::composition`.
         #[serde(default)]
         composition: Option<BTreeMap<String, f64>>,

@@ -621,6 +621,7 @@ fn tank_hydrostatic_head_drives_flow() {
             temperature: T_AMBIENT,
             composition: Composition::pure(1, 0),
             ambient_ua: WattPerKelvin::ZERO,
+            blanket: None,
         }),
     ));
     let snk = g.add_node(node(

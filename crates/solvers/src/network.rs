@@ -4192,6 +4192,135 @@ where
     Ok(answer)
 }
 
+/// The level [m] under which a tank has only its last drops to give (M98.2,
+/// docs/DESIGN.md §98): a hundredth of a millimetre, which no pump draws on. The
+/// engine's choice.
+const LAST_DROPS_M: f64 = 1e-5;
+
+/// A pump whose tank has nothing left to give sends nothing, where the solve
+/// with it running gives up (M98.2, docs/DESIGN.md §98).
+///
+/// The balance of such a tank is a flow of nothing through a running pump and a
+/// check valve that stands a hair off its seat or a hair on it: the anchoring
+/// alternates between the two, or the descent ends on the disc's flat side. The
+/// flows are the same either way, none, so `solve` is run again on a hydraulic
+/// copy of the plant with each such pump (`pumps_on_last_drops`) a shut valve.
+/// The drops stay in the tank, so no mass is made or lost, and what comes in
+/// over the tick leaves in the next ones.
+///
+/// The refusal stands, unchanged, where no pump is on its last drops or the
+/// copy is refused too. A plant that solves never comes here.
+///
+/// Such a tank publishes the pressure it stands at wet, its surface's: the copy
+/// may call it starved over a rounding error, and leave it at a stale one.
+///
+/// `held` is the solver's memory of the tanks it holds and what was in each, and
+/// a tank with the same in it is held at once. Without it the re-solves of one
+/// tick may hold the drops and send them by turns, and never settle; and every tick
+/// after would make the attempt that failed. What comes in ends it.
+pub fn solve_holding_last_drops<F>(
+    graph: &PlantGraph,
+    slate: &Slate,
+    warm_start: &mut BTreeMap<NodeId, f64>,
+    held: &mut BTreeMap<NodeId, f64>,
+    mut solve: F,
+) -> Result<HydraulicSolution, SimError>
+where
+    F: FnMut(&PlantGraph, &mut BTreeMap<NodeId, f64>) -> Result<HydraulicSolution, SimError>,
+{
+    let in_tank = |nid: NodeId| match &graph.node(nid).kind {
+        NodeKind::Tank(tank) => tank.mass.value(),
+        _ => f64::NAN,
+    };
+    held.retain(|&tank, &mut mass| in_tank(tank) == mass);
+    if !held.is_empty() {
+        let mut pumps = pumps_on_last_drops(graph, slate);
+        pumps.retain(|tank, _| held.contains_key(tank));
+        if !pumps.is_empty() {
+            if let Ok(solution) = solve_held(graph, slate, warm_start, &pumps, &mut solve) {
+                return Ok(solution);
+            }
+        }
+        held.clear();
+    }
+    // A refused solve leaves the warm start as it found it (`accept`).
+    let refusal = match solve(graph, warm_start) {
+        Err(e @ (SimError::AnchoringUnsettled { .. } | SimError::SolverDiverged { .. })) => e,
+        answered => return answered,
+    };
+    let pumps = pumps_on_last_drops(graph, slate);
+    if pumps.is_empty() {
+        return Err(refusal);
+    }
+    let solution = solve_held(graph, slate, warm_start, &pumps, &mut solve).map_err(|_| refusal)?;
+    held.extend(pumps.keys().map(|&tank| (tank, in_tank(tank))));
+    Ok(solution)
+}
+
+/// `solve` on a copy of the plant with every pump in `pumps` a shut valve, each
+/// tank they draw on at its surface's pressure (`solve_holding_last_drops`).
+fn solve_held<F>(
+    graph: &PlantGraph,
+    slate: &Slate,
+    warm_start: &mut BTreeMap<NodeId, f64>,
+    pumps: &BTreeMap<NodeId, BTreeSet<NodeId>>,
+    solve: &mut F,
+) -> Result<HydraulicSolution, SimError>
+where
+    F: FnMut(&PlantGraph, &mut BTreeMap<NodeId, f64>) -> Result<HydraulicSolution, SimError>,
+{
+    let mut copy = graph.hydraulic_copy();
+    for &pump in pumps.values().flatten() {
+        copy.node_mut(pump).kind = NodeKind::Valve {
+            cv_max: 1.0,
+            opening: 0.0,
+            x_t: None,
+        };
+    }
+    let mut solution = solve(&copy, warm_start)?;
+    for &tank in pumps.keys() {
+        if let Some(p) = fixed_pressure(graph.node(tank), slate) {
+            solution.node_pressure.insert(tank, Pascal(p));
+            // Where a later tick leaves it floating, too.
+            warm_start.insert(tank, p);
+        }
+    }
+    Ok(solution)
+}
+
+/// Each tank with less than `LAST_DROPS_M` of liquid in it that feeds a running
+/// pump, straight or through junctions, and those pumps.
+fn pumps_on_last_drops(graph: &PlantGraph, slate: &Slate) -> BTreeMap<NodeId, BTreeSet<NodeId>> {
+    let mut held = BTreeMap::new();
+    for nid in graph.node_ids() {
+        match &graph.node(nid).kind {
+            NodeKind::Tank(tank) if tank.level(slate).value() < LAST_DROPS_M => {}
+            _ => continue,
+        }
+        let mut pumps = BTreeSet::new();
+        let mut seen = BTreeSet::from([nid]);
+        let mut stack = vec![nid];
+        while let Some(at) = stack.pop() {
+            for (_, other, incoming) in graph.incident(at) {
+                if incoming || !seen.insert(other) {
+                    continue;
+                }
+                match graph.node(other).kind {
+                    NodeKind::Pump { on: true, .. } => {
+                        pumps.insert(other);
+                    }
+                    NodeKind::Junction => stack.push(other),
+                    _ => {}
+                }
+            }
+        }
+        if !pumps.is_empty() {
+            held.insert(nid, pumps);
+        }
+    }
+    held
+}
+
 /// The refusal of a repeat between the anchored sets `used` and `next`: the
 /// plant alternates between two answers (docs/DESIGN.md §3c).
 fn chatter(graph: &PlantGraph, used: &BTreeSet<NodeId>, next: &BTreeSet<NodeId>) -> SimError {
@@ -6290,4 +6419,121 @@ fn check_valve_drop(
         }
     }
     Ok(0.5 * (low + high) + beta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use refinery_core::components::Composition;
+    use refinery_core::graph::{LeakRole, Node, Pipe, TankState};
+    use refinery_core::stream::Stream;
+    use refinery_core::units::{Kg, Meter, SquareMeter, WattPerKelvin, P_ATM, T_AMBIENT};
+
+    /// The memory of `solve_holding_last_drops` (M98.2, docs/DESIGN.md §98), on
+    /// a solve that refuses a running pump: tank -> pump -> outlet, 1 m² of
+    /// tank, so ten grams stand at the limit. The first solve tries the plant as it is and
+    /// holds the pump; the next, with the same in the tank, does not try again;
+    /// one with something else in it does. A tank with more in it is never
+    /// held, nor any refusal but the two of a solve that gave up. A held tank
+    /// stands at its surface's pressure.
+    #[test]
+    fn a_held_tank_is_held_until_something_comes_in() {
+        let slate = Slate::water_only();
+        let plant = |mass: f64| {
+            let mut graph = PlantGraph::new();
+            let mut node = |kind| {
+                graph.add_node(Node {
+                    name: String::new(),
+                    kind,
+                    heat_input: Watt(0.0),
+                })
+            };
+            let ids = [
+                node(NodeKind::Tank(TankState {
+                    area: SquareMeter(1.0),
+                    height: Meter(5.0),
+                    mass: Kg(mass),
+                    temperature: T_AMBIENT,
+                    composition: Composition::pure(1, 0),
+                    ambient_ua: WattPerKelvin::ZERO,
+                    blanket: Some(Pascal(3.5e5)),
+                })),
+                node(NodeKind::Pump {
+                    h0: Meter(50.0),
+                    a: 800.0,
+                    on: true,
+                    suction: None,
+                    gas_locked: false,
+                    gas_pocket: 0.0,
+                    gas_fill_time: None,
+                }),
+                node(NodeKind::Junction),
+            ];
+            for ends in ids.windows(2) {
+                let pipe = Pipe {
+                    name: String::new(),
+                    length: Meter(10.0),
+                    diameter: Meter(0.1),
+                    friction_factor: 0.02,
+                    elevation_change: Meter(0.0),
+                    leak: LeakRole::None,
+                    ambient_ua: WattPerKelvin::ZERO,
+                    stream: Stream::stagnant(1, T_AMBIENT, P_ATM),
+                };
+                graph.add_pipe(ends[0], ends[1], pipe);
+            }
+            graph
+        };
+        let gave_up = || SimError::SolverDiverged {
+            iterations: 3,
+            residual: 1.0,
+            residual_history: Vec::new(),
+        };
+        let mut held = BTreeMap::new();
+        let mut warm_start = BTreeMap::new();
+        // The solves run on the plant as it is, then on a copy; and the answer.
+        let mut solve = |mass: f64, refusal: &dyn Fn() -> SimError| {
+            let (mut tried, mut copies) = (0, 0);
+            let answer = solve_holding_last_drops(
+                &plant(mass),
+                &slate,
+                &mut warm_start,
+                &mut held,
+                |graph, _| {
+                    if matches!(graph.node(NodeId(1)).kind, NodeKind::Pump { .. }) {
+                        tried += 1;
+                        return Err(refusal());
+                    }
+                    copies += 1;
+                    Ok(HydraulicSolution {
+                        node_pressure: BTreeMap::from([(NodeId(0), Pascal(2.0e5))]),
+                        ..empty_solution()
+                    })
+                },
+            );
+            let stands = answer.ok().map(|s| s.node_pressure[&NodeId(0)].value());
+            (tried, copies, stands.map(f64::round))
+        };
+        let surface = Some(3.5e5);
+        assert_eq!(solve(0.011, &gave_up), (1, 0, None));
+        assert_eq!(solve(1e-6, &gave_up), (1, 1, surface));
+        assert_eq!(solve(1e-6, &gave_up), (0, 1, surface));
+        assert_eq!(solve(0.009, &gave_up), (1, 1, surface));
+        assert_eq!(solve(1.0, &gave_up), (1, 0, None));
+        let other = || SimError::Numerical(String::new());
+        assert_eq!(solve(1e-6, &other), (1, 0, None));
+        assert_eq!(warm_start[&NodeId(0)].round(), 3.5e5);
+    }
+
+    fn empty_solution() -> HydraulicSolution {
+        let edges = EdgeResults {
+            mass_flow: BTreeMap::new(),
+            dissipation: BTreeMap::new(),
+            throughput: 0.0,
+            pump_suction: BTreeMap::new(),
+            pump_two_phase: BTreeMap::new(),
+            compressor_suction: BTreeMap::new(),
+        };
+        finalize(&PlantGraph::new(), &BTreeMap::new(), edges, 0, 0.0).unwrap()
+    }
 }

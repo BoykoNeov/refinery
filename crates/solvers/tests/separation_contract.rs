@@ -112,6 +112,7 @@ fn tank(name: &str) -> Node {
             temperature: T_AMBIENT,
             composition: Composition::pure(2, 0),
             ambient_ua: WattPerKelvin::ZERO,
+            blanket: None,
         }),
     )
 }

@@ -89,6 +89,7 @@ fn holdup(name: &str, mass: f64, temperature: f64, light: f64, ua: f64) -> Node 
             composition: Composition::from_weights(&[light, 1.0 - light])
                 .expect("two fractions in (0, 1)"),
             ambient_ua: WattPerKelvin(ua),
+            blanket: None,
         }),
         heat_input: Watt::ZERO,
     }

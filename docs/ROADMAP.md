@@ -12328,5 +12328,6 @@ from the crude unit to the hydrocracker.
 
 - [x] **M98.1** the drum run dry under the charge pump no longer stops the plant (DESIGN §97).
   C49 closed; B85 opened.
-- [ ] **M98.2** the drum held above its gas oil's bubble point, on a new plant file (C45), so that
-  "cavitating" means a fault. How is the user's choice.
+- [x] **M98.2** the drum under a gas blanket, `blanket_bar`, on
+  `crude_unit_hydrocracker_blanket` (DESIGN §98), so that "cavitating" means a fault. C45 and
+  B85 closed; B86 opened.

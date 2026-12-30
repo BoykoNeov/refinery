@@ -76,8 +76,8 @@ pub enum NodeKind {
     /// The outside world; leak edges terminate here. Fixed at P_ATM and,
     /// symmetrically, at T_AMBIENT.
     Atmosphere,
-    /// Vertical cylindrical tank, vented (gas blanket pressure = P_ATM for
-    /// M1; pressurized vessels are a later fidelity step).
+    /// Vertical cylindrical tank, open to the air or closed under a gas
+    /// blanket at a pressure of its own (`TankState::blanket`, M98.2).
     Tank(TankState),
     /// Capacitive gas vessel: a holdup whose STATE IS PRESSURE, not level
     /// (docs/DESIGN.md §3a fork 2). Knock-out drum, receiver, blowdown vessel.
@@ -1807,6 +1807,15 @@ pub struct TankState {
     /// field landed would turn that flat line into a lie.
     #[serde(default = "no_ambient_exchange")]
     pub ambient_ua: WattPerKelvin,
+    /// The gas blanket's pressure on the liquid [Pa absolute] (M98.2,
+    /// docs/DESIGN.md §98), or `None` for a tank open to the air. At or above
+    /// `P_ATM`: enforced at load and at the command that moves it.
+    ///
+    /// Pinned, like a reservoir's: the regulator that lets gas in as the level
+    /// falls and out as it rises is taken as perfect, its gas is not counted,
+    /// and none of it dissolves in the oil.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blanket: Option<Pascal>,
 }
 
 /// The `ambient_ua` default: a perfectly insulated body.
@@ -2219,11 +2228,17 @@ impl TankState {
         self.mass_at_level(slate, self.height)
     }
 
-    /// Hydrostatic pressure at the tank bottom nozzle.
-    /// P = P_atm + ρ·g·h (vented tank).
+    /// The pressure on the liquid's surface [Pa absolute]: the gas blanket's,
+    /// or the atmosphere's on an open tank. What the contents boil against.
+    pub fn surface_pressure(&self) -> Pascal {
+        self.blanket.unwrap_or(P_ATM)
+    }
+
+    /// Hydrostatic pressure at the tank bottom nozzle:
+    /// `P = P_surface + ρ·g·h`.
     pub fn bottom_pressure(&self, slate: &Slate) -> Pascal {
         let density = self.density(slate);
-        Pascal(P_ATM.value() + density.value() * G * self.level(slate).value())
+        Pascal(self.surface_pressure().value() + density.value() * G * self.level(slate).value())
     }
 
     /// The free water standing at this tank's bottom: its slate position and
@@ -5199,6 +5214,7 @@ mod tests {
                 temperature: Kelvin(300.0),
                 composition: Composition::from_weights(&[1.0 - water, water]).unwrap(),
                 ambient_ua: WattPerKelvin::ZERO,
+                blanket: None,
             }
         }
 

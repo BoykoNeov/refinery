@@ -938,12 +938,25 @@ impl Engine {
                         )?;
                     }
                     NodeKind::Sink { .. } => {}
+                    // A closed tank's gas blanket (M98.2, docs/DESIGN.md §98).
+                    // Down to the atmosphere, which is the blanket lost: a
+                    // tank's shell does not stand a vacuum.
+                    NodeKind::Tank(tank) if tank.blanket.is_some() => {
+                        if pressure.value() < P_ATM.value() {
+                            return Err(SimError::InvalidCommand(format!(
+                                "'{name}' is a tank under a gas blanket, whose pressure must be \
+                                 at least the atmosphere's, {} Pa (the blanket lost). Got {} Pa",
+                                P_ATM.value(),
+                                pressure.value()
+                            )));
+                        }
+                    }
                     NodeKind::Tank(_) => {
                         return Err(SimError::InvalidCommand(format!(
-                            "'{name}' is a tank: its pressure is the weight of its \
-                             own liquid, and setting it would mean setting its level, which \
-                             would create or destroy liquid. Only a supply or a destination \
-                             takes a pressure"
+                            "'{name}' is a tank open to the air: its pressure is the weight of \
+                             its own liquid, and setting it would mean setting its level, which \
+                             would create or destroy liquid. Only a supply, a destination or a \
+                             tank with a gas blanket takes a pressure"
                         )))
                     }
                     NodeKind::Atmosphere => {
@@ -963,6 +976,10 @@ impl Engine {
                     NodeKind::Source { pressure: p, .. } | NodeKind::Sink { pressure: p, .. } => {
                         *p = pressure;
                         self.graph.follow_reservoir(node, pressure);
+                        Ok(())
+                    }
+                    NodeKind::Tank(tank) => {
+                        tank.blanket = Some(pressure);
                         Ok(())
                     }
                     // Unreachable: the match above returned for every other kind.
@@ -3025,7 +3042,8 @@ impl Engine {
                 // with the answer, which is what rule 2 means by selecting an
                 // implementation rather than branching on a flag.
                 //
-                // **`P_ATM`, not the tank's node pressure, and that is a
+                // **The surface's pressure (`P_ATM` on an open tank, its gas
+                // blanket's on a closed one), not the tank's node pressure: a
                 // correction to the note.** §14 fork 3 writes `T_bub(P_node, x)`;
                 // a tank's node pressure is its BOTTOM pressure, which on the
                 // demo's geometry is up to 80 kPa above the blanket — a
@@ -3039,7 +3057,7 @@ impl Engine {
                     &tank.composition,
                     Kg(mass_new),
                     tank.temperature,
-                    P_ATM,
+                    tank.surface_pressure(),
                     self.thermo.as_ref(),
                     self.enthalpy.as_ref(),
                 )? {

@@ -89,6 +89,8 @@ mod crude_unit_boiling_reference;
 mod crude_unit_cold_reference;
 #[path = "crude_unit_hydrocracker.rs"]
 mod crude_unit_hydrocracker;
+#[path = "crude_unit_hydrocracker_blanket.rs"]
+mod crude_unit_hydrocracker_blanket;
 #[path = "crude_unit_hydrocracker_mixed.rs"]
 mod crude_unit_hydrocracker_mixed;
 #[path = "crude_unit_hydrocracker_nitrogen.rs"]
@@ -265,6 +267,8 @@ mod stiff_pair_reference;
 mod still_oil_line_reference;
 #[path = "supply_command_reference.rs"]
 mod supply_command_reference;
+#[path = "tank_blanket_reference.rs"]
+mod tank_blanket_reference;
 #[path = "temperature_control_demo.rs"]
 mod temperature_control_demo;
 #[path = "temperature_control_reference.rs"]

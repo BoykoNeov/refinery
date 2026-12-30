@@ -30,14 +30,16 @@
 #           ahead of it, and a backup trip that DEPRESSURES the loop (opens the
 #           vent, shuts the makeup). D opens or closes the vent by hand.
 #
-#   joined  scenarios/crude_unit_hydrocracker_vent_control.toml (M91.6, M96) — the bed on a
+#   joined  scenarios/crude_unit_hydrocracker_blanket.toml (M91.6, M98) — the bed on a
 #           crude unit's gas oil, its hydrogen IN the oil: a feed drum, a charge
 #           pump, a furnace, the bed, a cooler and a separator whose gas a
 #           compressor sends back into the oil ahead of the furnace, and a relief
 #           valve off the separator that lifts at 165 bar (M93, §91). The crude
 #           unit is on the column screen, the same running plant: Enter, the
 #           map, Enter pointing at the unit. Its keys' range is measured (M91.7,
-#           §88.7; what the valve changes in it, §91).
+#           §88.7; what the valve changes in it, §91). Its feed drum stands under
+#           a gas blanket (M98, §98): B loses it and puts it back, and without it
+#           the charge pump boils its suction. G stops the pump that fills it.
 #
 # Since M58 every bed's wall can fail (docs/DESIGN.md §63): the calm plant's
 # runaway breaks its wall too, and its story patches and repairs it. Since M59
@@ -184,11 +186,11 @@ const PLANTS := {
 	# the crude unit, on the column screen's keys and not listed here.
 	"joined":
 	{
-		"scenario": "res://scenarios/crude_unit_hydrocracker_vent_control.toml",
+		"scenario": "res://scenarios/crude_unit_hydrocracker_blanket.toml",
 		"title": "The crude unit's gas oil cracked: its hydrogen travels in the oil, and one trip shuts the charge",
 		"unit":
 		[
-			"feed_drum", "charge_pump", "charge_valve", "oil_check", "divert_valve", "gas_oil_tank", "mix", "feed_furnace",
+			"gas_oil_pump", "gas_oil_check", "feed_drum", "charge_pump", "charge_valve", "oil_check", "divert_valve", "gas_oil_tank", "mix", "feed_furnace",
 			"gas_oil_bed", "effluent_cooler", "separator", "gas_tee", "compressor", "discharge_check", "loop_valve", "makeup",
 			"makeup_valve", "vent_valve", "letdown", "product_check", "cracked_oil", "separator_psv",
 		],
@@ -208,6 +210,10 @@ const PLANTS := {
 		"feed_from": "gas_oil_draw",
 		"divert": "divert_rundown",
 		"charge": "charge_inlet",
+		"charge_pump": "charge_pump",
+		"draw_pump": "gas_oil_pump",
+		# What the B key puts the drum's blanket back to: the file's [bar].
+		"blanket_bar": 3.5,
 		"cracks": "gas_oil",
 		"feed_valve": "charge_valve",
 		"mix": "mix",
@@ -316,7 +322,9 @@ const AUTO_H2QUENCH := {
 ## trip refuses its reset until it has); at 45 min that is reset too, and the
 ## charge and the fire go back to their loops at the old target. The loop warms
 ## past what its makeup can give up, and the separator's relief valve lifts for
-## six minutes (M93). The drum empties what it kept through the bed.
+## six minutes (M93). The drum empties what it kept through the bed. At 80 min the
+## drum loses its gas blanket (M98): its oil boils in the charge pump, which sends
+## nothing, and no trip fires; five minutes later the blanket and the charge are back.
 const AUTO_JOINED := {
 	240: ["compressor_off"],
 	1200: ["compressor_on"],
@@ -324,7 +332,9 @@ const AUTO_JOINED := {
 	4200: ["reset", "vent_close", "auto:separator_pressure"],
 	5400: ["reset"],
 	5402: ["target_c:feed_furnace_outlet:384.8", "auto:charge_oil_flow", "auto:feed_furnace_outlet"],
-	9600: ["quit"],
+	9600: ["blanket_off"],
+	10200: ["blanket_on"],
+	10800: ["quit"],
 }
 const TIMELINES := {
 	"calm": AUTO_CALM,
@@ -342,7 +352,7 @@ const AUTO_SHOT_TICKS := {
 	"wall": [2700, 2760, 6000, 9000, 12000, 15000, 32999],
 	"hydrogen": [3000, 5400, 7200, 9000, 12000, 15000, 24000, 35999],
 	"h2quench": [1200, 5600, 9000, 13200, 18000, 35999],
-	"joined": [230, 1190, 2850, 4190, 5390, 5900, 9599],
+	"joined": [230, 1190, 2850, 4190, 5390, 5900, 9599, 10190, 10799],
 }
 ## Print a `t=` line every this much plant time in a recorded run [s].
 const PRINT_EVERY_S := 60.0
@@ -364,6 +374,8 @@ const FLOW_STEP_KG_S := 0.25
 const LEVEL_STEP_M := 0.5
 const PRESSURE_STEP_PA := 5.0e5
 const WATER_STEP_KG_S := 50.0
+## A drum without its blanket is open to the air: `P_ATM` [Pa].
+const ATMOSPHERE_PA := 101325.0
 
 ## The one running plant (M84, demo/running.gd), and its simulator.
 @onready var running: Node = Screen.running(get_tree())
@@ -397,6 +409,8 @@ var relief_pipe_id := -1
 var feed_from_id := -1
 var divert_id := -1
 var charge_id := -1
+var charge_pump_id := -1
+var draw_pump_id := -1
 var product_pipe_id := -1
 var recycle_id := -1
 ## A plant's tick [s], and the ticks between two samples and two `t=` lines.
@@ -514,6 +528,8 @@ func _load(key: String, fresh: bool = true) -> void:
 	feed_from_id = sim.edge_id(plant["feed_from"]) if plant.has("feed_from") else -1
 	divert_id = sim.edge_id(plant["divert"]) if plant.has("divert") else -1
 	charge_id = sim.edge_id(plant["charge"]) if plant.has("charge") else -1
+	charge_pump_id = sim.node_id(plant["charge_pump"]) if plant.has("charge_pump") else -1
+	draw_pump_id = sim.node_id(plant["draw_pump"]) if plant.has("draw_pump") else -1
 	product_pipe_id = sim.edge_id(plant["product_pipe"]) if plant.has("product_pipe") else -1
 	recycle_id = sim.edge_id(plant["recycle"]) if plant.has("recycle") else -1
 	var missing := feed_id < 0 or feed_valve_id < 0 or product_id < 0
@@ -522,7 +538,7 @@ func _load(key: String, fresh: bool = true) -> void:
 		["quench_pipe", quench_pipe_id], ["separator", separator_id], ["compressor", compressor_id],
 		["gas_heater", gas_heater_id], ["gas_cooler", gas_cooler_id], ["gas_mix", gas_mix_id],
 		["makeup_valve", makeup_id], ["vent_valve", vent_id], ["relief", relief_id], ["relief_pipe", relief_pipe_id], ["feed_from", feed_from_id], ["divert", divert_id],
-		["charge", charge_id], ["product_pipe", product_pipe_id], ["recycle", recycle_id],
+		["charge", charge_id], ["charge_pump", charge_pump_id], ["draw_pump", draw_pump_id], ["product_pipe", product_pipe_id], ["recycle", recycle_id],
 	]:
 		if plant.has(optional[0]) and int(optional[1]) < 0:
 			missing = true
@@ -785,6 +801,10 @@ func _input(event: InputEvent) -> void:
 			_load("joined")
 		KEY_O:
 			_do("compressor_toggle")
+		KEY_B:
+			_do("blanket_toggle")
+		KEY_G:
+			_do("draw_pump_toggle")
 		KEY_D:
 			_do("vent_toggle")
 		KEY_ENTER, KEY_KP_ENTER:
@@ -899,6 +919,26 @@ func _do(action: String) -> void:
 			_send(
 				"start the compressor" if on else "stop the compressor: no hydrogen back to the oil",
 				{"cmd": "set_compressor_on", "node": int(compressor_id), "on": on}
+			)
+		"blanket_toggle", "blanket_off", "blanket_on":
+			# The feed drum's gas (M98): lost, down to the air, or put back.
+			if not PLANTS[plant_key].has("blanket_bar"):
+				_say("no drum under a gas blanket on this plant", true)
+				return
+			var hold := action == "blanket_on" or (action == "blanket_toggle" and _blanket_lost())
+			var bar := float(PLANTS[plant_key]["blanket_bar"])
+			_send(
+				"the feed drum's gas blanket back at %.1f bar" % bar if hold else "the feed drum loses its gas blanket: open to the air",
+				{"cmd": "set_reservoir_pressure", "node": int(feed_id), "pressure": bar * 1.0e5 if hold else ATMOSPHERE_PA}
+			)
+		"draw_pump_toggle":
+			if draw_pump_id < 0:
+				_say("no gas oil pump on this plant", true)
+				return
+			var on := not bool(_node(draw_pump_id)["kind"]["on"])
+			_send(
+				"start the gas oil pump" if on else "stop the gas oil pump: under its gas the feed drum gets nothing",
+				{"cmd": "set_pump_on", "node": int(draw_pump_id), "on": on}
 			)
 		"firing_up", "firing_down":
 			if preheater_id < 0:
@@ -1474,7 +1514,7 @@ func _draw() -> void:
 		get_viewport_rect().size.x - 60, 15, 2, BAD if message_bad else GOOD
 	)
 	Screen.legend(self, Vector2(30, 768), [
-		"W/S feed temperature   Up/Down feed valve   F/V preheater firing   C/X product cooler   D hydrogen vent%s   Tab pick loop   A auto/manual   Q/Z loop target" % ("   O compressor" if _mixed() else ""),
+		"W/S feed temperature   Up/Down feed valve   F/V preheater firing   C/X product cooler   D hydrogen vent%s   Tab pick loop   A auto/manual   Q/Z loop target" % ("   O compressor   B drum's gas blanket   G gas oil pump" if _mixed() else ""),
 		"E emergency stop   R reset trips   P patch holes   M repair wall   T clear charts   Space pause   [ ] speed   start over:  1 calm  2 trip  3 quench  4 wall  5 hydrogen  6 h2 quench  7 crude unit",
 	], DIM, 14, 22.0)
 	if halted != "":
@@ -1664,15 +1704,35 @@ func _draw_feed_drum(x: float) -> void:
 	)
 	draw_rect(rect, SHELL, false, 3.0)
 	var drawn := _flow(feed_from_id)
+	if _node(feed_id)["kind"].has("blanket"):
+		var lost := _blanket_lost()
+		_text(Vector2(x + 34, LINE_Y - 36), "gas LOST" if lost else "gas %s" % _bar(float(_node(feed_id)["kind"]["blanket"])), BAD if lost else DIM, 13)
+	if draw_pump_id >= 0 and not bool(_node(draw_pump_id)["kind"]["on"]):
+		_text(Vector2(x - 30, rect.position.y - 74), "gas oil pump OFF", BAD, 13)
 	_text(Vector2(x - 30, rect.position.y - 58), "from the crude unit", INK, 13)
 	_text(Vector2(x + 8, rect.position.y - 40), "-- kg/s" if is_nan(drawn) else "%.1f kg/s" % drawn, DIM, 13)
 	_text(Vector2(x + 8, rect.position.y - 24), _c(float(_edge(feed_from_id)["stream"]["temperature"])) if _solved() else "--", DIM, 13)
-	var lines := ["feed drum", "%.2f m" % _drum_level_m(), _c(_feed_k()), "charges %s" % ("--" if is_nan(_feed_flow()) else "%.1f kg/s" % _feed_flow())]
+	var lines := ["feed drum", "%.2f m" % _drum_level_m(), _c(_feed_k()), "charges %s" % ("--" if is_nan(_feed_flow()) else "%.1f kg/s" % (snappedf(_feed_flow(), 0.1) + 0.0))]
 	_label_under(x, rect.end.y + 18, lines)
+	if _charge_boils():
+		_text(Vector2(x + 34, LINE_Y - 19), "charge pump CAVITATES", BAD, 13)
 	var spill := _flow(divert_id)
 	if spill > 0.01:
 		draw_polyline(PackedVector2Array([Vector2(rect.position.x, LINE_Y), Vector2(x - 42, LINE_Y), Vector2(x - 42, rect.end.y + 82)]), Screen.WARN, 3.0)
 		_text(Vector2(x - 42, rect.end.y + 98), "%.1f kg/s to its tank, uncracked" % spill, Screen.WARN, 13)
+
+
+## The feed drum's blanket is gone: its gas is at the air's pressure.
+func _blanket_lost() -> bool:
+	return float(_node(feed_id)["kind"].get("blanket", INF)) <= ATMOSPHERE_PA
+
+
+## The charge pump's oil boils at its suction, as the engine publishes it.
+func _charge_boils() -> bool:
+	if charge_pump_id < 0:
+		return false
+	var suction = _node(charge_pump_id).get("cavitation")
+	return suction != null and bool(suction["cavitating"])
 
 
 ## The feed drum's level [m], from its share of the height the snapshot declares.

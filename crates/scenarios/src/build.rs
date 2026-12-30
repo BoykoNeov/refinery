@@ -4447,6 +4447,7 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
             // reason a column draw and an exchanger coupling are resolved in
             // their own passes rather than here.
             vent_to: _,
+            blanket_bar,
             composition,
         } => {
             let area = SquareMeter(*area_m2);
@@ -4476,6 +4477,7 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
                 temperature: c_to_k(*temperature_c),
                 composition,
                 ambient_ua: WattPerKelvin(*ambient_exchange_ua_w_per_k),
+                blanket: blanket_bar.map(bar_to_pa),
             };
             tank.mass = tank.mass_at_level(slate, Meter(*initial_level_m));
             NodeKind::Tank(tank)

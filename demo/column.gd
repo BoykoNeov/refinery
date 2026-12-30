@@ -87,7 +87,7 @@
 #               meets in the overhead line and the condenser; less vapour and
 #               the gap closes. The pressure plant's keys.
 #
-#   joined      scenarios/crude_unit_hydrocracker_vent_control.toml — the drum plant
+#   joined      scenarios/crude_unit_hydrocracker_blanket.toml — the drum plant
 #               feeding a hydrocracker (M91.6, §88.6): its gas oil goes to the
 #               reactor's feed drum, its reactor to the same flare. The drum
 #               plant's keys, and beside the gas oil what the reactor does with
@@ -548,7 +548,7 @@ const PLANTS := {
 	},
 	"joined":
 	{
-		"scenario": "res://scenarios/crude_unit_hydrocracker_vent_control.toml",
+		"scenario": "res://scenarios/crude_unit_hydrocracker_blanket.toml",
 		"title": "The drum plant feeding a hydrocracker: push the crude unit and see what reaches the reactor",
 		"furnace": "furnace",
 		"feed_pipe": "transfer_line",

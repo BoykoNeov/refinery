@@ -5421,6 +5421,7 @@ mod tests {
                 temperature,
                 composition: Composition::pure(1, 0),
                 ambient_ua: WattPerKelvin::ZERO,
+                blanket: None,
             }),
         )
     }
