@@ -12,6 +12,21 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M101 is CLOSED (2026-12-30): what is wrong with the plant right now, as one list (DESIGN §101),
+the user's choice after M100.**
+- **The engine**: `Snapshot::alarms`, every limit the snapshot already says is passed, oldest first,
+  each with what it is about, how bad and the tick it began. No new physics, no limit invented, and
+  nothing in a tick reads it.
+- **What it does**: M99's fault that no trip sees, the nitrogen main lost with the drum's vent stuck
+  open, reads downwards: 0.6 min the blanket's supply loop at its top, 8.1 the charge pump short of
+  suction, 13.4 the charge's flow loop at its top.
+- **The screens**: a strip along the top of all six, newest first; on the map the whole list and a
+  badge on each node it names.
+- **Found**: "column pressure high" is true half of the time where a loop holds that pressure, and a
+  PI loop on its stop leaves it every other tick (C50). Both blinked until measured.
+- **Left open**: F13 (the list has no memory, and does not say what a person did or what has no
+  declared limit); B86, C52, C47, C50, C37.
+
 **M100 is CLOSED (2026-12-30): a short line whose limit moves fast no longer stops the plant (DESIGN
 §100), the user's choice after M99.**
 - **The engine**: a holding column's draw is corrected until it is at what its line delivers, where

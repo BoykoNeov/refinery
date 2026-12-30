@@ -1,0 +1,117 @@
+faults.rs 40, Newton, crude_unit_hydrocracker_nitrogen_main (the compressor case never ran: a compressor is not a pump)
+== main lost
+== charge pump stopped
+    0.67 min + Notice LoopAtMax charge_oil_flow
+== main lost, vent open
+    0.64 min + Notice LoopAtMax blanket_supply_pressure
+    8.05 min + Warning PumpSuctionShort charge_pump
+   13.43 min + Notice LoopAtMax charge_oil_flow
+== cooling lost
+    0.01 min + Alarm CoolingLost column
+    0.02 min + Warning ColumnPressureHigh column
+    0.03 min + Notice LoopAtMax drum_vent_pressure
+    0.10 min + Notice TraysWeeping column
+    0.64 min + Warning TraysFlooding column
+    1.42 min - TraysFlooding column
+    1.86 min + Alarm ColumnAtDesignPressure column
+    1.86 min + Alarm ReliefLifting column_psv
+    1.86 min - ColumnPressureHigh column
+    7.20 min - ReliefLifting column_psv
+    7.21 min + Warning ColumnPressureHigh column
+    7.21 min - ColumnAtDesignPressure column
+   12.55 min + Warning TraysFlooding column
+== gas oil pump stopped
+    4.78 min + Warning TraysFlooding column
+== crude halved
+    2.12 min + Warning TraysFlooding column
+
+strip.rs newton (simple: the same plants, differ: 0)
+same vessel_pressure_control ticks with an alarm: 0
+same tank_temperature_heating ticks with an alarm: 0
+same water_slug ticks with an alarm: 0
+same tank_temperature_control ticks with an alarm: 0
+same tank_pump_valve ticks with an alarm: 0
+same tank_runs_dry ticks with an alarm: 4774
+same tank_overheat_trip ticks with an alarm: 4646
+same tank_overflow ticks with an alarm: 3142
+same tank_overfill_trip ticks with an alarm: 4765
+same tank_level_fill_pump_hold ticks with an alarm: 2914
+same tank_level_fill_control ticks with an alarm: 0
+same wet_rundown ticks with an alarm: 0
+same tank_level_fill_check_valve ticks with an alarm: 3859
+same tank_level_control ticks with an alarm: 0
+same tank_flow_control ticks with an alarm: 0
+same relief_twin_vessels ticks with an alarm: 5843
+same relief_pop_cycle ticks with an alarm: 3614
+same relief_blowdown ticks with an alarm: 5875
+same pump_cavitation_flow_limit ticks with an alarm: 5999
+same pump_gas_lock ticks with an alarm: 0
+same knockout_drum ticks with an alarm: 0
+same leaking_line ticks with an alarm: 0
+same hydrocracker_wall_failure ticks with an alarm: 3251
+same hydrocracker_runaway ticks with an alarm: 0
+same hydrocracker_trip ticks with an alarm: 2303
+same hydrocracker_quench ticks with an alarm: 0
+same product_cooler ticks with an alarm: 1919
+same hydrocracker_makeup ticks with an alarm: 2206
+same hydrocracker_hydrogen_wall ticks with an alarm: 5670
+same hydrocracker_hydrogen_quench ticks with an alarm: 0
+same hydrocracker_hydrogen_leak ticks with an alarm: 2206
+same hydrocracker_hydrogen ticks with an alarm: 2272
+same hydrocracker_bed ticks with an alarm: 0
+same heat_recovery ticks with an alarm: 0
+same gas_valve ticks with an alarm: 0
+same gas_receiver_check_valve ticks with an alarm: 0
+same gas_line ticks with an alarm: 0
+same furnace_restart_permissive ticks with an alarm: 5735
+same furnace_outlet_control ticks with an alarm: 0
+same furnace_low_flow_trip ticks with an alarm: 2984
+same furnace_heater ticks with an alarm: 0
+same furnace_dry_fired ticks with an alarm: 4235
+same furnace_coil_trip_autoreset ticks with an alarm: 2677
+same furnace_coil_trip ticks with an alarm: 5946
+same furnace_cascade_control ticks with an alarm: 701
+same furnace_burst_during_stop ticks with an alarm: 5946
+same furnace_burnout ticks with an alarm: 4856
+same flashing_rundown ticks with an alarm: 0
+same fired_gas_drum ticks with an alarm: 0
+same fcc_reactor ticks with an alarm: 0
+same fcc_plant ticks with an alarm: 0
+same crude_unit_wetter ticks with an alarm: 0
+same crude_unit_wet ticks with an alarm: 0
+same crude_unit_trays ticks with an alarm: 0
+same hydrocracker_mixed_hot_gas ticks with an alarm: 0
+same hydrocracker_mixed ticks with an alarm: 0
+same crude_unit_pumps_lifted ticks with an alarm: 0
+same crude_unit_pumps_grade ticks with an alarm: 0
+same crude_unit_stripped ticks with an alarm: 0
+same crude_unit_pressure ticks with an alarm: 0
+same crude_unit_overfill ticks with an alarm: 0
+same crude_unit_steam ticks with an alarm: 0
+same crude_unit_loops ticks with an alarm: 0
+same crude_unit_overhead ticks with an alarm: 0
+same crude_unit_hydrocracker_vent_control ticks with an alarm: 6000
+same crude_unit_hydrocracker_relief ticks with an alarm: 6000
+same crude_unit_hydrocracker_offgas ticks with an alarm: 6000
+same crude_unit_hydrocracker_nitrogen_main ticks with an alarm: 0
+same crude_unit_hydrocracker_nitrogen ticks with an alarm: 6000
+same crude_unit_hydrocracker_mixed ticks with an alarm: 6000
+same crude_unit_holdup_pumps_lifted ticks with an alarm: 0
+same crude_unit_holdup_pumps_grade ticks with an alarm: 0
+same crude_unit_holdup ticks with an alarm: 0
+same crude_unit_empty ticks with an alarm: 6000
+same crude_unit_hydrocracker ticks with an alarm: 0
+same crude_unit_boiling ticks with an alarm: 0
+same crude_unit ticks with an alarm: 0
+same crude_column_recovery_train ticks with an alarm: 0
+same crude_column_recovery ticks with an alarm: 0
+same crude_unit_cold ticks with an alarm: 0
+same crude_column_overheated ticks with an alarm: 0
+same crude_column_cascade ticks with an alarm: 0
+same crude_column_hot_feed ticks with an alarm: 0
+same crude_column_boiloff ticks with an alarm: 0
+same crude_column ticks with an alarm: 0
+same cooler_chiller ticks with an alarm: 0
+same cavitating_pump ticks with an alarm: 6000
+same crude_unit_hydrocracker_blanket ticks with an alarm: 0
+differ: 0

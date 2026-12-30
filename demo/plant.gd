@@ -287,6 +287,7 @@ func _draw() -> void:
 	_draw_leak()
 	_draw_fire()
 
+	Screen.alarms(self, snapshot)
 	_text(Vector2(30, 40), _readout(sim.tick_index()), INK)
 	Screen.legend(self, Vector2(30, 64), ["P puncture    F fire    R repair + extinguish"], PIPE)
 	# What the plant is there to show, its file's description (M87); I hides

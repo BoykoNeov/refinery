@@ -8,8 +8,8 @@ answer costs.
 (B) in the future**; the **builder (C) after that, much later**. The aim
 behind it, in the user's words: one complex plant that can show how a change
 or a problem in one component propagates — while exploring components in
-isolation stays valuable. So nothing below is built yet; B's pieces wait for
-the user to open them.
+isolation stays valuable. B's pieces wait for the user to open them; step 1 was
+opened and built as M101 (2026-12-30, DESIGN §101).
 
 ## The question
 
@@ -40,16 +40,16 @@ valve's lift, a tank's overflow, a pump's `cavitating`, a column's
 `drum_limit`/`base_limit`, flooded trays, a furnace's burst tubes, a bed's
 failed wall, a loop at its limit. Each screen hunts for the ones it knows.
 
-- [ ] `Snapshot::alarms: Vec<Alarm>` — `{ node | edge, kind, since_tick,
+- [x] `Snapshot::alarms: Vec<Alarm>` — `{ node | edge, kind, since_tick,
       severity: notice | warning | alarm }`, **derived from fields the
       snapshot already has**, in one function in `core/src/snapshot.rs`. No
       new physics, no thresholds invented: an alarm exists only where the
       snapshot already says a limit is passed.
-- [ ] Written only when non-empty (`skip_serializing_if`), so a plant with
+- [x] Written only when non-empty (`skip_serializing_if`), so a plant with
       nothing wrong keeps its fingerprint — M38's `by_hand` precedent
       (`docs/DEFERRED.md`, row F2). Plants that do raise one move, wire only: say which,
       and get the user's nod before refreshing the baseline.
-- [ ] The map and the kit's alarm strip (`docs/GAME.md` §3.3) read it.
+- [x] The map and the kit's alarm strip (`docs/GAME.md` §3.3) read it.
 
 ### 2. Targets (scenario file, new optional table)
 

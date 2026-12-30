@@ -343,6 +343,67 @@ static func text(canvas: CanvasItem, at: Vector2, line: String, color: Color, si
 	canvas.draw_string(ThemeDB.fallback_font, at, line, HORIZONTAL_ALIGNMENT_LEFT, -1, fitting_size(line, room, size), color)
 
 
+## An alarm's colour, by its severity (M101): broken or spilling, running short,
+## at the end of its range.
+static func alarm_color(alarm: Dictionary) -> Color:
+	match str(alarm["severity"]):
+		"alarm":
+			return BAD
+		"warning":
+			return WARN
+	return DIM
+
+
+## What an alarm says, in the engine's own words (`Snapshot::alarms`): its kind
+## and the name of what it is about, "pump suction short: charge pump".
+static func alarm_text(snapshot: Dictionary, alarm: Dictionary) -> String:
+	var lists := {"node": "nodes", "pipe": "edges", "loop": "controls", "trip": "trips"}
+	var at: Dictionary = alarm["at"]
+	var where := "?"
+	for key in at:
+		for entry in snapshot[lists[key]]:
+			if int(entry["id"]) == int(at[key]):
+				where = str(entry["name"])
+	return ("%s: %s" % [alarm["kind"], where]).replace("_", " ")
+
+
+## When an alarm was first seen, on the plant's clock: "12:30" in minutes and
+## seconds.
+static func alarm_time(snapshot: Dictionary, alarm: Dictionary) -> String:
+	var tick := float(snapshot["tick"])
+	var per_tick := float(snapshot["sim_time"]) / tick if tick > 0.0 else 0.0
+	var seconds := int(float(alarm["since_tick"]) * per_tick)
+	return "%d:%02d" % [seconds / 60, seconds % 60]
+
+
+## The alarm strip along the top edge of every screen (M101): what is past a
+## limit right now, newest first, as many as fit and then how many did not.
+## Dim and short when nothing is.
+static func alarms(canvas: CanvasItem, snapshot: Dictionary) -> void:
+	const SIZE := 12
+	const BASELINE := 14.0
+	if snapshot.is_empty():
+		return
+	var standing: Array = snapshot.get("alarms", [])
+	var font := ThemeDB.fallback_font
+	var right := canvas.get_viewport_rect().size.x - 30.0
+	if standing.is_empty():
+		canvas.draw_string(font, Vector2(30, BASELINE), "no alarms", HORIZONTAL_ALIGNMENT_LEFT, -1, SIZE, DIM.darkened(0.3))
+		return
+	var x := 30.0
+	for i in standing.size():
+		var alarm: Dictionary = standing[standing.size() - 1 - i]
+		var line := "%s  %s" % [alarm_time(snapshot, alarm), alarm_text(snapshot, alarm)]
+		var width := font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, SIZE).x
+		var left := standing.size() - i
+		# Room kept for the count of those left out.
+		if i > 0 and x + width > right - (70.0 if left > 1 else 0.0):
+			canvas.draw_string(font, Vector2(x, BASELINE), "+ %d more" % left, HORIZONTAL_ALIGNMENT_LEFT, -1, SIZE, DIM)
+			return
+		canvas.draw_string(font, Vector2(x, BASELINE), line, HORIZONTAL_ALIGNMENT_LEFT, -1, SIZE, alarm_color(alarm))
+		x += width + 26.0
+
+
 ## The key legend at the bottom of a screen: `lines` drawn `step` apart from
 ## `at` down, each fitted to `width` as `text` fits it, with `enter` (what
 ## Enter does: on a unit's screen, back to the map on the same plant, M84)

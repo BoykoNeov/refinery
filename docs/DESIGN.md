@@ -36658,3 +36658,55 @@ byte-identical on both solvers.
 
 48 of the engine's messages carried a run of stray spaces mid-sentence, this refusal's among them.
 They are closed up, the words unchanged.
+
+## 101. What is wrong right now, as one list (M101, 2026-12-30)
+
+Step 1 of `docs/plans/objectives-and-alarms.md`, the user's choice after M100. What is past a limit
+was spread over the snapshot, each screen hunting for the fields it knew. `Snapshot::alarms` is one
+list of it, made by one pure function, `core::alarms::standing`, from fields the snapshot already has.
+
+- **An entry**: `{ at, kind, severity, since_tick }`. `at` is `{"node":3}`, `{"pipe":5}`, `{"loop":1}`
+  or `{"trip":0}`; how far past, and which trays or draws, stays on the field the kind names.
+- **No limit invented**: a quantity the plant declares no limit for raises nothing. So a nitrogen main
+  lost raises nothing by itself, nor a boiling supply on a plant that flashes, nor a loop standing SHUT
+  (a vent's does on every calm day).
+- **Severity goes with the kind**: `alarm` broken, stopped by its protection or losing material;
+  `warning` doing less than it is asked to; `notice` at the end of its range.
+- **One cause, one entry, where the snapshot says one thing several ways**: a pump's suction names the
+  worst (gas locked, drawing vapour, short, cavitating), a column's pressure too (relief overwhelmed,
+  at design, high). Two things a player mends apart stay two: burst tubes and the pipe they leak from.
+- **`since_tick`** is the tick of the first snapshot that showed it, of this stretch. The engine looks
+  after every tick and every command and keeps the last list for this alone, so it does not depend on
+  who asks or when. One a command raises carries the tick the plant stood at.
+- **The order is oldest first**, so a fault that spreads reads downwards.
+- **The key is absent when nothing is wrong**, so such a plant's snapshots are the bytes they were.
+  Nothing in a tick reads an alarm.
+
+**Two rules the measurements made.** `CondenserOperation::at_capacity` is "over the set pressure",
+true half of the time where a loop holds that pressure: "column pressure high" came and went a hundred
+times on a calm joined plant. Where a loop in AUTO has the pressure it now needs that loop at its top,
+and stands in place of the loop's own entry. And a PI loop on its stop steps off it every other tick
+(C50), to 0.997 at the lowest: 1 940 entries in 40 minutes. A loop is at its top from 0.99.
+
+**What faults on the joined plant read as** (`crude_unit_hydrocracker_nitrogen_main`, Newton, minutes
+after the fault):
+
+| the fault | what the list says |
+|---|---|
+| the nitrogen main lost, the drum's vent stuck open (§99, no trip sees it) | 0.6 the blanket's supply loop at its top; 8.1 the charge pump short of suction; 13.4 the charge's flow loop at its top |
+| the crude column's cooling lost | at once cooling lost, pressure high, the drum's vent wide open; 0.1 trays weeping; 0.6 to 1.4 flooding; 1.9 to 7.2 at the design pressure, its relief lifting; 12.6 flooding again |
+| the gas oil pump stopped | 4.8 the crude column's trays flooding |
+| the charge pump stopped | 0.7 the charge's flow loop at its top |
+| the nitrogen main lost, nothing else | nothing, in 40 minutes |
+
+**The cost**: 0.3 % of a tick on the joined plants (0.12 ms of 41), about a tenth on the smallest (0.01 ms of 0.1).
+
+**The screens**: a strip along the top edge of all six, newest first; on the map also the whole list,
+oldest first, heading the panel, and a badge on each node with a warning or an alarm. The words are
+the kind's own ("pump suction short: charge pump"), so no table of phrases has to keep step.
+
+**What moved**: 32 of the 88 plants raise something within 6 000 ticks, the same 32 on both solvers,
+and their snapshots gained the key. With `alarms` taken out all 88 are byte-identical on both.
+
+Tests: `alarms.rs`. Every kind is raised from the field that says it, or by a shipped plant's own
+story on both solvers. Probes: `tools/steptime/prototypes/m101_1/`.

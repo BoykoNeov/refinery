@@ -1527,6 +1527,7 @@ func _draw() -> void:
 	if snapshot.is_empty():
 		return
 
+	Screen.alarms(self, snapshot)
 	_text(Vector2(30, 34), PLANTS[plant_key]["title"], INK, 20)
 	var tick := sim.tick_index()
 	_text(

@@ -5,6 +5,8 @@
 //! rather than one file after another. Run one file's tests with a filter:
 //! `cargo test -p refinery-scenarios --test suite <module>::`.
 
+#[path = "alarms.rs"]
+mod alarms;
 #[path = "bed_reactor_reference.rs"]
 mod bed_reactor_reference;
 #[path = "bed_trip_reference.rs"]

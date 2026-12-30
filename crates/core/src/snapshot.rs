@@ -1490,4 +1490,10 @@ pub struct Snapshot {
     /// keeps those byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trips: Vec<TripSnapshot>,
+    /// Every limit the plant is past right now, oldest first (M101,
+    /// docs/DESIGN.md §101): one list of what the fields above say, made from
+    /// them by [`crate::alarms::standing`]. **Skipped when empty**, so a plant
+    /// with nothing wrong publishes the bytes it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alarms: Vec<crate::alarms::Alarm>,
 }

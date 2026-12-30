@@ -6,6 +6,7 @@
 //! - No panics: fallible paths return `SimError`.
 //! - SI units via `units` newtypes on all public APIs.
 
+pub mod alarms;
 pub mod components;
 pub mod energy;
 pub mod engine;

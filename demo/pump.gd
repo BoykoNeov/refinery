@@ -872,6 +872,7 @@ func _draw() -> void:
 		_text(Vector2(30, 40), message, BAD if message_bad else GOOD)
 		return
 
+	Screen.alarms(self, snapshot)
 	_text(Vector2(30, 34), PLANTS[plant_key]["title"], INK, 20)
 	_text(
 		Vector2(30, 60),

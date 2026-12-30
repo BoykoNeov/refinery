@@ -4,6 +4,7 @@
 //!   commands → hydraulic solve (quasi-steady) → transport → unit dynamics
 //!   → validation → snapshot available.
 
+use crate::alarms::{self, Alarm};
 use crate::components::{Composition, Slate};
 use crate::energy::{self};
 use crate::error::SimError;
@@ -490,6 +491,10 @@ pub struct Engine {
     /// at the next stop or at the top of the first tick that finds it restarted.
     /// Only published, never acted on — `NodeSnapshot::trip_stop`.
     not_restarted: std::collections::BTreeMap<NodeId, NotRestarted>,
+    /// The alarms standing at the last look (M101, docs/DESIGN.md §101): after
+    /// every tick and every command. Kept for `Alarm::since_tick` alone, so
+    /// that it does not depend on how often a frontend asks. Nothing acts on it.
+    alarms: Vec<Alarm>,
 }
 
 /// One stop that ended without a restart — see `Engine::not_restarted`.
@@ -575,6 +580,7 @@ impl Engine {
             last_supply_boiling: std::collections::BTreeMap::new(),
             held_equipment: std::collections::BTreeMap::new(),
             not_restarted: std::collections::BTreeMap::new(),
+            alarms: Vec::new(),
         }
     }
 
@@ -593,6 +599,17 @@ impl Engine {
     }
 
     pub fn apply(&mut self, cmd: Command) -> Result<(), SimError> {
+        self.carry_out(cmd)?;
+        self.look_for_alarms();
+        Ok(())
+    }
+
+    /// Take the alarms standing now as the last look's (M101).
+    fn look_for_alarms(&mut self) {
+        self.alarms = alarms::standing(&self.graph, &self.readings(), &self.alarms);
+    }
+
+    fn carry_out(&mut self, cmd: Command) -> Result<(), SimError> {
         // **An id naming nothing is refused here, before any arm runs** (M27,
         // docs/DESIGN.md §8). The graph indexes directly, so an out-of-range id
         // used to panic — rule 5's failure. One check at the top rather than one
@@ -2262,6 +2279,10 @@ impl Engine {
 
     pub fn tick(&mut self) -> Result<(), SimError> {
         let dt = self.config.dt;
+        if self.tick == 0 {
+            // What the plant was loaded with stands from tick 0.
+            self.look_for_alarms();
+        }
         // The line flash may forget the last tick's answers (M69.1,
         // docs/DESIGN.md §74.1): it remembers them for one tick only.
         self.line_flash.begin_tick();
@@ -3888,6 +3909,7 @@ impl Engine {
         self.last_cavitation = cavitation;
         self.last_supply_boiling = supply;
         self.tick += 1;
+        self.look_for_alarms();
         Ok(())
     }
 
@@ -5090,6 +5112,13 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        let mut snapshot = self.readings();
+        snapshot.alarms = alarms::standing(&self.graph, &snapshot, &self.alarms);
+        snapshot
+    }
+
+    /// The snapshot before its alarms, which are read off it.
+    fn readings(&self) -> Snapshot {
         let sol = self.last_solution.as_ref();
         let nodes = self
             .graph
@@ -5529,6 +5558,7 @@ impl Engine {
             tanks,
             controls,
             trips,
+            alarms: Vec::new(),
         }
     }
 

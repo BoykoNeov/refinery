@@ -1462,6 +1462,7 @@ func _draw() -> void:
 		# line: they are drawn over a strip of the background (M88).
 		draw_rect(Rect2(0, 0, size.x, HEADINGS_BOTTOM), BACKGROUND)
 		draw_rect(Rect2(0, size.y - FOOTER, size.x, FOOTER), BACKGROUND)
+	Screen.alarms(self, snapshot)
 	_text(Vector2(30, 34), plants[plant_index].replace("_", " "), INK, 20)
 	_text(
 		Vector2(30, 60),
@@ -1506,6 +1507,14 @@ func _draw_plant() -> void:
 				# then sits just inside it, so both read at once and neither
 				# reaches the name under the node.
 				draw_rect(_box(int(node["id"])).grow(5.0), WARN, false, 2.0)
+			var worst := _alarm_on(int(node["id"]))
+			if not worst.is_empty():
+				# What the alarm list names, where it stands (M101): on the
+				# corner, clear of the outlines and of the name under it.
+				var box := _box(int(node["id"]))
+				var corner := Vector2(box.end.x, box.position.y)
+				draw_circle(corner, 8.0, Screen.alarm_color(worst))
+				_text(corner + Vector2(-2, 5), "!", BACKGROUND, 13)
 			if hovered.get("node", -1) == int(node["id"]):
 				var grow := 2.0 if selected.get("node", -1) == int(node["id"]) else 5.0
 				draw_rect(_box(int(node["id"])).grow(grow), INK, false, 1.5)
@@ -2146,6 +2155,12 @@ func _overview_lines() -> Array:
 	var picked := _entry("nodes", int(selected.get("node", -1)))
 	if not picked.is_empty():
 		lines.append(["picked (Up/Down, M)", str(picked["name"]).replace("_", " "), WARN, 0])
+	var alarms: Array = snapshot.get("alarms", [])
+	if not alarms.is_empty():
+		# Oldest first: a fault that spreads reads downwards.
+		lines.append(["ALARMS — since, oldest first", "", DIM, 0])
+		for alarm in alarms:
+			lines.append(["%s  %s" % [Screen.alarm_time(snapshot, alarm), Screen.alarm_text(snapshot, alarm)], "", Screen.alarm_color(alarm), 1])
 	lines.append(["LOOPS — Tab picks, A auto/manual, Q/Z target", "", DIM, 0])
 	var loops: Array = snapshot.get("controls", [])
 	if loops.is_empty():
@@ -2176,6 +2191,18 @@ func _overview_lines() -> Array:
 		lines.append(["trips at", "%s %s" % ["≥" if trip["direction"] == "high" else "≤", _value_text(trip["limit"])], INK, 1])
 		lines.append(["measured", _value_text(trip.get("measurement")), INK, 1])
 	return lines
+
+
+## The worst alarm standing on node `id`, the oldest of several as bad; {} for
+## none. A notice marks nothing: the equipment still does its job.
+func _alarm_on(id: int) -> Dictionary:
+	var worst := {}
+	for alarm in snapshot.get("alarms", []):
+		if int(alarm["at"].get("node", -1)) != id or alarm["severity"] == "notice":
+			continue
+		if worst.is_empty() or (alarm["severity"] == "alarm" and worst["severity"] != "alarm"):
+			worst = alarm
+	return worst
 
 
 ## A loop's or a trip's `watches` — {"node": i}, {"pipe": i} or {"coil": i} —

@@ -12346,3 +12346,11 @@ Ledger B87, the user's choice after M99.
 
 - [x] **M100.1** a holding column's draw is corrected until it is at its line's limit (DESIGN §100).
   B87 closed.
+
+## M101 — what is wrong right now, as one list
+
+`docs/plans/objectives-and-alarms.md` step 1, the user's choice after M100.
+
+- [x] **M101.1** `Snapshot::alarms`: every limit the snapshot says is passed, oldest first, each with
+  the tick it began (DESIGN §101).
+- [x] **M101.2** the strip on all six screens; the list and the badges on the map.
