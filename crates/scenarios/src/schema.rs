@@ -527,6 +527,13 @@ pub enum NodeDef {
         /// tank open to the air. See `TankState::blanket`.
         #[serde(default)]
         blanket_bar: Option<f64>,
+        /// The blanket's own gas (M99, docs/DESIGN.md §99): `blanket = { supply =
+        /// "blanket_supply", vent = "blanket_vent" }`, naming the two valves it
+        /// comes and goes by. `blanket_bar` is then the pressure the tank starts
+        /// at, and the gas it holds follows from it. Absent: a blanket whose
+        /// regulator is perfect.
+        #[serde(default)]
+        blanket: Option<BlanketDef>,
         /// Initial tank contents. Same rule as `Source::composition`.
         #[serde(default)]
         composition: Option<BTreeMap<String, f64>>,
@@ -1054,6 +1061,23 @@ pub struct OffGasDef {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MakeUpGasDef {
+    pub supply: String,
+    pub vent: String,
+    /// The pressure [bar absolute] a regulator on the supply's line holds, off a
+    /// source at more (M99, docs/DESIGN.md §99): it is then this that must stand
+    /// below the column's own. Absent: the source is at the supply's pressure.
+    #[serde(default)]
+    pub regulated_bar: Option<f64>,
+}
+
+/// A closed tank's gas blanket (M99, docs/DESIGN.md §99), the two `valve`s it is,
+/// by name: `supply`, one pipe into it from a `source` of one gas and one out of
+/// it into the tank; `vent`, one pipe into it from the tank and one out of it to
+/// an `atmosphere` or a `sink`. Both declare `x_t`; a loop on the tank's pressure
+/// or a hand moves them. **`deny_unknown_fields`**.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlanketDef {
     pub supply: String,
     pub vent: String,
 }

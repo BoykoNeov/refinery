@@ -18,7 +18,7 @@
 //! The plants are the shipped `hydrocracker_bed.toml`, `hydrocracker_trip.toml`,
 //! `hydrocracker_quench.toml`, `hydrocracker_wall_failure.toml`,
 //! `hydrocracker_hydrogen_wall.toml`, `hydrocracker_hydrogen_quench.toml` and
-//! `crude_unit_hydrocracker_blanket.toml`;
+//! `crude_unit_hydrocracker_nitrogen_main.toml`;
 //! their physics is gated in `crates/scenarios/tests/`
 //! (`hydrocracker_reference.rs`, `bed_trip_reference.rs`, `quench_reference.rs`,
 //! `bed_wall_reference.rs`, `hydrogen_leak_reference.rs`,
@@ -744,7 +744,7 @@ fn slow_the_hydrogen_quench_timeline_vents_the_loop_and_wins_the_bed_back() {
 #[test]
 fn slow_the_joined_timeline_trips_and_restarts_the_reactor() {
     let mut screen = Screen::load(
-        "crude_unit_hydrocracker_blanket.toml",
+        "crude_unit_hydrocracker_nitrogen_main.toml",
         &[
             "feed_drum",
             "charge_pump",
@@ -869,32 +869,53 @@ fn slow_the_joined_timeline_trips_and_restarts_the_reactor() {
     assert_eq!(trip(&screen, 0), "armed");
     assert_eq!(trip(&screen, 1), "armed");
 
-    // The drum's gas blanket lost (M98.2, §98): the charge pump boils its suction
-    // and sends nothing, and no trip sees it. Back after five minutes, so is the
-    // charge.
-    assert_eq!(snap["nodes"][17]["name"], "feed_drum");
-    assert_eq!(snap["nodes"][18]["name"], "charge_pump");
-    let boils = |screen: &Screen| {
-        screen.snap()["nodes"][18]["cavitation"]["cavitating"]
-            .as_bool()
-            .unwrap()
-    };
-    let blanket = |screen: &Screen| {
-        screen.snap()["nodes"][17]["kind"]["blanket"]
+    // The nitrogen main lost and the drum's vent stuck open (M99, §99): the gas
+    // leaks away, the charge pump runs short of suction, and no trip sees it. Both
+    // back after a quarter of an hour, so is the charge.
+    for (id, name) in [
+        (17, "feed_drum"),
+        (18, "charge_pump"),
+        (38, "nitrogen_main"),
+        (44, "blanket_vent"),
+    ] {
+        assert_eq!(snap["nodes"][id]["name"], name);
+    }
+    assert_eq!(snap["controls"][11]["name"], "blanket_vent_pressure");
+    // What the charge pump's suction leaves of its head: under the drum's oil
+    // alone, at that oil's own pressure, it has half the metres it needs.
+    let head = |screen: &Screen| {
+        screen.snap()["nodes"][18]["pump_suction"]["head_fraction"]
             .as_f64()
             .unwrap()
     };
-    assert!(!boils(&screen));
-    assert_eq!(blanket(&screen), 350_000.0);
-    screen.send(r#"{"cmd":"set_reservoir_pressure","node":17,"pressure":101325.0}"#);
-    screen.run_to(10_200);
-    assert!(boils(&screen));
-    assert_eq!(blanket(&screen), 101_325.0);
-    assert!(flow(&screen, "charge_inlet").abs() < 1.0e-6);
+    let drum = |screen: &Screen| {
+        let kind = &screen.snap()["nodes"][17]["kind"];
+        let gas = kind["gas_space"]["mass"].as_f64().unwrap();
+        (kind["blanket"].as_f64().unwrap() / 1.0e5, gas)
+    };
+    assert!(head(&screen) > 0.999);
+    let (bar, gas) = drum(&screen);
+    println!("JOINED gas: {bar:.3} bar, {gas:.2} kg");
+    assert!((bar - 3.5).abs() < 0.05, "{bar}");
+    screen.send(r#"{"cmd":"set_reservoir_pressure","node":38,"pressure":101325.0}"#);
+    screen.send(r#"{"cmd":"set_controller_mode","loop_id":11,"mode":"manual"}"#);
+    screen.send(r#"{"cmd":"set_valve_opening","node":44,"opening":1.0}"#);
+    screen.run_to(11_400);
+    let (bar, left) = drum(&screen);
+    let charge = flow(&screen, "charge_inlet");
+    println!("JOINED gas lost: {bar:.3} bar, {left:.2} kg, charge {charge:.2} kg/s");
+    assert!(head(&screen) < 0.9, "{}", head(&screen));
+    assert!(charge < 13.0, "{charge}");
+    assert!(
+        bar < 2.0 && left < gas / 4.0,
+        "{bar} bar, {left} of {gas} kg"
+    );
     assert_eq!(trip(&screen, 0), "armed");
     assert_eq!(trip(&screen, 1), "armed");
-    screen.send(r#"{"cmd":"set_reservoir_pressure","node":17,"pressure":350000.0}"#);
-    screen.run_to(10_800);
-    assert!(!boils(&screen));
-    assert!(flow(&screen, "charge_inlet") > 10.0);
+    screen.send(r#"{"cmd":"set_reservoir_pressure","node":38,"pressure":800000.0}"#);
+    screen.send(r#"{"cmd":"set_controller_mode","loop_id":11,"mode":"auto"}"#);
+    screen.run_to(12_000);
+    assert!(head(&screen) > 0.999);
+    assert!((drum(&screen).0 - 3.6).abs() < 0.15, "{}", drum(&screen).0);
+    assert!(flow(&screen, "charge_inlet") > 13.0);
 }

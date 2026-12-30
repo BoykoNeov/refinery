@@ -113,6 +113,7 @@ fn tank(name: &str) -> Node {
             composition: Composition::pure(2, 0),
             ambient_ua: WattPerKelvin::ZERO,
             blanket: None,
+            gas_space: None,
         }),
     )
 }

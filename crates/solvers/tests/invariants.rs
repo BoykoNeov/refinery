@@ -3019,6 +3019,7 @@ fn tank_node(name: &str, mass: f64, fluid: &Fluid) -> Node {
             composition: fluid.composition.clone(),
             ambient_ua: WattPerKelvin::ZERO,
             blanket: None,
+            gas_space: None,
         }),
         heat_input: Watt(0.0),
     }

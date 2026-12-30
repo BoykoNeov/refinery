@@ -179,6 +179,7 @@ fn agree_tank_drain() {
             composition: Composition::pure(1, 0),
             ambient_ua: WattPerKelvin::ZERO,
             blanket: None,
+            gas_space: None,
         }),
     ));
     let snk = g.add_node(node("snk", sink(P_ATM.value())));
@@ -203,6 +204,7 @@ fn agree_tank_pump_valve() {
             composition: Composition::pure(1, 0),
             ambient_ua: WattPerKelvin::ZERO,
             blanket: None,
+            gas_space: None,
         }),
     ));
     let pmp = g.add_node(node(

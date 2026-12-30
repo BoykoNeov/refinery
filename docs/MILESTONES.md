@@ -12,6 +12,21 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M99 is CLOSED (2026-12-30): the feed drum's nitrogen comes off a main two units share (DESIGN
+§99), the user's choice after M98.**
+- **The engine**: a tank may count its blanket's gas, `blanket = { supply, vent }`: a mass of it over
+  the liquid's own vapour, two valves on ordinary pressure loops. `make_up_gas.regulated_bar` lets the
+  crude column take its nitrogen off a main at more. Every older plant byte-identical on both solvers.
+- **The plant**: `crude_unit_hydrocracker_nitrogen_main`, M98's with both.
+- **What it does**: lose the main and nothing moves. Then the drum breathes, or its vent sticks open,
+  and with no gas to make it up its pressure goes to its oil's own, the charge pump is short of
+  suction and the charge falls from 14.5 to 8 kg/s. The crude column has lost its cover from a vacuum
+  by the same fault. No trip sees any of it.
+- **The screens**: both draw this plant; on the reactor screen `B` is now the nitrogen main and `L`
+  sticks the drum's vent open.
+- **Left open**: B87 (the gas oil pump stopped and then the column's cooling cut stops the plant, on
+  M98's as well); C52 (what the closed drum's gas does not do); B86, C47, C50, C37.
+
 **M98 is CLOSED (2026-12-29): the joined plant's feed drum (DESIGN §97, §98), the user's choice
 after M97.**
 - **The engine**: a tank may stand under a gas blanket, `blanket_bar`; `set_reservoir_pressure`

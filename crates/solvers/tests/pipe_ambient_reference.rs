@@ -111,6 +111,7 @@ fn tank_node(name: &str, mass_kg: f64, temperature: Kelvin) -> Node {
             composition: Composition::pure(1, 0),
             ambient_ua: WattPerKelvin::ZERO,
             blanket: None,
+            gas_space: None,
         }),
     )
 }

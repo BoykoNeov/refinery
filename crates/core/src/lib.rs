@@ -10,6 +10,7 @@ pub mod components;
 pub mod energy;
 pub mod engine;
 pub mod error;
+pub mod gas_space;
 pub mod graph;
 pub mod snapshot;
 pub mod stream;

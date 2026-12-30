@@ -90,6 +90,7 @@ fn holdup(name: &str, mass: f64, temperature: f64, light: f64, ua: f64) -> Node 
                 .expect("two fractions in (0, 1)"),
             ambient_ua: WattPerKelvin(ua),
             blanket: None,
+            gas_space: None,
         }),
         heat_input: Watt::ZERO,
     }

@@ -36552,3 +36552,84 @@ command, the refusals, boiling); `crude_unit_hydrocracker_blanket.rs` (the plant
 where the holding ends); `slow_the_drum_runs_dry_from_any_level` (stop 2) and
 `slow_a_dry_drum_takes_its_feed_back` (stop 3, 2 420 ticks: no shorter run comes to it).
 Replays: `tools/steptime/prototypes/m98_2/`.
+
+## 99. The feed drum's own gas, off a main two units share (M99, 2026-12-29/30)
+
+The user's choice after M98. That drum's 3.5 bar was a number in the file, and the only way to lose
+it was to type another. A blanket is a mass of gas with a supply and a vent, and what fails on a real
+plant is one of those, often somewhere else.
+
+**The gas** (`core::graph::GasSpace` on the tank, `core::gas_space::settle`). A tank with `blanket =
+{ supply, vent }` holds a counted mass `m` of one gas, at its liquid's temperature:
+
+```
+P = P_bubble(T, x) + m·R·T/(M·V)        V = A·(H − level)
+```
+
+Dalton's law, the gas ideal, the liquid's own vapour beside it at equilibrium. The vapour matters
+here: the drum's gas oil makes 1.90 of the 3.5 bar, so nitrogen fills the other 1.60, 11.6 kg of it.
+`TankState::blanket` holds the result, and everything that read it before still does. `blanket_bar`
+is the pressure the tank starts at, and the loader finds the gas that means. Such a tank never
+stands above its boiling point, so `boiloff` is not asked.
+
+**The valves** are two `valve` nodes, one pipe each side, on ordinary pressure loops or by hand: a
+tank with a gas space may be a loop's measurement, which no tank could. The flow solver works out
+what they pass from the pressures the tick starts from, by ISA-75.01's gas equation (§95's), one way
+only (`network::gas_space_flows`). Three bounds are numerical: neither overshoots the pressure that
+drives it, a tick vents at most half of any one thing in the space, and a tank under 1 % full vents
+gas alone. No shipped plant reaches the first two.
+
+**What the vent takes.** The gas and the vapour by their partial pressures, so eight parts in nine
+of it by mass is oil. That oil is debited from the liquid cut by cut, and takes its latent heat: with
+the vent open a quarter of an hour the drum is 2 to 3 K colder. The test closes mass, each cut and
+heat to 1e-9.
+
+**One main** (`make_up_gas.regulated_bar`). The crude column's nitrogen (§92) came from a source at
+1.15 bar, which could not feed a drum at 3.5. The source is now a main at 8 bar, and the column takes
+it through a regulator that holds 1.15, or passes on what the main has when that is less. Lose the
+main and both units have lost it.
+
+**The plant**, `crude_unit_hydrocracker_nitrogen_main`: `_blanket` with that main, a supply valve
+(Kv 4) held at 3.5 bar and a vent (Kv 25) at 3.7. At rest both are shut and it runs as `_blanket`
+does.
+
+| on Newton | main up | main lost |
+|---|---|---|
+| a calm day | 3.50 bar | 3.50 bar: nothing moves |
+| charge pump off 15 min, then on | 3.70, then 3.50; 6.4 kg of 11.6 out by the vent | 3.70, then falling with the level and nothing to stop it |
+| the vent stuck open | 3.50, the supply feeding it | 1.95 bar after 7 min and 1.77 after 11; the charge pump has 80 % of its head after 15, the charge 14.5 → 8 kg/s |
+| the vent stuck open, main back and vent on its loop | | 3.5 bar in 90 s, the charge back at once |
+| the crude column pulled down (§92) | drum 1.14 bar | 1.00 bar |
+
+So a lost main is a fault that hides: no reading moves until something makes the drum breathe, and
+then it is the hydrocracker's charge that suffers, and the crude column's cover that is gone. No trip
+sees any of it. The pump is short of suction and does not boil: the drum's oil stands at its own
+boiling pressure, and the 2.5 m of it over the pump are half the 5 m it needs.
+
+**A fault found on the way.** A drum run dry passes on what it is fed (§28), and that sum took in the
+nitrogen with the oil. All 12 of 12 starting levels stopped on the tick the drum emptied, the pipes'
+densities not settling. The gas now stays out of it (`energy::mixed_inflow_edges`, as a column's
+does), and all 12 run.
+
+**Not built.** The vapour held in the space is not counted in the plant's mass: some 90 kg at rest,
+against 8 tonnes of liquid. A drum that is filled overflows as an open one does (§27). A drum run dry
+does not blow its gas down the charge line. It has no relief valve of its own. Refused, each by name:
+a line of any other shape, a supply that is not one pure gas, a
+`blanket_bar` under the liquid's own boiling pressure, and `set_reservoir_pressure` on such a tank.
+
+**The key range** (`tools/steptime/prototypes/m99_1/range.rs`, on Newton): the main at 8, 1.01 and 0.1
+bar with each of twelve second faults, the two valves by hand, their targets crossed and moved, and
+the drum run dry, 57 stories, all run. Of 16 random half-hour walks on every key, these included, 14
+run. The two that stop are one fault, and `_blanket` has it too (ledger B87): the gas oil pump
+stopped, then the crude column's cooling cut.
+
+87 older plants byte-identical on both solvers. 25 mutations of the new code, all caught.
+
+**The screens.** Both draw this plant. On the reactor screen `B` loses the nitrogen main and puts it
+back, and `L` sticks the drum's vent open and puts it back on its loop. The drum shows its pressure and its
+nitrogen, and in red a lost main, a vent by hand, and what the pump's suction leaves of its head. The
+recorded story ends on both faults at once, at 80 min, and their repair at 95.
+
+Tests: `tank_gas_space_reference.rs` (the law, the valves and the books by hand on a small drum, both
+solvers; the refusals); `crude_unit_hydrocracker_nitrogen_main.rs` (the plant). Replays:
+`tools/steptime/prototypes/m99_1/`.

@@ -9,9 +9,9 @@ use crate::energy::{self};
 use crate::error::SimError;
 use crate::graph::{
     Actuator, ActuatorLimit, ControlAction, ControlLoop, ControlMode, ControlledValue, EdgeId,
-    LeakRole, LiquidStop, LoopId, MeasuredVariable, MeasurementPoint, NodeId, NodeKind, PlantGraph,
-    SeparatorState, SetpointRange, Trip, TripAction, TripDirection, TripId, TripReset, TripState,
-    TubeState, WallState,
+    GasSpace, LeakRole, LiquidStop, LoopId, MeasuredVariable, MeasurementPoint, NodeId, NodeKind,
+    PlantGraph, SeparatorState, SetpointRange, Trip, TripAction, TripDirection, TripId, TripReset,
+    TripState, TubeState, WallState,
 };
 use crate::snapshot::{
     CavitationSnapshot, ColumnDuty, ColumnOperation, Command, ComponentSnapshot, ControlSnapshot,
@@ -941,6 +941,15 @@ impl Engine {
                     // A closed tank's gas blanket (M98.2, docs/DESIGN.md §98).
                     // Down to the atmosphere, which is the blanket lost: a
                     // tank's shell does not stand a vacuum.
+                    // Not one that counts its gas (M99, docs/DESIGN.md §99): its
+                    // pressure is what the gas and the liquid come to.
+                    NodeKind::Tank(tank) if tank.gas_space.is_some() => {
+                        return Err(SimError::InvalidCommand(format!(
+                            "'{name}' holds its blanket's gas: its pressure is what that gas and \
+                             its liquid come to. Move the gas's supply, its two valves or their \
+                             loops"
+                        )))
+                    }
                     NodeKind::Tank(tank) if tank.blanket.is_some() => {
                         if pressure.value() < P_ATM.value() {
                             return Err(SimError::InvalidCommand(format!(
@@ -2395,7 +2404,7 @@ impl Engine {
                     continue;
                 }
                 // Nor its make-up gas's, in or out (M94, §92): written below.
-                if self.graph.gas_line_column(eid) == Some(nid) {
+                if self.graph.gas_line_owner(eid) == Some(nid) {
                     continue;
                 }
                 if let Some(idx) = draws.iter().position(|d| d.outlet == other) {
@@ -2599,6 +2608,9 @@ impl Engine {
         // DESIGN.md §89.5), and every reader this tick must see the phases the
         // solve sent out, not the ones they left behind.
         let mut held_drums: Vec<(NodeId, SeparatorState)> = Vec::new();
+        // A closed tank's gas likewise, whose vent is read off it (M99,
+        // docs/DESIGN.md §99): what it ends the tick with, and its pressure.
+        let mut held_gas: Vec<(NodeId, GasSpace, Pascal)> = Vec::new();
         for nid in self.graph.holdup_evaluation_order()? {
             // Through `heat_load`, not off `heat_input` directly: that function
             // is the single owner of "how much heat enters this node", summing
@@ -2635,6 +2647,12 @@ impl Engine {
                                              // is a mix rather than its own start-of-tick fluid (M24, §28 fork 4);
                                              // summed for every holdup so the loop below has one shape.
             let mut outflow_component_rate = vec![0.0; self.slate.len()];
+            // A closed tank's gas (M99, docs/DESIGN.md §99): what it holds as
+            // the tick starts, and the net rate of it arriving [kg/s].
+            let gas_space = self.graph.gas_space(nid).cloned();
+            let mut gas_rate = 0.0;
+            // Whether any of the liquid's vapour left with it.
+            let mut vapour_vented = false;
             for (eid, _other, incoming) in self.graph.incident(nid) {
                 // A tank's own overflow is not a flux into its balance: the
                 // spill below debits the inventory directly, after the boil-off,
@@ -2722,6 +2740,56 @@ impl Engine {
                 let stream = &self.graph.pipe(eid).stream;
                 let flow = stream.mass_flow.value();
                 let into_node = if incoming { flow } else { -flow };
+                // Its gas in, and out with the liquid's vapour in it (M99,
+                // docs/DESIGN.md §99): that vapour is the liquid's loss, cut by
+                // cut, and takes its latent heat with it. Each valve passes one
+                // way, its pipes declared that way.
+                if let Some(space) = gas_space.as_ref().filter(|space| {
+                    space.supply.line.contains(&eid) || space.vent.line.contains(&eid)
+                }) {
+                    if incoming {
+                        let arriving_t = energy::edge_temperature_at(
+                            &self.graph,
+                            &self.slate,
+                            self.enthalpy.as_ref(),
+                            node_temperature,
+                            &node_states.composition,
+                            &node_states.column_separation,
+                            eid,
+                            flow,
+                            dissipation_of(&solution, eid),
+                            nid,
+                        )?;
+                        let gas = Composition::pure(self.slate.len(), space.component);
+                        net_enthalpy += self
+                            .enthalpy
+                            .enthalpy_flux(&self.slate, &gas, KgPerSec(flow), arriving_t)?
+                            .value();
+                        gas_rate += flow;
+                    } else if let NodeKind::Tank(tank) = &self.graph.node(nid).kind {
+                        net_enthalpy -= self
+                            .enthalpy
+                            .enthalpy_flux(
+                                &self.slate,
+                                &space.mixture,
+                                KgPerSec(flow),
+                                tank.temperature,
+                            )?
+                            .value()
+                            + flow * space.latent.value();
+                        for (c, share) in space.mixture.fractions().iter().enumerate() {
+                            if c == space.component {
+                                gas_rate -= flow * share;
+                            } else if flow * share > 0.0 {
+                                vapour_vented = true;
+                                outflow_component_rate[c] += flow * share;
+                                outflow_mass_rate += flow * share;
+                                net_mass -= flow * share;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // The raw stored flow, not `into_node`: the helper selects the
                 // upwind end from the sign, and `into_node` has been re-signed
                 // positive-into-this-tank, which would name the wrong end on
@@ -2865,7 +2933,10 @@ impl Engine {
             // inventory: the sweep's verdict, read rather than re-asked, so the
             // books debit exactly what the outlets carried (M62.3,
             // docs/DESIGN.md §67.3).
-            let layered = node_states.tank_draw.contains_key(&nid);
+            let layered = node_states.tank_draw.contains_key(&nid)
+                // Nor its inventory's fractions, where its gas took vapour out
+                // (M99, docs/DESIGN.md §99).
+                || vapour_vented;
             if let NodeKind::Tank(tank) = &mut self.graph.node_mut(nid).kind {
                 let mass_old = tank.mass.value();
                 // The inventory's enthalpy at the composition that actually
@@ -2873,12 +2944,25 @@ impl Engine {
                 // with — the two differ only while a tank's contents are
                 // changing, and using one for both would book the enthalpy of a
                 // mixture that was never in the vessel.
-                let energy_old = self.enthalpy.enthalpy_stock(
+                let mut energy_old = self.enthalpy.enthalpy_stock(
                     &self.slate,
                     &tank.composition,
                     Kg(mass_old),
                     tank.temperature,
                 )?;
+                // Its gas stands at the liquid's temperature, and is heated and
+                // cooled with it (M99, docs/DESIGN.md §99).
+                let gas_mass = gas_space
+                    .as_ref()
+                    .map(|space| Kg((space.mass.value() + gas_rate * dt.value()).max(0.0)));
+                if let Some(space) = &gas_space {
+                    energy_old += self.enthalpy.enthalpy_stock(
+                        &self.slate,
+                        &Composition::pure(self.slate.len(), space.component),
+                        space.mass,
+                        tank.temperature,
+                    )?;
+                }
 
                 // Composition: a per-component mass balance over the tick,
                 // explicit Euler like every other slow state here.
@@ -3000,15 +3084,31 @@ impl Engine {
                     // here: under a shaped `cp` this is a quadratic root and under
                     // the constant one it is `T_REF + energy/(mass·cp)` to the bit
                     // (docs/DESIGN.md §20 fork 2).
-                    let value = self
-                        .enthalpy
-                        .temperature_from_enthalpy(
+                    let value = match (&gas_space, gas_mass) {
+                        // The liquid and its gas together.
+                        (Some(space), Some(gas)) => {
+                            let mut held: Vec<f64> = tank
+                                .composition
+                                .fractions()
+                                .iter()
+                                .map(|share| share * mass_new)
+                                .collect();
+                            held[space.component] += gas.value();
+                            self.enthalpy.temperature_from_enthalpy(
+                                &self.slate,
+                                &Composition::from_weights(&held)?,
+                                energy_new,
+                                mass_new + gas.value(),
+                            )?
+                        }
+                        _ => self.enthalpy.temperature_from_enthalpy(
                             &self.slate,
                             &tank.composition,
                             energy_new,
                             mass_new,
-                        )?
-                        .value();
+                        )?,
+                    }
+                    .value();
                     tank.temperature = energy::checked_temperature(value, || {
                         // Both sides are ENERGIES over this tick, and both are
                         // stated against the START-of-tick inventory that
@@ -3052,15 +3152,23 @@ impl Engine {
                 // and that is the pressure a well-mixed atmospheric holdup
                 // boils at. Reading the bottom pressure would also make the term
                 // a function of LEVEL, so a tank would stop boiling as it filled.
-                if let Some(boil) = self.boiloff.boil_off(
-                    &self.slate,
-                    &tank.composition,
-                    Kg(mass_new),
-                    tank.temperature,
-                    tank.surface_pressure(),
-                    self.thermo.as_ref(),
-                    self.enthalpy.as_ref(),
-                )? {
+                // Not under a gas space (M99, docs/DESIGN.md §99): its pressure is
+                // the liquid's own bubble pressure and the gas's on top, so it
+                // never stands above its boiling point. What it evaporates
+                // leaves by the vent.
+                let boiled = match gas_space {
+                    Some(_) => None,
+                    None => self.boiloff.boil_off(
+                        &self.slate,
+                        &tank.composition,
+                        Kg(mass_new),
+                        tank.temperature,
+                        tank.surface_pressure(),
+                        self.thermo.as_ref(),
+                        self.enthalpy.as_ref(),
+                    )?,
+                };
+                if let Some(boil) = boiled {
                     let vapour_mass = boil.vapour_mass.value();
                     // Rule 5's backstop on a seam: a model that returns more
                     // vapour than the holdup holds would drive the inventory
@@ -3167,6 +3275,28 @@ impl Engine {
                         tank.composition.clone(),
                         tank.temperature,
                     ));
+                }
+
+                // The gas space the tick leaves (M99, docs/DESIGN.md §99), on
+                // the liquid's end-of-tick state: what the next tick is pushed by.
+                if let (Some(mut space), Some(mass)) = (gas_space, gas_mass) {
+                    let left = crate::gas_space::settle(
+                        &self.slate,
+                        self.thermo.as_ref(),
+                        tank,
+                        space.component,
+                        mass,
+                    )
+                    .map_err(|e| match e {
+                        SimError::Numerical(why) => {
+                            SimError::Numerical(format!("tank '{node_name}': {why}"))
+                        }
+                        other => other,
+                    })?;
+                    space.mass = mass;
+                    space.mixture = left.mixture;
+                    space.latent = left.latent;
+                    held_gas.push((nid, space, left.pressure));
                 }
             } else if let NodeKind::Vessel(vessel) = &mut self.graph.node_mut(nid).kind {
                 // The tank's balance over a compressible substance. Mass,
@@ -3432,6 +3562,20 @@ impl Engine {
         for (nid, drum) in held_drums {
             self.graph.node_mut(nid).kind = NodeKind::Separator(Box::new(drum));
         }
+        // A closed tank's vent carries its liquid's vapour in the gas (M99,
+        // docs/DESIGN.md §99): the latent heat the tick took out with it.
+        for (nid, space, pressure) in held_gas {
+            let NodeKind::Tank(tank) = &mut self.graph.node_mut(nid).kind else {
+                continue;
+            };
+            let latent = tank.gas_space.as_ref().map(|was| was.latent);
+            tank.gas_space = Some(Box::new(space.clone()));
+            tank.blanket = Some(pressure);
+            for edge in space.vent.line {
+                let stream = &mut self.graph.pipe_mut(edge).stream;
+                stream.latent = latent.filter(|_| stream.mass_flow.value() > 0.0);
+            }
+        }
         // 3b′. A column's relief line carries a vapour (M75.3.2, docs/DESIGN.md
         //      §80.6): its latent heat per kilogram, `heat/ṁ − cp·(T − T_REF)`,
         //      so the stream's enthalpy flux on the engine's datum
@@ -3491,7 +3635,11 @@ impl Engine {
             // Tank inventory is integrated here, so a NaN in it would otherwise
             // escape into the next tick's hydraulics via the hydrostatic head.
             if let NodeKind::Tank(tank) = &node.kind {
-                if !tank.mass.is_finite() || !tank.temperature.is_finite() {
+                let gas = tank
+                    .gas_space
+                    .as_ref()
+                    .map_or(0.0, |space| space.mass.value());
+                if !tank.mass.is_finite() || !tank.temperature.is_finite() || !gas.is_finite() {
                     return Err(SimError::NonFiniteState {
                         location: format!("tank '{}'", node.name),
                     });
@@ -3550,7 +3698,7 @@ impl Engine {
                 continue;
             }
             // Nor does its make-up gas (M94, §92), before its first flow.
-            if self.graph.gas_valve_column(nid).is_some() {
+            if self.graph.gas_valve_owner(nid).is_some() {
                 continue;
             }
             let (Some(pressure), Some(temperature), Some(composition)) = (
@@ -4871,8 +5019,16 @@ impl Engine {
     /// overhead holds it at (M94, docs/DESIGN.md §92): its supply's pressure
     /// may move, its temperature and composition may not.
     fn refuse_make_up_gas(&self, node: NodeId, what: &str) -> Result<(), SimError> {
-        match self.graph.gas_supply_column(node) {
+        match self.graph.gas_supply_owner(node) {
             None => Ok(()),
+            Some(tank) if self.graph.gas_space(tank).is_some() => {
+                Err(SimError::InvalidCommand(format!(
+                    "'{}' supplies tank '{}' with its blanket's gas: its {what} cannot be moved, \
+                     its pressure can",
+                    self.graph.node(node).name,
+                    self.graph.node(tank).name
+                )))
+            }
             Some(column) => Err(SimError::InvalidCommand(format!(
                 "'{}' supplies column '{}' with its make-up gas, which its overhead holds as one \
                  gas at one temperature: its {what} cannot be moved, its pressure can",

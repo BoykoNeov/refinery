@@ -218,6 +218,8 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     resolve_make_up_gas(&mut graph, &slate, scenario)?;
     // And its drum's off-gas vent (M95.1, §94).
     resolve_off_gas(&mut graph, scenario)?;
+    // And each closed tank's gas, its two valves and their lines (M99, §99).
+    resolve_gas_spaces(&mut graph, &slate, scenario)?;
 
     // Step 2b: thermally pair the exchanger sides, after every node exists so
     // both ends of a coupling can be resolved regardless of file order.
@@ -307,10 +309,16 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
         };
         // A column's make-up gas stands in its own lines (M94, §92).
         // Its drum's off-gas line stands in the oil's, as its relief's does.
+        // A closed tank's gas in its own (M99, §99).
         let index = graph
-            .gas_line_column(eid)
-            .and_then(|column| graph.column_make_up_gas(column))
-            .map_or_else(|| seed_component_index(&slate, phase), |gas| gas.component);
+            .gas_line_owner(eid)
+            .and_then(|owner| {
+                graph
+                    .column_make_up_gas(owner)
+                    .map(|gas| gas.component)
+                    .or_else(|| graph.gas_space(owner).map(|space| space.component))
+            })
+            .unwrap_or_else(|| seed_component_index(&slate, phase));
         graph.pipe_mut(eid).stream.composition = Composition::pure(slate.len(), index);
     }
 
@@ -466,6 +474,9 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
     // And a supply must not boil at its own declared pressure (M52,
     // docs/DESIGN.md §57) — the rule the supply commands keep at runtime.
     require_supplies_below_boiling(&graph, thermo.as_ref(), line_flash.as_ref(), &slate)?;
+    // The gas each closed tank's declared pressure means, over its liquid's own
+    // vapour (M99, docs/DESIGN.md §99).
+    fill_gas_spaces(&mut graph, thermo.as_ref(), &slate)?;
 
     let config = EngineConfig {
         dt: refinery_core::units::Seconds(scenario.simulation.dt),
@@ -4448,6 +4459,8 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
             // their own passes rather than here.
             vent_to: _,
             blanket_bar,
+            // Read by `resolve_gas_spaces`, once the pipes exist.
+            blanket: _,
             composition,
         } => {
             let area = SquareMeter(*area_m2);
@@ -4478,6 +4491,7 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
                 composition,
                 ambient_ua: WattPerKelvin(*ambient_exchange_ua_w_per_k),
                 blanket: blanket_bar.map(bar_to_pa),
+                gas_space: None,
             };
             tank.mass = tank.mass_at_level(slate, Meter(*initial_level_m));
             NodeKind::Tank(tank)
@@ -6218,7 +6232,20 @@ fn resolve_make_up_gas(
                     graph.node(into.1).name
                 ))
             })?;
-        let supply_pressure = *pressure;
+        // A regulator on the line holds less than the main (M99, §99).
+        let regulated = declared.regulated_bar.map(bar_to_pa);
+        if let Some(held) = regulated {
+            if !(held.value() > 0.0 && held.value() < pressure.value()) {
+                return Err(supply_says(format!(
+                    "its regulated_bar = {} is not between nothing and the {:.5} bar of '{}', \
+                     which the regulator takes it from",
+                    bar(held.value()),
+                    bar(pressure.value()),
+                    graph.node(into.1).name
+                )));
+            }
+        }
+        let supply_pressure = regulated.unwrap_or(*pressure);
         if supply_pressure.value() >= at_rest {
             return Err(supply_says(format!(
                 "its supply stands at {:.5} bar, not below the {:.5} bar the column's pressure is \
@@ -6284,6 +6311,7 @@ fn resolve_make_up_gas(
             component,
             temperature,
             supply_pressure,
+            regulated,
             supply: gas_supply,
             full_open,
             vent: vent.vent,
@@ -6299,6 +6327,187 @@ fn resolve_make_up_gas(
                 condenser.make_up_gas = Some(gas);
             }
         }
+    }
+    Ok(())
+}
+
+/// Each closed tank's gas on the map (M99, docs/DESIGN.md §99): the two valves
+/// `blanket` names, their datasheets and lines copied onto the tank, which owns
+/// the flows. What the tank holds is worked out once the thermo model exists
+/// ([`fill_gas_spaces`]).
+///
+/// Refused, each by name: a tank with no `blanket_bar` to start at; a valve
+/// that is no `valve`, has no `x_t`, or is another's; a line of any other shape;
+/// a supply that is not one pure gas; a vent to anywhere but an `atmosphere` or a
+/// `sink`.
+fn resolve_gas_spaces(
+    graph: &mut PlantGraph,
+    slate: &Slate,
+    scenario: &ScenarioFile,
+) -> Result<(), SimError> {
+    use refinery_core::graph::{GasSpace, GasValve};
+    for (name, def) in &scenario.nodes {
+        let NodeDef::Tank {
+            blanket: Some(declared),
+            blanket_bar,
+            ..
+        } = def
+        else {
+            continue;
+        };
+        let refuse =
+            |why: String| SimError::Scenario(format!("tank '{name}' {why} (docs/DESIGN.md §99)."));
+        if blanket_bar.is_none() {
+            return Err(refuse(
+                "declares blanket and no blanket_bar, the pressure it starts at".into(),
+            ));
+        }
+        let tank = graph
+            .find_node(name)
+            .ok_or_else(|| SimError::Scenario(format!("internal: tank '{name}' was not built")))?;
+        // `valve`'s datasheet, and the far ends of its two pipes.
+        let gas_valve = |key: &str, valve: &str| {
+            let says = |why: String| {
+                SimError::Scenario(format!(
+                    "tank '{name}' declares blanket.{key} = '{valve}': {why} (docs/DESIGN.md §99)."
+                ))
+            };
+            let node = graph
+                .find_node(valve)
+                .ok_or_else(|| says("no node has that name".into()))?;
+            let NodeKind::Valve { cv_max, x_t, .. } = graph.node(node).kind else {
+                return Err(says("it is not a `valve`".into()));
+            };
+            if let Some(owner) = graph.gas_valve_owner(node) {
+                return Err(says(format!(
+                    "'{}' names it too; each one's valves are its own",
+                    graph.node(owner).name
+                )));
+            }
+            let x_t = gas_x_t(x_t).map_err(says)?;
+            let ((into, from), (out, to)) = one_pipe_through(graph, node)
+                .filter(|&((_, from), (_, to))| match key {
+                    "supply" => to == tank,
+                    _ => from == tank,
+                })
+                .ok_or_else(|| {
+                    says(
+                        match key {
+                            "supply" => {
+                                "its line is one pipe into it, declared from a `source`, and one \
+                                 out of it, declared to the tank — nothing between"
+                            }
+                            _ => {
+                                "its line is one pipe into it, declared from the tank, and one \
+                                 out of it, declared to an `atmosphere` or a `sink` — nothing \
+                                 between"
+                            }
+                        }
+                        .into(),
+                    )
+                })?;
+            Ok((
+                GasValve {
+                    cv_max,
+                    x_t,
+                    valve: node,
+                    line: [into, out],
+                },
+                if key == "supply" { from } else { to },
+            ))
+        };
+        let (supply, main) = gas_valve("supply", &declared.supply)?;
+        let (vent, flare) = gas_valve("vent", &declared.vent)?;
+        let component = match &graph.node(main).kind {
+            NodeKind::Source { composition, .. } => composition
+                .fractions()
+                .iter()
+                .position(|share| *share == 1.0)
+                .filter(|&i| slate.get(i).phase == Phase::Gas),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            refuse(format!(
+                "declares blanket.supply = '{}', whose line starts at '{}': it is no `source` of \
+                 one pure gas",
+                declared.supply,
+                graph.node(main).name
+            ))
+        })?;
+        if !matches!(
+            graph.node(flare).kind,
+            NodeKind::Atmosphere | NodeKind::Sink { .. }
+        ) {
+            return Err(refuse(format!(
+                "declares blanket.vent = '{}', whose line ends at '{}': it is no `atmosphere` or \
+                 `sink`",
+                declared.vent,
+                graph.node(flare).name
+            )));
+        }
+        if let NodeKind::Tank(state) = &mut graph.node_mut(tank).kind {
+            state.gas_space = Some(Box::new(GasSpace {
+                component,
+                mass: Kg(0.0),
+                mixture: Composition::pure(slate.len(), component),
+                latent: JPerKg(0.0),
+                supply,
+                vent,
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// The gas each closed tank holds at its declared pressure (M99, docs/DESIGN.md
+/// §99): what is left of `blanket_bar` over the liquid's own vapour pressure.
+fn fill_gas_spaces(
+    graph: &mut PlantGraph,
+    thermo: &dyn ThermoModel,
+    slate: &Slate,
+) -> Result<(), SimError> {
+    use refinery_core::gas_space::settle;
+    for node in graph.node_ids().collect::<Vec<_>>() {
+        let name = graph.node(node).name.clone();
+        let NodeKind::Tank(tank) = &mut graph.node_mut(node).kind else {
+            continue;
+        };
+        let (Some(component), Some(declared)) = (
+            tank.gas_space.as_ref().map(|space| space.component),
+            tank.blanket,
+        ) else {
+            continue;
+        };
+        let refuse =
+            |why: String| SimError::Scenario(format!("tank '{name}' {why} (docs/DESIGN.md §99)."));
+        let vapour = thermo
+            .bubble_pressure(slate, &tank.composition, tank.temperature)
+            .map_err(|e| {
+                refuse(format!(
+                    "declares blanket, whose pressure stands on the liquid's own vapour \
+                     pressure, which this plant's thermo model does not give: {e}"
+                ))
+            })?;
+        let gas = declared.value() - vapour.value();
+        if gas < 0.0 {
+            return Err(refuse(format!(
+                "declares blanket_bar = {:.5}, under the {:.5} bar its own liquid makes at {:.2} \
+                 K: a closed tank stands no lower",
+                declared.value() / 1e5,
+                vapour.value() / 1e5,
+                tank.temperature.value()
+            )));
+        }
+        // The ideal gas law, by its own one owner: a kilogram's pressure.
+        let of_one = tank.gas_pressure(slate, Kg(1.0), slate.get(component).molar_mass.value());
+        let mass = Kg(gas / of_one.value());
+        let state = settle(slate, thermo, tank, component, mass)?;
+        if let Some(space) = tank.gas_space.as_mut() {
+            space.mass = mass;
+            space.mixture = state.mixture;
+            space.latent = state.latent;
+        }
+        tank.blanket = Some(state.pressure);
     }
     Ok(())
 }

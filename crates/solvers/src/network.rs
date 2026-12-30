@@ -20,7 +20,8 @@ use refinery_core::components::{Composition, Phase, Slate};
 use refinery_core::energy::{boundary_temperature, leaving_vapour, upwind_end, NodeStates};
 use refinery_core::error::SimError;
 use refinery_core::graph::{
-    Blowdown, EdgeId, LeakRole, Node, NodeId, NodeKind, Pipe, PlantGraph, PumpSuction, TankState,
+    Blowdown, EdgeId, GasSpace, GasValve, LeakRole, Node, NodeId, NodeKind, Pipe, PlantGraph,
+    PumpSuction, TankState,
 };
 use refinery_core::traits::{
     CompressorSuctionState, EnthalpyModel, HydraulicSolution, LineFlashModel, PumpSuctionState,
@@ -3827,6 +3828,10 @@ where
     solution.loop_delivered = pins.loop_delivered;
     // And what a short draw line delivers (M86.2, §84.2).
     solution.draw_delivered = pins.draw_delivered;
+    // And what a closed tank's gas valves pass (M99, §99).
+    solution
+        .edge_mass_flow
+        .extend(gas_space_flows(graph, slate, dt));
     Ok(solution)
 }
 
@@ -4093,7 +4098,7 @@ fn relief_states(graph: &PlantGraph, pressures: &BTreeMap<NodeId, f64>) -> BTree
             relief_opening_at(kind, 0.0)?;
             // A column's relief opens on the column's pressure solve, never
             // on the network's (M75.3.2, docs/DESIGN.md §80.6).
-            if graph.relief_valve_column(nid).is_some() || graph.gas_valve_column(nid).is_some() {
+            if graph.relief_valve_column(nid).is_some() || graph.gas_valve_owner(nid).is_some() {
                 return None;
             }
             let open = pressures
@@ -6126,7 +6131,113 @@ pub fn march_draw_lines(
             },
         );
     }
+    // A closed tank's gas valves the same way (M99, docs/DESIGN.md §99).
+    for (_, space) in gas_spaces(graph) {
+        for valve in [&space.supply, &space.vent] {
+            let (inlet, _) = graph.endpoints(valve.line[0]);
+            pins.pressure
+                .insert(valve.valve, gas_end_pressure(&graph.node(inlet).kind));
+        }
+    }
     Ok(pins)
+}
+
+/// Every closed tank's gas space (M99, docs/DESIGN.md §99), ascending by tank;
+/// empty on every plant without one.
+fn gas_spaces(graph: &PlantGraph) -> Vec<(&TankState, &GasSpace)> {
+    graph
+        .node_ids()
+        .filter_map(|id| match &graph.node(id).kind {
+            NodeKind::Tank(tank) => Some((tank, tank.gas_space.as_deref()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The pressure a gas valve's line reads at an end of it [Pa]: a tank's over its
+/// liquid, a boundary's own. The pipes' losses are neglected, as a relief's are.
+fn gas_end_pressure(kind: &NodeKind) -> f64 {
+    match kind {
+        NodeKind::Tank(tank) => tank.surface_pressure().value(),
+        NodeKind::Source { pressure, .. } | NodeKind::Sink { pressure, .. } => pressure.value(),
+        _ => P_ATM.value(),
+    }
+}
+
+/// The most of the gas space one tick may vent [-]: a numerical bound, not
+/// physics, a hundred ticks away from any valve a drum is built with. Of the
+/// liquid's cuts the vapour takes, the same share.
+const MOST_VENTED: f64 = 0.5;
+
+/// What each closed tank's gas valves pass this tick [kg/s], on both pipes of
+/// each (M99, docs/DESIGN.md §99): the ISA gas valve (`gas_valve_mass_flow`,
+/// ISA-75.01) at the opening the loops left it, between pressures the tick starts
+/// from, one way only.
+///
+/// Neither overshoots the pressure that drives it, however large the valve or the
+/// tick: the supply lets in at most the gas that brings the tank up to it, and
+/// the vent at most what brings the space down to the flare's.
+fn gas_space_flows(graph: &PlantGraph, slate: &Slate, dt: Seconds) -> Vec<(EdgeId, f64)> {
+    let mut flows = Vec::new();
+    for (tank, space) in gas_spaces(graph) {
+        let opening = |valve: &GasValve| match graph.node(valve.valve).kind {
+            NodeKind::Valve { opening, .. } => opening,
+            _ => 0.0,
+        };
+        let pressure = tank.surface_pressure().value();
+        let volume = tank.gas_volume(slate).value();
+        let molar_mass = |mixture: &Composition| mixture.mean_molar_mass(slate).value();
+        // What `drive` [Pa] is worth of gas in the space [kg], ideal.
+        let worth = |drive: f64, molar_mass: f64| {
+            drive * volume * molar_mass / (R_GAS * tank.temperature.value())
+        };
+
+        let (source, _) = graph.endpoints(space.supply.line[0]);
+        let source = &graph.node(source).kind;
+        if let NodeKind::Source {
+            pressure: main,
+            temperature,
+            composition,
+        } = source
+        {
+            let through = molar_mass(composition);
+            let passed = crate::off_gas::gas_valve_mass_flow(
+                &space.supply,
+                opening(&space.supply),
+                (main.value(), pressure),
+                through,
+                temperature.value(),
+                vapour_gamma(slate, composition),
+            )
+            .min(worth((main.value() - pressure).max(0.0), through) / dt.value());
+            flows.extend(space.supply.line.map(|edge| (edge, passed)));
+        }
+
+        let (_, flare) = graph.endpoints(space.vent.line[1]);
+        let flare = gas_end_pressure(&graph.node(flare).kind);
+        let through = molar_mass(&space.mixture);
+        let mut vented = crate::off_gas::gas_valve_mass_flow(
+            &space.vent,
+            opening(&space.vent),
+            (pressure, flare),
+            through,
+            tank.temperature.value(),
+            vapour_gamma(slate, &space.mixture),
+        )
+        .min(worth((pressure - flare).max(0.0), through) / dt.value());
+        for (c, share) in space.mixture.fractions().iter().enumerate() {
+            let held = if c == space.component {
+                space.mass.value()
+            } else {
+                tank.mass.value() * tank.composition.fractions()[c]
+            };
+            if *share > 0.0 {
+                vented = vented.min(MOST_VENTED * held / (share * dt.value()));
+            }
+        }
+        flows.extend(space.vent.line.map(|edge| (edge, vented)));
+    }
+    flows
 }
 
 /// Where a line marches from, and the pressure it must arrive at where that
@@ -6457,6 +6568,7 @@ mod tests {
                     composition: Composition::pure(1, 0),
                     ambient_ua: WattPerKelvin::ZERO,
                     blanket: Some(Pascal(3.5e5)),
+                    gas_space: None,
                 })),
                 node(NodeKind::Pump {
                     h0: Meter(50.0),

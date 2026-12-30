@@ -12331,3 +12331,11 @@ from the crude unit to the hydrocracker.
 - [x] **M98.2** the drum under a gas blanket, `blanket_bar`, on
   `crude_unit_hydrocracker_blanket` (DESIGN §98), so that "cavitating" means a fault. C45 and
   B85 closed; B86 opened.
+
+## M99 — the feed drum's nitrogen, off the main two units share
+
+The user's choice after M98: the blanket fails because something upstream did.
+
+- [x] **M99.1** a tank that counts its blanket's gas, `blanket = { supply, vent }`, and a regulator
+  on the crude column's nitrogen, `regulated_bar`, so that one main feeds both units; on
+  `crude_unit_hydrocracker_nitrogen_main`, which both screens now draw (DESIGN §99). B87, C52 opened.

@@ -133,6 +133,7 @@ fn tank_node_with_ambient(
             composition: Composition::pure(1, 0),
             ambient_ua,
             blanket: None,
+            gas_space: None,
         }),
         heat_input: heat,
     }
@@ -1088,6 +1089,7 @@ fn build_boiling_plant(inputs: &BoilingInputs, slate: &Slate) -> PlantGraph {
                 .expect("two fractions in (0, 1)"),
             ambient_ua: WattPerKelvin::ZERO,
             blanket: None,
+            gas_space: None,
         }),
         heat_input: Watt::ZERO,
     });
@@ -1308,6 +1310,7 @@ fn a_vent_carries_a_latent_term_exactly_while_it_is_boiling() {
             composition: Composition::from_weights(&[0.5, 0.5]).expect("a 50/50 mix"),
             ambient_ua: WattPerKelvin::ZERO,
             blanket: None,
+            gas_space: None,
         }),
         heat_input: Watt::ZERO,
     });

@@ -1290,6 +1290,11 @@ pub struct MakeUpGas {
     pub temperature: Kelvin,
     /// The supply's pressure [Pa]: the drum's pressure it starts to flow at.
     pub supply_pressure: Pascal,
+    /// The pressure [Pa] a regulator on the supply's line holds, off a main at
+    /// more (M99, docs/DESIGN.md §99): `supply_pressure` is this, or the main's
+    /// once that is lower. `None`, and not serialized: the source is at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regulated: Option<Pascal>,
     /// The supply's check valve.
     pub supply: GasValve,
     /// Its drive at full opening [Pa] (`NodeKind::CheckValve::full_open`).
@@ -1814,9 +1819,55 @@ pub struct TankState {
     /// Pinned, like a reservoir's: the regulator that lets gas in as the level
     /// falls and out as it rises is taken as perfect, its gas is not counted,
     /// and none of it dissolves in the oil.
+    ///
+    /// With a [`GasSpace`] it is a result, not a pin: what the gas held and the
+    /// liquid's vapour come to, written at the end of each tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blanket: Option<Pascal>,
+    /// The blanket's own gas (M99, docs/DESIGN.md §99): what it holds and the two
+    /// valves it comes and goes by. `None`: a perfect regulator (`blanket`), or
+    /// an open tank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gas_space: Option<Box<GasSpace>>,
 }
+
+/// The gas over a closed tank's liquid (M99, docs/DESIGN.md §99): a mass of one
+/// gas, at the liquid's temperature, in the volume the liquid leaves, with the
+/// liquid's own vapour beside it. The pressure is the two partial pressures'
+/// sum, and is [`TankState::blanket`]:
+///
+/// ```text
+/// P = P_bubble(T, x) + m·R·T/(M·V)        V = A·(H − level)
+/// ```
+///
+/// Dalton's law, the gas ideal, the vapour at equilibrium over the liquid
+/// (Raoult's, whatever the thermo model makes of it). The vapour held is not
+/// counted: it is evaporated or condensed as the space grows or shrinks, about a
+/// hundredth of the liquid's mass on a drum of hot oil half full.
+///
+/// Both valves are `Valve` nodes on the map, one pipe each side, moved by a loop
+/// or by hand. The flow solver works out what they pass from the pressures the
+/// tick starts from; neither passes anything backwards.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GasSpace {
+    /// The gas, by its index in the slate.
+    pub component: usize,
+    /// Its mass held [kg]: a state. The liquid's vapour is not in it.
+    pub mass: Kg,
+    /// What the vent would pass, mass fractions: the gas and the liquid's vapour
+    /// by their partial pressures. Settled with the pressure, at a tick's end.
+    pub mixture: Composition,
+    /// That mixture's latent heat [J/kg], its vapour's.
+    pub latent: JPerKg,
+    /// Its supply's valve: from a source of the gas, into the tank.
+    pub supply: GasValve,
+    /// Its vent's: out of the tank, to a flare.
+    pub vent: GasValve,
+}
+
+/// The least of a tank's shell its gas keeps [-], a numerical floor: filled past
+/// it the liquid is at the brim, where it overflows (docs/DESIGN.md §27).
+const LEAST_GAS_SHARE: f64 = 0.01;
 
 /// The `ambient_ua` default: a perfectly insulated body.
 ///
@@ -2232,6 +2283,21 @@ impl TankState {
     /// or the atmosphere's on an open tank. What the contents boil against.
     pub fn surface_pressure(&self) -> Pascal {
         self.blanket.unwrap_or(P_ATM)
+    }
+
+    /// The volume the liquid leaves in the shell [m³].
+    pub fn gas_volume(&self, slate: &Slate) -> CubicMeter {
+        let free = self.height.value() - self.level(slate).value();
+        CubicMeter(self.area.value() * free.max(LEAST_GAS_SHARE * self.height.value()))
+    }
+
+    /// The partial pressure of `mass` of gas of `molar_mass` [kg/mol] in the
+    /// space over the liquid [Pa]: the ideal gas law, at the liquid's temperature.
+    pub fn gas_pressure(&self, slate: &Slate, mass: Kg, molar_mass: f64) -> Pascal {
+        Pascal(
+            mass.value() * R_GAS * self.temperature.value()
+                / (molar_mass * self.gas_volume(slate).value()),
+        )
     }
 
     /// Hydrostatic pressure at the tank bottom nozzle:
@@ -3911,7 +3977,7 @@ impl PlantGraph {
         let (from, _) = self.endpoints(edge);
         let node = self.node(from);
         let may_carry = matches!(
-            node.kind,
+            &node.kind,
             NodeKind::Column { .. }
                 | NodeKind::Pump { .. }
                 | NodeKind::Cooler { .. }
@@ -3926,9 +3992,10 @@ impl PlantGraph {
                 | NodeKind::Source { .. }
                 // A drum's vent on a pressure loop (M96.1, §95).
                 | NodeKind::Valve { .. }
-        ) || (matches!(node.kind, NodeKind::Junction)
-            && node.name.ends_with("__leak_point")
-            && !matches!(self.pipe(edge).leak, LeakRole::Orifice { .. }));
+        ) || matches!(&node.kind, NodeKind::Tank(tank) if tank.gas_space.is_some())
+            || (matches!(node.kind, NodeKind::Junction)
+                && node.name.ends_with("__leak_point")
+                && !matches!(self.pipe(edge).leak, LeakRole::Orifice { .. }));
         if !may_carry {
             return false;
         }
@@ -3937,7 +4004,7 @@ impl PlantGraph {
             return true;
         }
         // Its make-up gas's two lines (M94, §92).
-        if self.gas_line_column(edge).is_some() {
+        if self.gas_line_owner(edge).is_some() {
             return true;
         }
         self.node_ids().any(|id| match &self.node(id).kind {
@@ -4116,7 +4183,10 @@ impl PlantGraph {
             }
             if let Some(gas) = condenser.make_up_gas.as_mut() {
                 if supply {
-                    gas.supply_pressure = pressure;
+                    gas.supply_pressure = match gas.regulated {
+                        Some(held) if held.value() < pressure.value() => held,
+                        _ => pressure,
+                    };
                 }
                 if flare {
                     gas.flare_pressure = pressure;
@@ -4125,21 +4195,40 @@ impl PlantGraph {
         }
     }
 
-    /// The column whose make-up gas `node` supplies (M94).
-    pub fn gas_supply_column(&self, node: NodeId) -> Option<NodeId> {
+    /// The column whose make-up gas `node` supplies (M94), or the tank whose
+    /// blanket's it does (M99).
+    pub fn gas_supply_owner(&self, node: NodeId) -> Option<NodeId> {
+        let supplies = |valve: &GasValve| self.endpoints(valve.line[0]).0 == node;
         self.make_up_gases()
             .into_iter()
-            .find(|(_, gas)| self.endpoints(gas.supply.line[0]).0 == node)
+            .find(|(_, gas)| supplies(&gas.supply))
             .map(|(column, _)| column)
+            .or_else(|| {
+                self.node_ids().find(|&id| {
+                    self.gas_space(id)
+                        .is_some_and(|space| supplies(&space.supply))
+                })
+            })
+    }
+
+    /// `tank`'s gas space (M99, docs/DESIGN.md §99), or `None` on any other node.
+    pub fn gas_space(&self, tank: NodeId) -> Option<&GasSpace> {
+        match &self.node(tank).kind {
+            NodeKind::Tank(tank) => tank.gas_space.as_deref(),
+            _ => None,
+        }
     }
 
     /// The column whose make-up gas or off-gas `edge` carries, in or out (M94,
-    /// M95.1): every such pipe prescribed, carrying what its state says ([`Self::gas_line_flows`]).
-    pub fn gas_line_column(&self, edge: EdgeId) -> Option<NodeId> {
+    /// M95.1): every such pipe prescribed, carrying what its state says
+    /// ([`Self::gas_line_flows`]). Or the tank whose blanket's gas it does (M99,
+    /// docs/DESIGN.md §99), prescribed too, by the flow solver.
+    pub fn gas_line_owner(&self, edge: EdgeId) -> Option<NodeId> {
         let (from, _) = self.endpoints(edge);
         if !matches!(
             self.node(from).kind,
             NodeKind::Column { .. }
+                | NodeKind::Tank(_)
                 | NodeKind::Source { .. }
                 | NodeKind::CheckValve { .. }
                 | NodeKind::ReliefValve { .. }
@@ -4148,6 +4237,9 @@ impl PlantGraph {
             return None;
         }
         self.node_ids().find(|&id| {
+            if let Some(space) = self.gas_space(id) {
+                return space.supply.line.contains(&edge) || space.vent.line.contains(&edge);
+            }
             self.column_make_up_gas(id)
                 .is_some_and(|gas| gas.supply.line.contains(&edge))
                 || self
@@ -4157,8 +4249,9 @@ impl PlantGraph {
     }
 
     /// The column whose make-up gas's supply or drum's vent `node` is the valve of
-    /// (M94): what it passes is the column's, never its own law's.
-    pub fn gas_valve_column(&self, node: NodeId) -> Option<NodeId> {
+    /// (M94), or the tank whose blanket's supply or vent it is (M99): what it
+    /// passes is its owner's, never its own law's.
+    pub fn gas_valve_owner(&self, node: NodeId) -> Option<NodeId> {
         if !matches!(
             self.node(node).kind,
             NodeKind::CheckValve { .. } | NodeKind::ReliefValve { .. } | NodeKind::Valve { .. }
@@ -4166,6 +4259,9 @@ impl PlantGraph {
             return None;
         }
         self.node_ids().find(|&id| {
+            if let Some(space) = self.gas_space(id) {
+                return space.supply.valve == node || space.vent.valve == node;
+            }
             self.column_make_up_gas(id)
                 .is_some_and(|gas| gas.supply.valve == node)
                 || self.drum_vent(id).is_some_and(|vent| vent.valve == node)
@@ -4524,6 +4620,20 @@ impl PlantGraph {
                 }
                 Ok(())
             }
+            // A closed tank's gas (M99, docs/DESIGN.md §99): the vessel's bound.
+            (ControlledValue::Pressure { pa }, NodeKind::Tank(tank))
+                if tank.gas_space.is_some() =>
+            {
+                if !pa.is_finite() || pa.value() <= 0.0 {
+                    return Err(SimError::InvalidCommand(format!(
+                        "pressure setpoint {} Pa on tank '{}' is not a finite positive absolute \
+                         pressure",
+                        pa.value(),
+                        self.node(node).name
+                    )));
+                }
+                Ok(())
+            }
             (ControlledValue::Pressure { .. }, _) => Err(SimError::InvalidCommand(format!(
                 "node '{}' is not a vessel, so it has no pressure setpoint range",
                 self.node(node).name
@@ -4808,6 +4918,13 @@ impl PlantGraph {
             (MeasuredVariable::Pressure, NodeKind::Vessel(v)) => {
                 Ok(Some(ControlledValue::Pressure {
                     pa: v.pressure(slate),
+                }))
+            }
+            // Its gas space's, where the tank holds one (M99, docs/DESIGN.md
+            // §99): a state of its own, read over the liquid.
+            (MeasuredVariable::Pressure, NodeKind::Tank(tank)) if tank.gas_space.is_some() => {
+                Ok(Some(ControlledValue::Pressure {
+                    pa: tank.surface_pressure(),
                 }))
             }
             // **Refused, and the reason is measured rather than stylistic**
@@ -5215,6 +5332,7 @@ mod tests {
                 composition: Composition::from_weights(&[1.0 - water, water]).unwrap(),
                 ambient_ua: WattPerKelvin::ZERO,
                 blanket: None,
+                gas_space: None,
             }
         }
 

@@ -440,6 +440,15 @@ fn column_draw_at<'a>(
         NodeKind::Separator(drum) => {
             return Ok(Some((&drum.leaving(edge).composition, drum.temperature)))
         }
+        // A closed tank's vent carries what stands over its liquid (M99,
+        // docs/DESIGN.md §99); every other pipe out of it, its liquid.
+        NodeKind::Tank(tank) => {
+            return Ok(tank
+                .gas_space
+                .as_deref()
+                .filter(|space| space.vent.line.contains(&edge))
+                .map(|space| (&space.mixture, tank.temperature)))
+        }
         _ => return Ok(None),
     };
     // A pumparound loop's first pipe carries its draw stage's liquid (M72.2,
@@ -1079,9 +1088,13 @@ fn mixed_inflow_edges(
     // Nor a pumparound loop's return (M72.2, docs/DESIGN.md §77.2): the column
     // took that liquid into its own stage balances.
     inflows.retain(|(edge, _, _)| graph.loop_return(*edge).is_none());
-    // Nor its make-up gas (M94, §92), which stays in the overhead.
-    if matches!(graph.node(node).kind, NodeKind::Column { .. }) {
-        inflows.retain(|(edge, _, _)| graph.gas_line_column(*edge).is_none());
+    // Nor its make-up gas (M94, §92), which stays in the overhead; nor a closed
+    // tank's (M99, §99), which stays over its liquid, a tank run dry included.
+    if matches!(
+        graph.node(node).kind,
+        NodeKind::Column { .. } | NodeKind::Tank(_)
+    ) {
+        inflows.retain(|(edge, _, _)| graph.gas_line_owner(*edge).is_none());
     }
     inflows
 }
@@ -1548,6 +1561,14 @@ pub fn swept_density_change(
     let mut largest = 0.0_f64;
     for id in graph.node_ids() {
         if !is_zero_volume(&graph.node(id).kind) || stands(id) {
+            continue;
+        }
+        // What a closed tank's gas valve passes was settled before the solve,
+        // which reads no density of it (M99, docs/DESIGN.md §99).
+        if graph
+            .gas_valve_owner(id)
+            .is_some_and(|owner| graph.gas_space(owner).is_some())
+        {
             continue;
         }
         let Some(&pressure) = node_pressure.get(&id) else {
@@ -3008,7 +3029,7 @@ fn starved_tank_composition(
     own: &Composition,
     supply: f64,
 ) -> Result<Composition, SimError> {
-    let inflows = inflow_edges(graph, edge_mass_flow, node);
+    let inflows = mixed_inflow_edges(graph, edge_mass_flow, node);
     if inflows.is_empty() {
         return Ok(own.clone());
     }
@@ -5422,6 +5443,7 @@ mod tests {
                 composition: Composition::pure(1, 0),
                 ambient_ua: WattPerKelvin::ZERO,
                 blanket: None,
+                gas_space: None,
             }),
         )
     }

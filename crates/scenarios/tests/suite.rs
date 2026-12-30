@@ -95,6 +95,8 @@ mod crude_unit_hydrocracker_blanket;
 mod crude_unit_hydrocracker_mixed;
 #[path = "crude_unit_hydrocracker_nitrogen.rs"]
 mod crude_unit_hydrocracker_nitrogen;
+#[path = "crude_unit_hydrocracker_nitrogen_main.rs"]
+mod crude_unit_hydrocracker_nitrogen_main;
 #[path = "crude_unit_hydrocracker_offgas.rs"]
 mod crude_unit_hydrocracker_offgas;
 #[path = "crude_unit_hydrocracker_relief.rs"]
@@ -269,6 +271,8 @@ mod still_oil_line_reference;
 mod supply_command_reference;
 #[path = "tank_blanket_reference.rs"]
 mod tank_blanket_reference;
+#[path = "tank_gas_space_reference.rs"]
+mod tank_gas_space_reference;
 #[path = "temperature_control_demo.rs"]
 mod temperature_control_demo;
 #[path = "temperature_control_reference.rs"]

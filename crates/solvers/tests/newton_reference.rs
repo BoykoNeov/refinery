@@ -622,6 +622,7 @@ fn tank_hydrostatic_head_drives_flow() {
             composition: Composition::pure(1, 0),
             ambient_ua: WattPerKelvin::ZERO,
             blanket: None,
+            gas_space: None,
         }),
     ));
     let snk = g.add_node(node(

@@ -87,7 +87,7 @@
 #               meets in the overhead line and the condenser; less vapour and
 #               the gap closes. The pressure plant's keys.
 #
-#   joined      scenarios/crude_unit_hydrocracker_blanket.toml — the drum plant
+#   joined      scenarios/crude_unit_hydrocracker_nitrogen_main.toml — the drum plant
 #               feeding a hydrocracker (M91.6, §88.6): its gas oil goes to the
 #               reactor's feed drum, its reactor to the same flare. The drum
 #               plant's keys, and beside the gas oil what the reactor does with
@@ -99,7 +99,9 @@
 #               nitrogen with it, to the flare (M95.1, §94): N puts light gas
 #               into the crude, B takes it out again. The vent is on a pressure
 #               loop of its own (M96, §95), which holds the drum at 1.25 bar
-#               when the condenser cannot; . and , move that target.
+#               when the condenser cannot; . and , move that target. The
+#               nitrogen's main feeds the reactor's drum too (M99, §99): B on
+#               the reactor screen loses it for both.
 #
 # Same rule as every screen: this script computes nothing physical. Every
 # number it draws is a snapshot field — the stage temperatures and vapour, the
@@ -548,7 +550,7 @@ const PLANTS := {
 	},
 	"joined":
 	{
-		"scenario": "res://scenarios/crude_unit_hydrocracker_blanket.toml",
+		"scenario": "res://scenarios/crude_unit_hydrocracker_nitrogen_main.toml",
 		"title": "The drum plant feeding a hydrocracker: push the crude unit and see what reaches the reactor",
 		"furnace": "furnace",
 		"feed_pipe": "transfer_line",
