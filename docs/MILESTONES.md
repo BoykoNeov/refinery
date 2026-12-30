@@ -12,6 +12,15 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M100 is CLOSED (2026-12-30): a short line whose limit moves fast no longer stops the plant (DESIGN
+§100), the user's choice after M99.**
+- **The engine**: a holding column's draw is corrected until it is at what its line delivers, where
+  one correction was tried before. Every plant byte-identical on both solvers. 48 messages lost a run
+  of stray spaces.
+- **What it does**: the gas oil pump stopped, then the crude column's cooling cut: its rising
+  pressure pushes the gas oil up into the drum unaided, and the plant runs on.
+- **Left open**: B86, C52, C47, C50, C37.
+
 **M99 is CLOSED (2026-12-30): the feed drum's nitrogen comes off a main two units share (DESIGN
 §99), the user's choice after M98.**
 - **The engine**: a tank may count its blanket's gas, `blanket = { supply, vent }`: a mass of it over

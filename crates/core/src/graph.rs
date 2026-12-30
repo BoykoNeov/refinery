@@ -3821,7 +3821,7 @@ impl PlantGraph {
                 .map(|n| self.node(*n).name.as_str())
                 .collect();
             return Err(SimError::Scenario(format!(
-                "the boil-off vents on these holdups form a cycle: {}. Each vent is written                  at the end of its own tank's update and read by the tank it arrives at, so                  the tanks have to be evaluated emitter-first — and a cycle has no such                  order (docs/DESIGN.md §16 fork 5)",
+                "the boil-off vents on these holdups form a cycle: {}. Each vent is written at the end of its own tank's update and read by the tank it arrives at, so the tanks have to be evaluated emitter-first — and a cycle has no such order (docs/DESIGN.md §16 fork 5)",
                 stuck.join(", ")
             )));
         }

@@ -253,6 +253,8 @@ mod restart_tubes_reference;
 mod reverse_action_reference;
 #[path = "separator_reference.rs"]
 mod separator_reference;
+#[path = "short_draw_limit.rs"]
+mod short_draw_limit;
 #[path = "short_draw_line.rs"]
 mod short_draw_line;
 #[path = "slate_loading.rs"]

@@ -1137,7 +1137,7 @@ mod tests {
         let closure = ARMIJO_C * 2.0 * max_iter;
         assert!(
             closure >= 1.0,
-            "the shut-in stall window is OPEN: ARMIJO_C = {ARMIJO_C:e} against              max_iter = {max_iter}, so a branch drop between {lo:.0} and {hi:.0}              pascals is accepted at t = 1 and then cannot reach the root inside              the cap. Raise ARMIJO_C to at least {need:e}, or raise max_iter to              at least {need_iter:.0} (DESIGN §11, fork 2 — which costs a dense LU              per iteration and is why fork 1 was chosen)",
+            "the shut-in stall window is OPEN: ARMIJO_C = {ARMIJO_C:e} against max_iter = {max_iter}, so a branch drop between {lo:.0} and {hi:.0} pascals is accepted at t = 1 and then cannot reach the root inside the cap. Raise ARMIJO_C to at least {need:e}, or raise max_iter to at least {need_iter:.0} (DESIGN §11, fork 2 — which costs a dense LU per iteration and is why fork 1 was chosen)",
             lo = 2.0 * NewtonFlowSolver::default().eps_dp * max_iter,
             hi = NewtonFlowSolver::default().eps_dp / ARMIJO_C,
             need = 1.0 / (2.0 * max_iter),
@@ -1150,7 +1150,7 @@ mod tests {
         // what stops a later "simplification" to the bare bound.
         assert!(
             closure >= 4.0,
-            "ARMIJO_C satisfies the stall relation with no margin (factor              {closure:.2}). DESIGN §11 measures a surviving stall band at the              bare bound; the shipped value carries a factor of five"
+            "ARMIJO_C satisfies the stall relation with no margin (factor {closure:.2}). DESIGN §11 measures a surviving stall band at the bare bound; the shipped value carries a factor of five"
         );
     }
 }

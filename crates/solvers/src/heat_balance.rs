@@ -1497,7 +1497,7 @@ fn condenser_ua(
     let room = water.capacity_rate.value() * (COOLING_WATER_BOILING.value() - water.inlet.value());
     if design > room {
         return Err(SimError::Numerical(format!(
-            "the column's condenser would boil its cooling water at its design duty: {:.3} MW              with its margin into {:.1} kg/s of water from {:.1} °C heats it past 100 °C              (docs/DESIGN.md §86.2) — raise condenser_limit.water_flow_kg_per_s",
+            "the column's condenser would boil its cooling water at its design duty: {:.3} MW with its margin into {:.1} kg/s of water from {:.1} °C heats it past 100 °C (docs/DESIGN.md §86.2) — raise condenser_limit.water_flow_kg_per_s",
             design / 1.0e6,
             water.capacity_rate.value() / COOLING_WATER_CP,
             condenser.coolant.value() - 273.15,
@@ -1590,7 +1590,7 @@ impl CondensingSide for DrumSide<'_> {
         at_dew -= kept;
         if !(at_dew.is_finite() && at_dew > 0.0 && top >= bottom) {
             return Err(SimError::Numerical(format!(
-                "the column's condensing curve cannot be read: dew point {:.2} °C, bubble point                  {:.2} °C, {at_dew:.4e} J/mol to condense (docs/DESIGN.md §86.2)",
+                "the column's condensing curve cannot be read: dew point {:.2} °C, bubble point {:.2} °C, {at_dew:.4e} J/mol to condense (docs/DESIGN.md §86.2)",
                 top - 273.15,
                 bottom - 273.15
             )));
@@ -1611,7 +1611,7 @@ impl CondensingSide for DrumSide<'_> {
             };
             if !(share.is_finite() && share >= last && share <= 1.0) {
                 return Err(SimError::Numerical(format!(
-                    "the column's condensing curve gives up {share} of its heat at {:.2} °C,                      after {last} above it (docs/DESIGN.md §86.2)",
+                    "the column's condensing curve gives up {share} of its heat at {:.2} °C, after {last} above it (docs/DESIGN.md §86.2)",
                     t - 273.15
                 )));
             }
@@ -2384,7 +2384,7 @@ impl ColumnTrials<'_, '_> {
                 (separation.holdup.as_ref(), separation.profile.as_ref())
             else {
                 return Err(SimError::Numerical(
-                    "internal: a column's step published no state or profile for its overhead                      line (docs/DESIGN.md §87)"
+                    "internal: a column's step published no state or profile for its overhead line (docs/DESIGN.md §87)"
                         .into(),
                 ));
             };
@@ -2403,7 +2403,7 @@ impl ColumnTrials<'_, '_> {
             if !drum.is_finite() || drum <= 0.0 {
                 self.too_low.set(drum.is_finite());
                 return Err(SimError::Numerical(format!(
-                    "the column's overhead line drops {:.4} bar of its top's {:.4}: its drum                      would stand at no pressure (docs/DESIGN.md §87).",
+                    "the column's overhead line drops {:.4} bar of its top's {:.4}: its drum would stand at no pressure (docs/DESIGN.md §87).",
                     drop / 1.0e5,
                     pressure / 1.0e5
                 )));
@@ -2489,7 +2489,7 @@ fn settle_drum_secant<T>(
         }
     }
     Err(SimError::Numerical(format!(
-        "the column's drum did not settle below its top at {:.4} bar within              {MAX_DRUM_SOLVES} steps (docs/DESIGN.md §87).",
+        "the column's drum did not settle below its top at {:.4} bar within {MAX_DRUM_SOLVES} steps (docs/DESIGN.md §87).",
         pressure / 1.0e5
     )))
 }
@@ -3006,7 +3006,7 @@ fn top_vapour(
         state.stage_temperature.first(),
     ) else {
         return Err(SimError::Numerical(
-            "the column's top stage is missing from its state: its relief cannot be sized              (docs/DESIGN.md §80.5)."
+            "the column's top stage is missing from its state: its relief cannot be sized (docs/DESIGN.md §80.5)."
                 .into(),
         ));
     };

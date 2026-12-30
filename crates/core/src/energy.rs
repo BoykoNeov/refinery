@@ -2634,12 +2634,12 @@ pub fn resolve_node_states(
                                             graph.node(graph.endpoints(e).1).name.as_str()
                                         });
                                         let why = if pass.draw_flows.is_empty() {
-                                            "and the column has no draw below to take the rest.                                              A line's pump must push its draw through its pipes                                              and coolers to its store (docs/DESIGN.md §67.13,                                              §84.2): start or strengthen the pump, or widen the                                              line"
+                                            "and the column has no draw below to take the rest. A line's pump must push its draw through its pipes and coolers to its store (docs/DESIGN.md §67.13, §84.2): start or strengthen the pump, or widen the line"
                                         } else {
-                                            "and the column drew more. A column that holds                                              liquid keeps what its line cannot take on its tray,                                              in its drum or in its base (docs/DESIGN.md §84.2,                                              §84.5): its separation model ignored the line's                                              limit"
+                                            "and the column drew more. A column that holds liquid keeps what its line cannot take on its tray, in its drum or in its base (docs/DESIGN.md §84.2, §84.5): its separation model ignored the line's limit"
                                         };
                                         return Err(SimError::Numerical(format!(
-                                            "the draw line of column '{column}' through '{pump}'                                              cannot deliver its {drawn:.6} kg/s to '{store}': it                                              delivers {delivered:.6} kg/s at most, {why}"
+                                            "the draw line of column '{column}' through '{pump}' cannot deliver its {drawn:.6} kg/s to '{store}': it delivers {delivered:.6} kg/s at most, {why}"
                                         )));
                                     }
                                 }
@@ -4532,7 +4532,7 @@ fn mixed_bed_reactor(
             if demand > 0.0 {
                 let reference = reactions.heat_reference_temperature().ok_or_else(|| {
                     SimError::Scenario(format!(
-                        "catalyst bed '{name}' moves its consumed hydrogen into its products,                          but the reaction model '{}' states no temperature its heat of                          reaction holds at (docs/DESIGN.md §89.4)",
+                        "catalyst bed '{name}' moves its consumed hydrogen into its products, but the reaction model '{}' states no temperature its heat of reaction holds at (docs/DESIGN.md §89.4)",
                         reactions.name()
                     ))
                 })?;

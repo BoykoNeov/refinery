@@ -658,7 +658,7 @@ pub(crate) fn require_compatible_fidelity(scenario: &ScenarioFile) -> Result<(),
     // see a plant that selects `flash` and behaves exactly like `none`.
     if scenario.fidelity.boiloff == "flash" && scenario.fidelity.thermo == "constant" {
         return Err(SimError::Scenario(
-            "boiloff = \"flash\" with thermo = \"constant\": a boil-off IS a vapour-liquid              equilibrium — it needs a bubble point to park the holdup on, a K-value to say              what leaves, and a latent heat to size it — and the 'constant' fidelity is              constant-property water with none of the three. Select thermo = \"trouton\"."
+            "boiloff = \"flash\" with thermo = \"constant\": a boil-off IS a vapour-liquid equilibrium — it needs a bubble point to park the holdup on, a K-value to say what leaves, and a latent heat to size it — and the 'constant' fidelity is constant-property water with none of the three. Select thermo = \"trouton\"."
                 .into(),
         ));
     }
@@ -696,31 +696,31 @@ pub(crate) fn require_steam_inlets(scenario: &ScenarioFile) -> Result<(), SimErr
         };
         if scenario.fidelity.separation != "heat_balance" {
             return Err(SimError::Scenario(format!(
-                "column '{name}' declares a steam inlet, but [fidelity] separation is                  \"{}\": steam enters a stage's energy and water balances, and only                  separation = \"heat_balance\" solves those (docs/DESIGN.md §67.18).",
+                "column '{name}' declares a steam inlet, but [fidelity] separation is \"{}\": steam enters a stage's energy and water balances, and only separation = \"heat_balance\" solves those (docs/DESIGN.md §67.18).",
                 scenario.fidelity.separation
             )));
         }
         if !scenario.components.iter().any(|c| c.free_water) {
             return Err(SimError::Scenario(format!(
-                "column '{name}' declares a steam inlet on a slate with no free_water                  member: steam enters the column as water, a real component, and leaves                  its condenser by the water draw. Mark the slate's water free_water = true                  (docs/DESIGN.md §67.18)."
+                "column '{name}' declares a steam inlet on a slate with no free_water member: steam enters the column as water, a real component, and leaves its condenser by the water draw. Mark the slate's water free_water = true (docs/DESIGN.md §67.18)."
             )));
         }
         if steam.stage < 1 || steam.stage > cascade.stages {
             return Err(SimError::Scenario(format!(
-                "column '{name}' takes steam on stage {}, and its stages are 1..={}                  (stage 1 the top tray, stage {} the reboiler).",
+                "column '{name}' takes steam on stage {}, and its stages are 1..={} (stage 1 the top tray, stage {} the reboiler).",
                 steam.stage, cascade.stages, cascade.stages
             )));
         }
         match scenario.pipes.iter().find(|p| p.name == steam.pipe) {
             None => {
                 return Err(SimError::Scenario(format!(
-                    "column '{name}' takes steam by pipe '{}', which is not a pipe in this                      plant.",
+                    "column '{name}' takes steam by pipe '{}', which is not a pipe in this plant.",
                     steam.pipe
                 )))
             }
             Some(pipe) if pipe.to != *name => {
                 return Err(SimError::Scenario(format!(
-                    "column '{name}' takes steam by pipe '{}', which runs from '{}' to '{}':                      a steam inlet is a pipe INTO the column, declared from its supply's                      side.",
+                    "column '{name}' takes steam by pipe '{}', which runs from '{}' to '{}': a steam inlet is a pipe INTO the column, declared from its supply's side.",
                     steam.pipe, pipe.from, pipe.to
                 )))
             }
@@ -882,7 +882,7 @@ pub(crate) fn require_trouton_for_declared_latent(scenario: &ScenarioFile) -> Re
         ] {
             if declared {
                 return Err(SimError::Scenario(format!(
-                    "component '{}' declares {key}, but this plant selects thermo = \"{}\":                      only thermo = \"trouton\" reads a component's own latent heat or vapour                      heat capacity, so the number would change nothing (docs/DESIGN.md §67.1).                      Select thermo = \"trouton\", or remove {key}.",
+                    "component '{}' declares {key}, but this plant selects thermo = \"{}\": only thermo = \"trouton\" reads a component's own latent heat or vapour heat capacity, so the number would change nothing (docs/DESIGN.md §67.1). Select thermo = \"trouton\", or remove {key}.",
                     def.name, scenario.fidelity.thermo
                 )));
             }
@@ -1605,7 +1605,7 @@ pub(crate) fn require_blowdown_cushion(
         };
         if phases[nid.0 as usize] == Phase::Liquid {
             return Err(SimError::Scenario(format!(
-                "relief valve '{}' declares blowdown_bar in liquid service. A blowdown                  valve pops to full lift and holds it until its inlet falls to reseat,                  which needs a gas cushion behind it; a liquid line has none, so it would                  flip open and shut every tick, and liquid-trim relief valves do not pop.                  Remove blowdown_bar (docs/DESIGN.md §53).",
+                "relief valve '{}' declares blowdown_bar in liquid service. A blowdown valve pops to full lift and holds it until its inlet falls to reseat, which needs a gas cushion behind it; a liquid line has none, so it would flip open and shut every tick, and liquid-trim relief valves do not pop. Remove blowdown_bar (docs/DESIGN.md §53).",
                 node.name
             )));
         }
@@ -1634,7 +1634,7 @@ pub(crate) fn require_blowdown_cushion(
         }
         if !cushioned {
             return Err(SimError::Scenario(format!(
-                "relief valve '{}' declares blowdown_bar with no gas vessel behind its                  inlet. A blowdown valve pops to full lift and holds it until its inlet                  falls to reseat; with nothing to store pressure behind it, full lift drops                  the inlet below reseat at once and the valve flips open and shut every                  tick. Put a vessel on its inlet side, or remove blowdown_bar                  (docs/DESIGN.md §53).",
+                "relief valve '{}' declares blowdown_bar with no gas vessel behind its inlet. A blowdown valve pops to full lift and holds it until its inlet falls to reseat; with nothing to store pressure behind it, full lift drops the inlet below reseat at once and the valve flips open and shut every tick. Put a vessel on its inlet side, or remove blowdown_bar (docs/DESIGN.md §53).",
                 node.name
             )));
         }
@@ -1669,7 +1669,7 @@ pub(crate) fn require_pump_suction_answerable(
         };
         if phases[nid.0 as usize] != Phase::Liquid {
             return Err(SimError::Scenario(format!(
-                "pump '{}' declares npsh_required_m in gas service. A vapour cannot                  cavitate — it is already vapour — so the key would be a number nothing                  reads. Remove npsh_required_m (docs/DESIGN.md §55).",
+                "pump '{}' declares npsh_required_m in gas service. A vapour cannot cavitate — it is already vapour — so the key would be a number nothing reads. Remove npsh_required_m (docs/DESIGN.md §55).",
                 node.name
             )));
         }
@@ -1681,7 +1681,7 @@ pub(crate) fn require_pump_suction_answerable(
         };
         if let Err(SimError::Scenario(why)) = thermo.bubble_pressure(slate, &liquid, T_AMBIENT) {
             return Err(SimError::Scenario(format!(
-                "pump '{}' declares npsh_required_m, but this plant's thermo model has no                  bubble pressure to measure its suction against ({why}). Select                  thermo = \"trouton\" in [fidelity], or remove npsh_required_m                  (docs/DESIGN.md §55).",
+                "pump '{}' declares npsh_required_m, but this plant's thermo model has no bubble pressure to measure its suction against ({why}). Select thermo = \"trouton\" in [fidelity], or remove npsh_required_m (docs/DESIGN.md §55).",
                 node.name
             )));
         }

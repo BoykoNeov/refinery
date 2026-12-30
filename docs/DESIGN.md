@@ -36633,3 +36633,28 @@ recorded story ends on both faults at once, at 80 min, and their repair at 95.
 Tests: `tank_gas_space_reference.rs` (the law, the valves and the books by hand on a small drum, both
 solvers; the refusals); `crude_unit_hydrocracker_nitrogen_main.rs` (the plant). Replays:
 `tools/steptime/prototypes/m99_1/`.
+
+## 100. A short line whose limit moves fast (M100, 2026-12-30)
+
+Ledger B87, the user's choice after M99. With the gas oil pump stopped nothing climbs into the joined
+plant's feed drum. Cut the crude column's cooling and its pressure rises until it pushes some up
+unaided, 0 to 6 kg/s within seconds. On the way the plant stopped: "cannot deliver its 6.404805 kg/s
+... it delivers 6.404805 kg/s at most".
+
+**The cause** is §84.5's, one step further on. A column that holds liquid draws a limited line in
+moles, at the liquid the tick starts with, and weighs the draw at the liquid the tick leaves. One
+corrected re-solve was enough on §84.5's plants, whose liquid moves a ten-millionth in a tick. Here
+it moves a part in a thousand: the first correction leaves the draw 1.27e-9 of itself past its limit,
+and the sweep refuses past 1e-9. Each correction cuts the error by about a million.
+
+**The fix** (`column_step::LIMIT_CORRECTIONS`, 1 to 4): the tick is corrected until the draw is within
+1e-12 of its limit. A second pass lands; the rest are room. The sweep's slack stays as it was.
+
+Tests: `short_draw_limit.rs`, both solvers, refused on tick 51 before. The key range gained ten
+stories (`tools/steptime/prototypes/m100_1/range.rs`, `ONLY=short`): the pump stopped and the
+column's pressure raised five ways, either first, then both put back. All run.
+§99's two walks that stopped, 405 and 407, run to their end, and so do ten new ones (416–425). 88 plants
+byte-identical on both solvers.
+
+48 of the engine's messages carried a run of stray spaces mid-sentence, this refusal's among them.
+They are closed up, the words unchanged.

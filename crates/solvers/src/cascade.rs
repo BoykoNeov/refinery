@@ -176,7 +176,7 @@ pub(crate) fn steam_enthalpy_flux(
     };
     let water = slate.free_water().ok_or_else(|| {
         SimError::Scenario(
-            "a column takes steam on a slate with no free_water member: steam enters as              water, and there is none to carry it (docs/DESIGN.md §67.18)."
+            "a column takes steam on a slate with no free_water member: steam enters as water, and there is none to carry it (docs/DESIGN.md §67.18)."
                 .into(),
         )
     })?;
@@ -194,7 +194,7 @@ pub(crate) fn refuse_steam(pass: &ColumnPass<'_>, model: &str) -> Result<(), Sim
     match pass.steam {
         None => Ok(()),
         Some(_) => Err(SimError::Scenario(format!(
-            "separation = \"{model}\" has no stage energy balance for a steam inlet to              enter: steam into a column needs separation = \"heat_balance\"              (docs/DESIGN.md §67.18)."
+            "separation = \"{model}\" has no stage energy balance for a steam inlet to enter: steam into a column needs separation = \"heat_balance\" (docs/DESIGN.md §67.18)."
         ))),
     }
 }
@@ -2024,7 +2024,7 @@ mod tests {
             let bound = 4.0 * f64::EPSILON * expected;
             assert!(
                 (found - expected).abs() <= bound,
-                "bubble point {found:.15e} K against the closed form {expected:.15e} K:                  off by {:.3e} K, bound {bound:.3e} K",
+                "bubble point {found:.15e} K against the closed form {expected:.15e} K: off by {:.3e} K, bound {bound:.3e} K",
                 (found - expected).abs()
             );
         }
@@ -2061,7 +2061,7 @@ mod tests {
         let evaluations = thermo.k_values.get() / slate.len() as u32;
         assert!(
             (found - expected).abs() <= 4.0 * f64::EPSILON * expected,
-            "the cheap answer must still be the right one: {found:.15e} K against              {expected:.15e} K"
+            "the cheap answer must still be the right one: {found:.15e} K against {expected:.15e} K"
         );
         // 20, against a measured 15. The bound exists to catch the loss of the
         // LOGARITHM, which is the whole speed-up: dropping it costs 38, 54 or 65
@@ -2078,7 +2078,7 @@ mod tests {
         // one composition.
         assert!(
             evaluations <= 20,
-            "the bubble point spent {evaluations} evaluations of the excess function;              15 is the measured cost, bisection needs 55 to reach the same bracket width,              and the loop this replaced spent a fixed 60"
+            "the bubble point spent {evaluations} evaluations of the excess function; 15 is the measured cost, bisection needs 55 to reach the same bracket width, and the loop this replaced spent a fixed 60"
         );
     }
 
@@ -2387,7 +2387,7 @@ mod tests {
             .to_string();
         assert!(
             message.contains("bottoms rate would be") && message.contains("MASS ratios"),
-            "the refusal must report the rate and name the basis mismatch behind it,              got: {message}"
+            "the refusal must report the rate and name the basis mismatch behind it, got: {message}"
         );
     }
 

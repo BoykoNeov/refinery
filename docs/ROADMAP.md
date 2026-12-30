@@ -12339,3 +12339,10 @@ The user's choice after M98: the blanket fails because something upstream did.
 - [x] **M99.1** a tank that counts its blanket's gas, `blanket = { supply, vent }`, and a regulator
   on the crude column's nitrogen, `regulated_bar`, so that one main feeds both units; on
   `crude_unit_hydrocracker_nitrogen_main`, which both screens now draw (DESIGN §99). B87, C52 opened.
+
+## M100 — a short line whose limit moves fast
+
+Ledger B87, the user's choice after M99.
+
+- [x] **M100.1** a holding column's draw is corrected until it is at its line's limit (DESIGN §100).
+  B87 closed.

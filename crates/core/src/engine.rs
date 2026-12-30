@@ -1472,7 +1472,7 @@ impl Engine {
                     let seed = self.auto_transfer_seed(loop_id)?;
                     Some(seed.ok_or_else(|| {
                         SimError::InvalidCommand(format!(
-                            "control loop '{}' has no measurement to transfer against:                              '{}' has no resolved {} yet (before the first tick){}. A                              bumpless transfer back-calculates the loop's memory from the                              error standing NOW; step the plant first, or declare the loop                              `mode = \"auto\"` in the file (docs/DESIGN.md §23 fork 4, §24                              fork 2)",
+                            "control loop '{}' has no measurement to transfer against: '{}' has no resolved {} yet (before the first tick){}. A bumpless transfer back-calculates the loop's memory from the error standing NOW; step the plant first, or declare the loop `mode = \"auto\"` in the file (docs/DESIGN.md §23 fork 4, §24 fork 2)",
                             control.name,
                             self.graph.point_name(control.measurement_point),
                             control.setpoint.variable().noun(),
@@ -3176,7 +3176,7 @@ impl Engine {
                     // would notice.
                     if !vapour_mass.is_finite() || !(0.0..=mass_new).contains(&vapour_mass) {
                         return Err(SimError::Numerical(format!(
-                            "boil-off model '{}' boiled {vapour_mass} kg off tank                              '{node_name}', which holds {mass_new:.4e} kg",
+                            "boil-off model '{}' boiled {vapour_mass} kg off tank '{node_name}', which holds {mass_new:.4e} kg",
                             self.boiloff.name()
                         )));
                     }
@@ -3213,7 +3213,7 @@ impl Engine {
                             let left = x * mass_new - y * vapour_mass;
                             if left < -ROUNDING_MASS_FRACTION * mass_new {
                                 return Err(SimError::Numerical(format!(
-                                    "boil-off model '{}' over-draws component {c} of tank                                      '{node_name}': the tank holds {:.4e} kg of it and the                                      flash takes {:.4e} kg",
+                                    "boil-off model '{}' over-draws component {c} of tank '{node_name}': the tank holds {:.4e} kg of it and the flash takes {:.4e} kg",
                                     self.boiloff.name(),
                                     x * mass_new,
                                     y * vapour_mass
@@ -3224,7 +3224,7 @@ impl Engine {
                         tank.composition =
                             Composition::from_weights(&weights).map_err(|e| {
                                 SimError::Numerical(format!(
-                                    "tank '{node_name}' has no valid composition left after                                      boiling {vapour_mass:.4e} kg off {mass_new:.4e} kg: {e}.                                      The vapour is enriched, so an over-drawn component runs                                      negative before the total does"
+                                    "tank '{node_name}' has no valid composition left after boiling {vapour_mass:.4e} kg off {mass_new:.4e} kg: {e}. The vapour is enriched, so an over-drawn component runs negative before the total does"
                                 ))
                             })?;
                         tank.temperature = boil.liquid_temperature;
@@ -3453,7 +3453,7 @@ impl Engine {
                 // decrement fork 4 rejects, and it would break I1 on a plant
                 // that looks fine.
                 return Err(SimError::Numerical(format!(
-                    "tank '{node_name}' boiled off vapour but owns no vent edge. The loader                      builds one per tank — to the plant's `Atmosphere` by default, or to                      whatever that tank's `vent_to` names — when `[fidelity] boiloff`                      selects a model that can boil; a graph built by hand must do the same                      (docs/DESIGN.md §14 fork 4, §16 fork 2)"
+                    "tank '{node_name}' boiled off vapour but owns no vent edge. The loader builds one per tank — to the plant's `Atmosphere` by default, or to whatever that tank's `vent_to` names — when `[fidelity] boiloff` selects a model that can boil; a graph built by hand must do the same (docs/DESIGN.md §14 fork 4, §16 fork 2)"
                 )));
             }
 

@@ -243,7 +243,7 @@ pub fn build_engine(scenario: &ScenarioFile) -> Result<Engine, SimError> {
             } = def
             {
                 return Err(SimError::Scenario(format!(
-                    "tank '{name}' declares vent_to = '{destination}', but this plant's                      `[fidelity] boiloff` selects a model that never boils, so it has no                      vent edges at all for the key to route. Select a model that vents, or                      drop the key (docs/DESIGN.md §16 fork 2)"
+                    "tank '{name}' declares vent_to = '{destination}', but this plant's `[fidelity] boiloff` selects a model that never boils, so it has no vent edges at all for the key to route. Select a model that vents, or drop the key (docs/DESIGN.md §16 fork 2)"
                 )));
             }
         }
@@ -955,7 +955,7 @@ fn build_boiloff_vents(
             const VENT_ATMOSPHERE: &str = "boiloff_atmosphere";
             if graph.find_node(VENT_ATMOSPHERE).is_some() {
                 return Err(SimError::Scenario(format!(
-                    "this plant selects `[fidelity] boiloff` with a model that vents, whose                      atmosphere node would be named '{VENT_ATMOSPHERE}' — and the plant                      already has a node by that name which is not an atmosphere. Rename it,                      or declare `type = \"atmosphere\"` on it and the vents will use it"
+                    "this plant selects `[fidelity] boiloff` with a model that vents, whose atmosphere node would be named '{VENT_ATMOSPHERE}' — and the plant already has a node by that name which is not an atmosphere. Rename it, or declare `type = \"atmosphere\"` on it and the vents will use it"
                 )));
             }
             graph.add_node(Node {
@@ -976,7 +976,7 @@ fn build_boiloff_vents(
         let name = format!("{}__boiloff_vent", graph.node(tank).name);
         if graph.edge_ids().any(|eid| graph.pipe(eid).name == name) {
             return Err(SimError::Scenario(format!(
-                "tank '{}' would vent its boil-off through an edge named '{name}', and this                  plant already has a pipe by that name. Rename it",
+                "tank '{}' would vent its boil-off through an edge named '{name}', and this plant already has a pipe by that name. Rename it",
                 graph.node(tank).name
             )));
         }
@@ -1146,7 +1146,7 @@ fn resolve_vent_destination(
              not a feed, and a cascade's saturated-liquid feed guard would refuse it anyway"
         }
         NodeKind::Reactor { .. } => {
-            "a reactor: a zero-volume node with an IMPOSED outlet temperature, so a stream              arriving there loses the state that says how much of it can condense, and the              next paragraph's arithmetic applies as well"
+            "a reactor: a zero-volume node with an IMPOSED outlet temperature, so a stream arriving there loses the state that says how much of it can condense, and the next paragraph's arithmetic applies as well"
         }
         NodeKind::Junction
         | NodeKind::Pump { .. }
@@ -3437,7 +3437,7 @@ fn link_cascades(graph: &mut PlantGraph, defs: &[ControlDef]) -> Result<(), SimE
         // one level. Refused rather than tracked (ledger E29).
         if secondary.on_pump_stop.is_some() {
             return Err(SimError::Scenario(format!(
-                "control loop '{}' declares `on_pump_stop` and is a cascade secondary, driven by                  '{}'. While it held its valve the primary would wind against a setpoint nothing                  uses; a held loop in a cascade is not built (docs/DESIGN.md §50,                  docs/DEFERRED.md E29)",
+                "control loop '{}' declares `on_pump_stop` and is a cascade secondary, driven by '{}'. While it held its valve the primary would wind against a setpoint nothing uses; a held loop in a cascade is not built (docs/DESIGN.md §50, docs/DEFERRED.md E29)",
                 secondary.name, primary.name
             )));
         }
@@ -4028,7 +4028,7 @@ fn build_slate(defs: &[ComponentDef]) -> Result<Slate, SimError> {
             .find_map(|(key, declared)| declared.then_some(key))
             {
                 return Err(SimError::Scenario(format!(
-                    "gas component '{}' declares {key}, which nothing reads: a gas                      component is gas everywhere and never boils or condenses                      (docs/DESIGN.md §67.1). Remove the key.",
+                    "gas component '{}' declares {key}, which nothing reads: a gas component is gas everywhere and never boils or condenses (docs/DESIGN.md §67.1). Remove the key.",
                     def.name
                 )));
             }
@@ -4038,7 +4038,7 @@ fn build_slate(defs: &[ComponentDef]) -> Result<Slate, SimError> {
         // than given a meaning nothing tests.
         if def.cp_vapour_j_per_kg_k.is_some() && def.declares_cp_shape() {
             return Err(SimError::Scenario(format!(
-                "component '{}' declares cp_vapour_j_per_kg_k beside a cp shape: the                  vapour heat capacity is defined against the constant cp_j_per_kg_k                  (docs/DESIGN.md §67.1). Declare one or the other.",
+                "component '{}' declares cp_vapour_j_per_kg_k beside a cp shape: the vapour heat capacity is defined against the constant cp_j_per_kg_k (docs/DESIGN.md §67.1). Declare one or the other.",
                 def.name
             )));
         }
@@ -4576,7 +4576,7 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
                 }),
                 Some(n) => {
                     return Err(SimError::Scenario(format!(
-                        "pump '{name}' has npsh_required_m = {n}, which must be a positive                          number of metres: the suction head at which the pump has lost 3%                          of its head (docs/DESIGN.md §55)."
+                        "pump '{name}' has npsh_required_m = {n}, which must be a positive number of metres: the suction head at which the pump has lost 3% of its head (docs/DESIGN.md §55)."
                     )))
                 }
             },
@@ -4624,7 +4624,7 @@ fn node_kind(name: &str, def: &NodeDef, slate: &Slate) -> Result<NodeKind, SimEr
                 }
                 Some(b) => {
                     return Err(SimError::Scenario(format!(
-                        "relief valve '{name}' has blowdown_bar = {b}, which must be > 0 and                          below its set pressure ({set_pressure_bar} bar): the valve reseats at                          set − blowdown, an ABSOLUTE pressure that must stay positive."
+                        "relief valve '{name}' has blowdown_bar = {b}, which must be > 0 and below its set pressure ({set_pressure_bar} bar): the valve reseats at set − blowdown, an ABSOLUTE pressure that must stay positive."
                     )))
                 }
             };
@@ -4988,7 +4988,7 @@ fn order_uptake(
             let gas = bed_hydrogen_member(name, hydrogen_gas.as_deref(), slate)?;
             if paths.iter().any(|&(from, to)| from == gas || to == gas) {
                 return Err(SimError::Scenario(format!(
-                    "bed reactor '{name}' reads '{}' as its hydrogen, but reactions = \"{}\"                      converts it along a path: the bed's hydrogen is consumed by its uptake                      table alone (docs/DESIGN.md §89.4)",
+                    "bed reactor '{name}' reads '{}' as its hydrogen, but reactions = \"{}\" converts it along a path: the bed's hydrogen is consumed by its uptake table alone (docs/DESIGN.md §89.4)",
                     slate.get(gas).name,
                     reactions.name()
                 )));
@@ -5570,7 +5570,7 @@ fn resolve_column_draws(graph: &mut PlantGraph, scenario: &ScenarioFile) -> Resu
                 }
                 if !def.trays.is_empty() && scenario.fidelity.separation != "heat_balance" {
                     return Err(SimError::Scenario(format!(
-                        "column '{name}' declares its trays, but [fidelity] separation is                          \"{}\": a tray's hydraulics are read off the stage loads only                          separation = \"heat_balance\" solves (docs/DESIGN.md §78.2).",
+                        "column '{name}' declares its trays, but [fidelity] separation is \"{}\": a tray's hydraulics are read off the stage loads only separation = \"heat_balance\" solves (docs/DESIGN.md §78.2).",
                         scenario.fidelity.separation
                     )));
                 }

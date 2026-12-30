@@ -111,9 +111,12 @@ const EMPTY_SLOPE_KG: f64 = 1.0;
 /// of an hour without, the feed stage takes 46 short ones on one tick.
 const MAX_ITERATIONS: u32 = 80;
 
-/// Times a tick is solved again with a draw past its line's limit scaled
-/// back to it (M86.5, docs/DESIGN.md §84.5): one lands within round-off.
-const LIMIT_CORRECTIONS: u32 = 1;
+/// The most times a tick is solved again with a draw past its line's limit
+/// scaled back to it (M86.5, docs/DESIGN.md §84.5). One lands within round-off
+/// where the liquid barely moves in a tick. Where it moves a part in a thousand,
+/// one leaves a billionth, past the sweep's slack, and a second lands (M100,
+/// §100); the rest are room.
+const LIMIT_CORRECTIONS: u32 = 4;
 /// How near its line's limit a limited draw counts as at it [-].
 const LIMIT_ROUND_OFF: f64 = 1e-12;
 
@@ -388,9 +391,9 @@ impl ColumnStep<'_> {
         // past the limit — 1.3e-7 of itself on the M86.5 plant's stopped
         // kerosene, past the sweep's 1e-9 (M86.5, docs/DESIGN.md §84.5). Each
         // such draw's molar rate is scaled to its limit at the liquid it left
-        // at and the tick solved again from where it converged; the liquid
-        // barely answers so small a change. A tick with no line short solves
-        // once, as before.
+        // at and the tick solved again from where it converged, until it lands
+        // (`LIMIT_CORRECTIONS`); the liquid barely answers so small a change.
+        // A tick with no line short solves once, as before.
         for _ in 0..LIMIT_CORRECTIONS {
             if !self.scale_to_limits(&evaluation, &mut set) {
                 break;

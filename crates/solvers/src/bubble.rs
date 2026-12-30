@@ -111,7 +111,7 @@ fn checked_k(
     if !k.is_finite() || k <= 0.0 {
         return Err(SimError::NonFiniteState {
             location: format!(
-                "thermo model '{}' returned K = {k} for '{}' at {t} K while finding the                  bubble point of {what}",
+                "thermo model '{}' returned K = {k} for '{}' at {t} K while finding the bubble point of {what}",
                 thermo.name(),
                 slate.get(c).name
             ),
