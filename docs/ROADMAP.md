@@ -12354,3 +12354,11 @@ Ledger B87, the user's choice after M99.
 - [x] **M101.1** `Snapshot::alarms`: every limit the snapshot says is passed, oldest first, each with
   the tick it began (DESIGN §101).
 - [x] **M101.2** the strip on all six screens; the list and the badges on the map.
+
+## M102 — what has happened to the plant
+
+Ledger F13, the user's choice after M101.
+
+- [x] **M102.1** `Engine::journal`: every alarm that stood, with when it cleared, and every command
+  taken; the alarm `column_in_vacuum` (DESIGN §102). F13 narrowed.
+- [x] **M102.2** H on the map.

@@ -14,6 +14,7 @@ use crate::graph::{
     PlantGraph, SeparatorState, SetpointRange, Trip, TripAction, TripDirection, TripId, TripReset,
     TripState, TubeState, WallState,
 };
+use crate::journal::{self, Entry, Happened};
 use crate::snapshot::{
     CavitationSnapshot, ColumnDuty, ColumnOperation, Command, ComponentSnapshot, ControlSnapshot,
     DrawCutBack, EdgeSnapshot, HoldupOperation, LoopOperation, NodeSnapshot, PumpSuctionSnapshot,
@@ -495,6 +496,9 @@ pub struct Engine {
     /// every tick and every command. Kept for `Alarm::since_tick` alone, so
     /// that it does not depend on how often a frontend asks. Nothing acts on it.
     alarms: Vec<Alarm>,
+    /// Every alarm that has stood and every command taken (M102,
+    /// docs/DESIGN.md §102), written at the same looks. Nothing acts on it.
+    journal: Vec<Entry>,
 }
 
 /// One stop that ended without a restart — see `Engine::not_restarted`.
@@ -581,6 +585,7 @@ impl Engine {
             held_equipment: std::collections::BTreeMap::new(),
             not_restarted: std::collections::BTreeMap::new(),
             alarms: Vec::new(),
+            journal: Vec::new(),
         }
     }
 
@@ -599,14 +604,33 @@ impl Engine {
     }
 
     pub fn apply(&mut self, cmd: Command) -> Result<(), SimError> {
-        self.carry_out(cmd)?;
+        if self.tick == 0 {
+            // What the plant was loaded with stood before anyone touched it.
+            self.look_for_alarms();
+        }
+        self.carry_out(cmd.clone())?;
+        self.journal.push(Entry {
+            since_tick: self.tick,
+            until_tick: None,
+            what: Happened::Command(cmd),
+        });
         self.look_for_alarms();
         Ok(())
     }
 
-    /// Take the alarms standing now as the last look's (M101).
+    /// Everything that has happened to this plant since it was built, in the
+    /// order it began (M102, docs/DESIGN.md §102).
+    #[must_use]
+    pub fn journal(&self) -> &[Entry] {
+        &self.journal
+    }
+
+    /// Take the alarms standing now as the last look's (M101), and write down
+    /// what changed since that look (M102).
     fn look_for_alarms(&mut self) {
-        self.alarms = alarms::standing(&self.graph, &self.readings(), &self.alarms);
+        let now = alarms::standing(&self.graph, &self.readings(), &self.alarms);
+        journal::follow(&mut self.journal, &self.alarms, &now, self.tick);
+        self.alarms = now;
     }
 
     fn carry_out(&mut self, cmd: Command) -> Result<(), SimError> {

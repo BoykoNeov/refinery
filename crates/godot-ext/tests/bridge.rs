@@ -1592,6 +1592,7 @@ fn every_session_call_answers_before_a_scenario_is_loaded() {
     assert_eq!(sim.snapshot_json(), "null");
     assert_eq!(sim.node_names_json(), "null");
     assert_eq!(sim.edge_names_json(), "null");
+    assert_eq!(sim.journal_json(10), "null");
 
     assert_eq!(outcome_code(&sim.tick()).as_deref(), Some("not_loaded"));
     assert_eq!(
@@ -1963,6 +1964,31 @@ fn a_rewind_to_now_rebuilds_the_same_plant() {
         run_with(&src, &commands, 350).snapshot_json(),
         "the rewound plant ticks on differently from one never rewound"
     );
+}
+
+/// The history of a plant (M102) is written again by the replay: a rewind
+/// forgets what came after, and a save needs to hold none of it.
+#[test]
+fn the_history_follows_a_rewind_and_a_save() {
+    let src = scenario_src(LEAKY);
+    let valve = loaded(&src).node_id("discharge_valve");
+    let mut sim = run_with(&src, &leaky_commands(valve), 300);
+    let read = |sim: &Session, last| -> Vec<Value> {
+        serde_json::from_str(&sim.journal_json(last)).expect("an array")
+    };
+    let all = read(&sim, 100);
+    let openings = |entries: &[Value]| -> Vec<f64> {
+        let commands = entries.iter().filter_map(|e| e.get("command"));
+        commands.map(|c| c["opening"].as_f64().unwrap()).collect()
+    };
+    assert_eq!(openings(&all), [0.3, 0.9, 0.5, 0.1, 0.8]);
+    assert_eq!(read(&sim, 2), all[all.len() - 2..]);
+    assert!(read(&sim, 0).is_empty() && read(&sim, -1).is_empty());
+
+    let saved = loaded_from(&save_of(&sim));
+    assert_eq!(saved.journal_json(100), sim.journal_json(100));
+    assert_eq!(sim.rewind(150), "null");
+    assert_eq!(openings(&read(&sim, 100)), [0.3, 0.9, 0.5]);
 }
 
 /// `rewind(150)` is the plant as tick 150 left it, before anything sent at

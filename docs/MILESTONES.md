@@ -12,6 +12,16 @@ in `docs/DESIGN.md`) now point at this file.
 
 ---
 
+**M102 is CLOSED (2026-12-31): what has happened to the plant, as one list (DESIGN §102), the user's
+choice after M101 (DEFERRED F13).**
+- **The engine**: `Engine::journal`, every alarm that has stood, with when it cleared, and every
+  command taken, in the order they began. Not on the snapshot, and nothing in a tick reads it. A new
+  alarm, a column fallen into a vacuum. Every plant byte-identical on both solvers.
+- **What it does**: the joined plant's cooling water off for one minute floods the crude column's trays
+  a second time three minutes after it is back. At eight minutes no alarm stands; the history has it all.
+- **The map**: H shows it, newest first.
+- **Left open**: F13's last part, a bed that runs away without a trip; B86, C52, C47, C50, C37.
+
 **M101 is CLOSED (2026-12-30): what is wrong with the plant right now, as one list (DESIGN §101),
 the user's choice after M100.**
 - **The engine**: `Snapshot::alarms`, every limit the snapshot already says is passed, oldest first,

@@ -1,0 +1,11 @@
+  0.0        SetCondenserCooling { node: NodeId(3), on: false }
+  0.0   1.0  CoolingLost Node(NodeId(3))
+  0.0   1.0  ColumnPressureHigh Node(NodeId(3))
+  0.0   1.0  LoopAtMax Loop(LoopId(9))
+  0.1   1.0  TraysWeeping Node(NodeId(3))
+  0.6   1.5  TraysFlooding Node(NodeId(3))
+  1.0        SetCondenserCooling { node: NodeId(3), on: true }
+  1.0   1.0  TraysWeeping Node(NodeId(3))
+  1.0   1.0  LoopAtMax Loop(LoopId(9))
+  4.0   4.8  TraysFlooding Node(NodeId(3))
+standing at the end: []

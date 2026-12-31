@@ -17,6 +17,7 @@ use crate::snapshot::{
     ColumnOperation, ControlSnapshot, EdgeSnapshot, NodeSnapshot, Snapshot, TripStop,
 };
 use crate::traits::LevelLimit;
+use crate::units::P_ATM;
 use serde::{Deserialize, Serialize};
 
 /// How bad an alarm is. A property of its kind, [`AlarmKind::severity`].
@@ -125,6 +126,10 @@ pub enum AlarmKind {
     /// A column at its relief's ceiling, the relief unable to vent enough
     /// (`CondenserOperation::at_ceiling`).
     ColumnReliefOverwhelmed,
+    /// A column whose pressure is held above the atmosphere's, or its reflux
+    /// drum, fallen under it (M102): air is drawn in wherever it leaks. A
+    /// column set under the atmosphere is built for it and raises nothing.
+    ColumnInVacuum,
     /// A pumparound loop's cooler at capacity (`LoopOperation::at_capacity`).
     PumparoundCoolerAtCapacity,
     /// A pumparound loop short of its set flow (`LoopOperation::short_kg_s`).
@@ -168,6 +173,7 @@ impl AlarmKind {
             | BaseDry
             | CoolingWaterBoiling
             | ColumnPressureHigh
+            | ColumnInVacuum
             | PumparoundShort => Severity::Warning,
             VentLifting
             | TraysWeeping
@@ -403,6 +409,13 @@ fn column_alarms(ran: &ColumnOperation, held: bool, raise: &mut impl FnMut(Alarm
         raise(AlarmKind::ColumnAtDesignPressure);
     } else if condenser.at_capacity && !held {
         raise(AlarmKind::ColumnPressureHigh);
+    }
+    // The drum's is the lowest pressure of a column with an overhead line.
+    let lowest = condenser
+        .overhead
+        .map_or(condenser.pressure_pa, |line| line.drum_pressure_pa);
+    if lowest < P_ATM.value() && condenser.set_pressure_pa >= P_ATM.value() {
+        raise(AlarmKind::ColumnInVacuum);
     }
 }
 

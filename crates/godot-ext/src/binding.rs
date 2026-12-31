@@ -135,6 +135,14 @@ impl RefinerySim {
         GString::from(&self.session.snapshot_json())
     }
 
+    /// The last `last` things that happened to the plant, oldest first (M102):
+    /// each alarm that stood, with when it cleared, and each command taken. A
+    /// JSON array, or `null` before a scenario loads.
+    #[func]
+    fn journal_json(&self, last: i64) -> GString {
+        GString::from(&self.session.journal_json(last))
+    }
+
     /// Resolve a node name to the id commands address, or `-1`.
     #[func]
     fn node_id(&self, name: GString) -> i64 {

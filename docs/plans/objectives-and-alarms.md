@@ -9,7 +9,8 @@ answer costs.
 behind it, in the user's words: one complex plant that can show how a change
 or a problem in one component propagates — while exploring components in
 isolation stays valuable. B's pieces wait for the user to open them; step 1 was
-opened and built as M101 (2026-12-30, DESIGN §101).
+opened and built as M101 (2026-12-30, DESIGN §101); its memory, and what a
+person did, as M102 (DESIGN §102).
 
 ## The question
 

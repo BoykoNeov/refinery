@@ -376,6 +376,108 @@ static func alarm_time(snapshot: Dictionary, alarm: Dictionary) -> String:
 	return "%d:%02d" % [seconds / 60, seconds % 60]
 
 
+## A tick on the plant's clock, "12:30" in minutes and seconds.
+static func tick_time(snapshot: Dictionary, at_tick: float) -> String:
+	return alarm_time(snapshot, {"since_tick": at_tick})
+
+
+## A command's fields in the units a person reads: [factor, added, unit]. The
+## engine's are SI.
+const UNITS := {
+	"opening": [100.0, 0.0, "%"],
+	"share": [100.0, 0.0, "%"],
+	"area": [1.0e6, 0.0, " mm²"],
+	"power": [1.0e-6, 0.0, " MW"],
+	"duty": [1.0e-6, 0.0, " MW"],
+	"flow": [1.0, 0.0, " kg/s"],
+	"kg_per_s": [1.0, 0.0, " kg/s"],
+	"temperature": [1.0, -273.15, " °C"],
+	"k": [1.0, -273.15, " °C"],
+	"pressure": [1.0e-5, 0.0, " bar"],
+	"pa": [1.0e-5, 0.0, " bar"],
+	"m": [1.0, 0.0, " m"],
+	"reflux_ratio": [1.0, 0.0, ""],
+}
+## What a command is about, as the snapshot's lists name it.
+const TARGETS := {"node": "nodes", "edge": "edges", "loop_id": "controls", "trip_id": "trips"}
+## Which of a column's pumparounds a command is about, counted from 0.
+const PUMPAROUNDS := ["pumparound", "pumparound_loop"]
+
+
+## What a command did, in its own words (M102): "set pump on: charge pump, off".
+static func command_text(snapshot: Dictionary, command: Dictionary) -> String:
+	var name: String = command["cmd"]
+	if name == "puncture_pipe" and float(command["area"]) == 0.0:
+		command = {"edge": command["edge"]}
+		name = "mend_pipe"
+	var where := ""
+	var values: Array = []
+	for key in command:
+		if TARGETS.has(key):
+			for entry in snapshot.get(TARGETS[key], []):
+				if int(entry["id"]) == int(command[key]):
+					where = str(entry["name"])
+		elif key in PUMPAROUNDS:
+			values.append("no. %d" % (int(command[key]) + 1))
+		elif key == "value":
+			for part in command[key]:
+				if UNITS.has(part):
+					values.append(_said_value(part, command[key][part]))
+		elif key != "cmd" and not command[key] is Dictionary:
+			values.append(_said_value(key, command[key]))
+	var text := ("%s: %s" % [name, where]).replace("_", " ")
+	return text if values.is_empty() else "%s, %s" % [text, ", ".join(values)]
+
+
+static func _said_value(key: String, value: Variant) -> String:
+	if value is bool:
+		if key == "open":
+			return "open" if value else "shut"
+		return "on" if value else "off"
+	if UNITS.has(key) and (value is float or value is int):
+		var unit: Array = UNITS[key]
+		return "%s%s" % [snappedf(float(value) * unit[0] + unit[1], 0.01), unit[2]]
+	# A reboiler given back to its own duty.
+	return "its own" if value == null else str(value).replace("_", " ")
+
+
+## The plant's history as lines to read (M102): [text, colour], oldest first,
+## from `journal` (RefinerySim.journal_json). An alarm says when it cleared; a
+## setting turned in steps, with nothing else between, is one line with its
+## last value.
+static func history(snapshot: Dictionary, journal: Array) -> Array:
+	var lines: Array = []
+	var setting := ""
+	var began := 0.0
+	for entry in journal:
+		var since := float(entry["since_tick"])
+		if entry.has("alarm"):
+			setting = ""
+			var alarm: Dictionary = entry["alarm"]
+			var until := "" if entry.has("until_tick") else "  (still)"
+			var time := tick_time(snapshot, since)
+			if entry.has("until_tick"):
+				time += "–" + tick_time(snapshot, float(entry["until_tick"]))
+			lines.append(["%s  %s%s" % [time, alarm_text(snapshot, alarm), until], alarm_color(alarm)])
+			continue
+		var command: Dictionary = entry["command"]
+		var what := str(command["cmd"])
+		for key in TARGETS.keys() + PUMPAROUNDS:
+			what += " %s" % command.get(key)
+		# Turned in steps: a switch thrown twice, or a hole mended, is two things.
+		var turned: bool = command["cmd"] != "puncture_pipe" and (command.has("value") or command.keys().any(func(key): return UNITS.has(key)))
+		if turned and what == setting:
+			lines.pop_back()
+		else:
+			began = since
+		setting = what
+		var time := tick_time(snapshot, began)
+		if tick_time(snapshot, since) != time:
+			time += "–" + tick_time(snapshot, since)
+		lines.append(["%s  %s" % [time, command_text(snapshot, command)], INK])
+	return lines
+
+
 ## The alarm strip along the top edge of every screen (M101): what is past a
 ## limit right now, newest first, as many as fit and then how many did not.
 ## Dim and short when nothing is.

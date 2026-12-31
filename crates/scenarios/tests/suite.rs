@@ -193,6 +193,8 @@ mod hydrogen_reference;
 mod inner_limit_reference;
 #[path = "isothermal_plant.rs"]
 mod isothermal_plant;
+#[path = "journal.rs"]
+mod journal;
 #[path = "kv_reference.rs"]
 mod kv_reference;
 #[path = "leak_reference.rs"]

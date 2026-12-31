@@ -498,6 +498,16 @@ impl Bridge {
             .unwrap_or_else(|err| format!(r#"{{"bridge_error":"{err}"}}"#))
     }
 
+    /// The last `last` things that happened to this plant, oldest first, as a
+    /// JSON array of `refinery_core::journal::Entry` (M102, DESIGN §102). A
+    /// save does not hold it: the replay that loads one writes it again.
+    pub fn journal_json(&self, last: usize) -> String {
+        let journal = self.engine.journal();
+        let first = journal.len().saturating_sub(last);
+        serde_json::to_string(&journal[first..])
+            .unwrap_or_else(|err| format!(r#"{{"bridge_error":"{err}"}}"#))
+    }
+
     /// Parse one `Command` (the contract's own JSON, DESIGN §7), validate the
     /// id it addresses, and apply it.
     ///
@@ -978,6 +988,16 @@ impl Session {
         match self.bridge.as_ref() {
             Some(bridge) => bridge.tick_index() as i64,
             None => MISSING_ID,
+        }
+    }
+
+    /// The last `last` things that happened to the plant as a JSON array, or
+    /// `null` when nothing is loaded — see [`Bridge::journal_json`]. A negative
+    /// `last` is none.
+    pub fn journal_json(&self, last: i64) -> String {
+        match self.bridge.as_ref() {
+            Some(bridge) => bridge.journal_json(usize::try_from(last).unwrap_or(0)),
+            None => "null".to_string(),
         }
     }
 

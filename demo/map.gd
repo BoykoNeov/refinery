@@ -291,6 +291,10 @@ var message_color := DIM
 # the plant (M84), so they outlast a visit to another screen. The snapshot
 # reports a hole's flow but not its size, and a hole with no pressure across
 # it flows nothing, so P+click asks `running.holes` whether to mend.
+## H, or `--history`: the panel shows the plant's history (M102), the last this
+## many entries.
+var history_shown := false
+const HISTORY_KEPT := 300
 ## `--hands`: the recorded tour instead of the mouse; `--break-at=<tick>`.
 var hands_run := false
 var break_at := -1
@@ -352,6 +356,8 @@ func _ready() -> void:
 			pick_name = arg.trim_prefix("--pick=")
 		elif arg == "--hands":
 			hands_run = true
+		elif arg == "--history":
+			history_shown = true
 		elif arg.begins_with("--hands-at="):
 			hands_run = true
 			hands_at = int(arg.trim_prefix("--hands-at="))
@@ -645,6 +651,8 @@ func _input(event: InputEvent) -> void:
 			_say(Screen.description(_scenario_path()), INK)
 		KEY_F11:
 			Screen.toggle_fullscreen(get_window())
+		KEY_H:
+			_toggle_history()
 		KEY_HOME:
 			_fit_view()
 		KEY_EQUAL, KEY_KP_ADD:
@@ -1115,6 +1123,8 @@ func _hands() -> void:
 	if break_at > sim.tick_index():
 		_run_ticks(break_at - sim.tick_index())
 	_run_ticks(HANDS_TICKS)
+	for line in _history_lines():
+		print("map: history  %s" % line[0])
 	print("map: hands done at tick %d, %s" % [sim.tick_index(), "ok" if halted == "" else halted])
 
 
@@ -1540,7 +1550,7 @@ func _draw_legend(size: Vector2) -> void:
 		draw_multiline_string(font, Vector2(30, size.y - 66.0 - over), message, HORIZONTAL_ALIGNMENT_LEFT, width, 13, 3, message_color)
 	# Two lines: the plant's controls, then the keys that move between plants
 	# and screens — what keeps the plant running and what starts one over.
-	var controls := "click a valve/furnace/cooler: Up/Down, M by hand   click a pump: on/off   a compressor: O L F   P+click a pipe: hole/mend   Tab A Q Z loops   R reset trips   Ctrl+drag/Ctrl+S layout"
+	var controls := "click a valve/furnace/cooler: Up/Down, M by hand   click a pump: on/off   a compressor: O L F   P+click a pipe: hole/mend   Tab A Q Z loops   R reset trips   H history   Ctrl+drag/Ctrl+S layout"
 	var moves := "Space pause   [ ] speed   wheel zoom (Shift: the panel), right-drag scroll, Home whole plant   Left/Right start another plant over"
 	Screen.legend(self, Vector2(30, size.y - 30.0), [controls, moves], DIM, 13, 16.0, size.x - 60.0, "Enter closer look, same plant" if Screen.screens_for(running.scenario).size() < 2 else "Enter closer look at the unit pointed at")
 
@@ -2023,7 +2033,7 @@ func _draw_panel(size: Vector2) -> void:
 	draw_rect(_panel_rect(size), BODY.darkened(0.25))
 	var lines := _inspect_lines(hovered) if not hovered.is_empty() else []
 	if lines.is_empty():
-		lines = _overview_lines()
+		lines = _history_lines() if history_shown else _overview_lines()
 	# The title stays; the wheel scrolls the rest (`panel_scroll`), a line
 	# saying how many are above and below where any are hidden.
 	var room := int((bottom - PANEL_TOP) / PANEL_LINE)
@@ -2190,6 +2200,25 @@ func _overview_lines() -> Array:
 		lines.append(["watches", _watched(trip["watches"]), INK, 1])
 		lines.append(["trips at", "%s %s" % ["≥" if trip["direction"] == "high" else "≤", _value_text(trip["limit"])], INK, 1])
 		lines.append(["measured", _value_text(trip.get("measurement")), INK, 1])
+	return lines
+
+
+## H: the panel shows what has happened to the plant, or its loops and trips.
+func _toggle_history() -> void:
+	history_shown = not history_shown
+	panel_scroll = 0
+
+
+## What has happened to the plant (M102): newest first, since a history grows
+## and the panel shows its top.
+func _history_lines() -> Array:
+	var lines: Array = [["what has happened, newest first", "", INK, 0]]
+	var history := Screen.history(snapshot, JSON.parse_string(sim.journal_json(HISTORY_KEPT)))
+	history.reverse()
+	for line in history:
+		lines.append([line[0], "", line[1], 0])
+	if history.is_empty():
+		lines.append(["nothing yet: no alarm, nothing done by hand", "", DIM, 0])
 	return lines
 
 

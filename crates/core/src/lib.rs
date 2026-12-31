@@ -13,6 +13,7 @@ pub mod engine;
 pub mod error;
 pub mod gas_space;
 pub mod graph;
+pub mod journal;
 pub mod snapshot;
 pub mod stream;
 pub mod traits;

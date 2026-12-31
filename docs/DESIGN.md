@@ -36711,3 +36711,50 @@ The user accepted the 32 as the new baseline (2026-12-30).
 
 Tests: `alarms.rs`. Every kind is raised from the field that says it, or by a shipped plant's own
 story on both solvers. Probes: `tools/steptime/prototypes/m101_1/`.
+
+## 102. What has happened to the plant (M102, 2026-12-31)
+
+DEFERRED F13, the user's choice after M101. `Snapshot::alarms` is what is wrong now: an alarm that
+clears is gone from it, and it names nothing a person did. `Engine::journal()` keeps both, in
+`core::journal`.
+
+- **An entry** is an alarm's one stretch, `{ since_tick, until_tick, alarm: { at, kind, severity } }`,
+  or a command, `{ since_tick, command }`. `until_tick` is the first look that no longer found the
+  alarm, absent while it stands; an alarm that comes back is a new entry.
+- **In the order things began**: a command stands before the alarms it raised at the same tick, and
+  what the plant was loaded with before the first command. A command the engine refused did nothing to
+  the plant and is not there.
+- **History, not state, so not on the snapshot.** On it, every snapshot would repeat the whole past,
+  and every plant that ever raised something would move. It is written at the two looks M101 already
+  takes, after a tick and after a command; nothing in a tick reads it. A failed tick takes no look.
+- **A save holds none of it**: loading one replays the run, which writes it again. A rewind forgets
+  what came after, for the same reason.
+- **Nothing is dropped, and it is not capped**: the first link of a fault is the oldest entry. The most
+  any shipped plant writes untouched is 18 entries in 1 200 ticks, a pop valve chattering.
+
+**A supply lost** needs no alarm of its own: a supply fails only by a command, and the journal has it,
+first in its chain. **A column in a vacuum** has one, `column_in_vacuum`, a warning. The limit is the
+atmosphere, not an invented one: under it a leak draws air in. It reads the drum where the plant has an
+overhead line, the lowest pressure there is, and says nothing of a column set under the atmosphere.
+
+**What it reads as**: the joined plant's cooling water off for one minute, Newton, minutes after:
+
+| from | to | |
+|---|---|---|
+| 0.0 | | cooling water off, by hand |
+| 0.0 | 1.0 | cooling lost, pressure high, the drum's vent loop at its top |
+| 0.1 | 1.0 | trays weeping |
+| 0.6 | 1.5 | trays flooding |
+| 1.0 | | cooling water on, by hand |
+| 4.0 | 4.8 | trays flooding again, three minutes after the cause was gone |
+
+At eight minutes the alarm list is empty.
+
+**The map**: H turns the panel over to it, newest first, commands in display units. A setting turned in
+steps with nothing in between is one line with its last value; a switch thrown twice stays two. Over
+the bridge it is `journal_json(last)`, the last so many entries.
+
+**Left out**: a bed that runs away without a trip. The plant declares one limit for it, the wall's, and
+that is when it fails; a warning before it needs a limit somebody chooses.
+
+Tests: `journal.rs`, `bridge.rs`. Probe: `tools/steptime/prototypes/m102_1/`.
