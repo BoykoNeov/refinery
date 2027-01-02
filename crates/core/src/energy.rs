@@ -457,18 +457,19 @@ fn column_draw_at<'a>(
             })?;
         return Ok(Some((&run.drawn, run.drawn_temperature)));
     }
-    // A relief line's first pipe carries the vent (M75.3.2, docs/DESIGN.md
-    // §80.6): the column's vapour, at its top's temperature. On a tick that
+    // A vent line's first pipe carries the vent: a relief's, the column's
+    // vapour at its top's temperature (M75.3.2, docs/DESIGN.md §80.6), or the
+    // drum's (M95.1, §94). On a tick that
     // reported none — the settling first — the distillate's cut stands in,
     // at no flow.
-    if graph.relief_line_column(edge) == Some(upwind) {
+    if let Some(line) = graph.vent_line(edge).filter(|vent| vent.column == upwind) {
         let separation = separations.get(&upwind).ok_or_else(|| {
             SimError::Numerical(format!(
-                "internal: column '{}' has no separation for its relief this tick",
+                "internal: column '{}' has no separation for its vent this tick",
                 graph.node(upwind).name
             ))
         })?;
-        if let Some(vent) = &separation.relief {
+        if let Some(vent) = separation.vented(line.kind) {
             return Ok(Some((&vent.composition, vent.temperature)));
         }
         let cut = separation.draws.first().ok_or_else(|| {
@@ -1699,15 +1700,13 @@ pub fn resolve_node_states(
     // And every pumparound loop's (M72.2, docs/DESIGN.md §77.2), whose last
     // pipe comes back into its column: the column never waits on it.
     let loop_lines = graph.loop_lines();
-    // And every column's relief line, the vent on both its pipes (M75.3.2,
-    // docs/DESIGN.md §80.6).
-    let reliefs = graph.column_reliefs();
+    // And every column's vent lines, the vent on both their pipes (M75.3.2,
+    // docs/DESIGN.md §80.6; M95.1, §94).
+    let vents = graph.column_vents();
     let line_edge = |edge: EdgeId| {
         lines.iter().any(|(_, _, line)| line.contains(&edge))
             || loop_lines.iter().any(|(_, _, line)| line.contains(&edge))
-            || reliefs
-                .iter()
-                .any(|(_, relief)| relief.line.contains(&edge))
+            || vents.iter().any(|vent| vent.line.contains(&edge))
     };
     let mut flows: Cow<BTreeMap<EdgeId, f64>> = Cow::Borrowed(edge_mass_flow);
     // A column's make-up gas (M94, docs/DESIGN.md §92): the solve wrote its
@@ -2617,16 +2616,17 @@ pub fn resolve_node_states(
                                     pass.loops.get(*index).map_or(0.0, |run| run.flow.value());
                                 line_writes.extend(line.iter().map(|&edge| (edge, flow)));
                             }
-                            // Its relief line carries the vent on both its
-                            // pipes, the engine's relief write to the bit
+                            // Each vent's line carries the vent on both its
+                            // pipes, the engine's write to the bit
                             // (M75.3.2, docs/DESIGN.md §80.6).
-                            for (column, relief) in &reliefs {
-                                if *column != id {
+                            for vent in &vents {
+                                if vent.column != id {
                                     continue;
                                 }
-                                let flow =
-                                    pass.relief.as_ref().map_or(0.0, |vent| vent.flow.value());
-                                line_writes.extend(relief.line.iter().map(|&edge| (edge, flow)));
+                                let flow = pass
+                                    .vented(vent.kind)
+                                    .map_or(0.0, |vented| vented.flow.value());
+                                line_writes.extend(vent.line.iter().map(|&edge| (edge, flow)));
                             }
                             separations.insert(id, pass);
                         }

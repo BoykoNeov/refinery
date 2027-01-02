@@ -1018,6 +1018,21 @@ pub struct CondenserDef {
     /// stops the column from falling into a vacuum.
     #[serde(default)]
     pub make_up_gas: Option<MakeUpGasDef>,
+    /// A vent on the reflux drum (M95.1, docs/DESIGN.md §94):
+    /// `off_gas = { valve = "drum_vent" }`, naming a `relief_valve` on the map.
+    /// Absent, the drum keeps its vapour and the pressure climbs with it.
+    #[serde(default)]
+    pub off_gas: Option<OffGasDef>,
+}
+
+/// A reflux drum's vent (M95.1, docs/DESIGN.md §94): the `relief_valve` it is,
+/// by name, with one pipe into it from the column and one out of it to the
+/// flare. Its set stands above the column's own pressure, which the drum holds,
+/// and it declares `x_t`. **`deny_unknown_fields`**.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OffGasDef {
+    pub valve: String,
 }
 
 /// A column's make-up gas (M94, docs/DESIGN.md §92): the two valves it is, by

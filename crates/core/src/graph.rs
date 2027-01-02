@@ -1216,6 +1216,46 @@ pub struct ColumnCondenser {
     /// and not serialized, on a condenser that declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub make_up_gas: Option<MakeUpGas>,
+    /// A vent on its reflux drum (M95.1, docs/DESIGN.md §94), or `None`, and
+    /// not serialized: the drum keeps all its vapour, as before M95.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_gas: Option<DrumVent>,
+}
+
+/// The vent of a column's reflux drum (M95.1, docs/DESIGN.md §94): a spring
+/// valve that opens as the drum's pressure rises, through which the vapour
+/// over the drum's liquid leaves for the flare. A node on the map, its
+/// datasheet copied here by the loader, both its pipes prescribed, as a
+/// column's relief ([`ColumnRelief`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DrumVent {
+    /// Its size and where it stands on the map.
+    pub valve: GasValve,
+    /// The drum's pressure it starts to open at [Pa], and its band to full
+    /// opening [Pa] (`NodeKind::ReliefValve`'s).
+    pub set_pressure: Pascal,
+    pub accumulation: Pascal,
+    /// The pressure it vents against [Pa]: the node its line ends at.
+    pub flare_pressure: Pascal,
+}
+
+/// Which of a column's two vapour vents a valve or a pipe belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnVentKind {
+    /// Its relief, off the top before the condenser (M75.3.2, §80.6).
+    Relief,
+    /// Its reflux drum's vent (M95.1, §94).
+    Drum,
+}
+
+/// One of a column's vapour vents on the map ([`PlantGraph::column_vents`]):
+/// its valve, the pipe into it and the pipe out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnVent {
+    pub column: NodeId,
+    pub kind: ColumnVentKind,
+    pub valve: NodeId,
+    pub line: [EdgeId; 2],
 }
 
 /// Make-up gas on a column's overhead (M94, docs/DESIGN.md §92; Kister,
@@ -1256,7 +1296,7 @@ pub struct MakeUpGas {
     pub flare_pressure: Pascal,
 }
 
-/// One of a [`MakeUpGas`]'s valves: its size and where it stands on the map.
+/// A valve on a column's overhead gas ([`MakeUpGas`], [`DrumVent`]): its size and where it stands on the map.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GasValve {
     /// Its flow coefficient fully open, in the element's SI form [m²].
@@ -3843,8 +3883,9 @@ impl PlantGraph {
         if !may_carry {
             return false;
         }
-        // A column's relief line (M75.3.2, docs/DESIGN.md §80.6).
-        if self.relief_line_column(edge).is_some() {
+        // A column's relief line (M75.3.2, docs/DESIGN.md §80.6), or its
+        // drum's vent's (M95.1, §94).
+        if self.vent_line(edge).is_some() {
             return true;
         }
         // Its make-up gas's two lines (M94, §92).
@@ -3884,12 +3925,39 @@ impl PlantGraph {
         lines
     }
 
-    /// Every column's relief (M75.3.2, docs/DESIGN.md §80.6): the column and
-    /// its relief, ascending by column; empty on every plant without one.
-    pub fn column_reliefs(&self) -> Vec<(NodeId, ColumnRelief)> {
-        self.node_ids()
-            .filter_map(|id| Some((id, self.column_relief(id)?)))
-            .collect()
+    /// Every column's vapour vents on the map, its relief (M75.3.2,
+    /// docs/DESIGN.md §80.6) before its drum's vent (M95.1, §94), ascending by
+    /// column; empty on every plant without one.
+    pub fn column_vents(&self) -> Vec<ColumnVent> {
+        self.node_ids().flat_map(|id| self.vents_of(id)).collect()
+    }
+
+    /// `column`'s vapour vents, its relief first; none on any other node.
+    pub fn vents_of(&self, column: NodeId) -> impl Iterator<Item = ColumnVent> {
+        let relief = self.column_relief(column).map(|relief| ColumnVent {
+            column,
+            kind: ColumnVentKind::Relief,
+            valve: relief.valve,
+            line: relief.line,
+        });
+        let drum = self.column_off_gas(column).map(|vent| ColumnVent {
+            column,
+            kind: ColumnVentKind::Drum,
+            valve: vent.valve.valve,
+            line: vent.valve.line,
+        });
+        relief.into_iter().chain(drum)
+    }
+
+    /// `column`'s drum's vent (M95.1), or `None` on any other node.
+    pub fn column_off_gas(&self, column: NodeId) -> Option<DrumVent> {
+        match &self.node(column).kind {
+            NodeKind::Column {
+                cascade: Some(spec),
+                ..
+            } => spec.holdup.as_ref()?.condenser?.off_gas,
+            _ => None,
+        }
     }
 
     /// `column`'s relief, or `None` on any other node.
@@ -3903,29 +3971,28 @@ impl PlantGraph {
         }
     }
 
-    /// The column whose relief line `edge` is a pipe of (M75.3.2): prescribed,
-    /// carrying the vent. Answers from the edge's own source first — a relief
-    /// line's pipe leaves a column or a relief valve.
-    pub fn relief_line_column(&self, edge: EdgeId) -> Option<NodeId> {
+    /// The column's vapour vent `edge` is a pipe of (M75.3.2, M95.1):
+    /// prescribed, carrying the vent. Answers from the edge's own source first:
+    /// a vent line's pipe leaves a column or a relief valve.
+    pub fn vent_line(&self, edge: EdgeId) -> Option<ColumnVent> {
         let (from, _) = self.endpoints(edge);
         let column = match self.node(from).kind {
             NodeKind::Column { .. } => from,
-            NodeKind::ReliefValve { .. } => self.relief_valve_column(from)?,
+            NodeKind::ReliefValve { .. } => self.vent_valve_column(from)?,
             _ => return None,
         };
-        self.column_relief(column)
-            .filter(|relief| relief.line.contains(&edge))
-            .map(|_| column)
+        let mut vents = self.vents_of(column);
+        vents.find(|vent| vent.line.contains(&edge))
     }
 
-    /// The column whose relief `node` is the valve of (M75.3.2): its opening
-    /// is the column's, never its own law's.
-    pub fn relief_valve_column(&self, node: NodeId) -> Option<NodeId> {
+    /// The column whose vapour vent `node` is the valve of (M75.3.2, M95.1):
+    /// its opening is the column's, never its own law's.
+    pub fn vent_valve_column(&self, node: NodeId) -> Option<NodeId> {
         if !matches!(self.node(node).kind, NodeKind::ReliefValve { .. }) {
             return None;
         }
         self.node_ids()
-            .find(|&id| self.column_relief(id).is_some_and(|r| r.valve == node))
+            .find(|&id| self.vents_of(id).any(|vent| vent.valve == node))
     }
 
     /// `column`'s make-up gas (M94, docs/DESIGN.md §92), or `None` on any
@@ -3957,6 +4024,9 @@ impl PlantGraph {
             let relief = self
                 .column_relief(column)
                 .is_some_and(|relief| self.endpoints(relief.line[1]).1 == reservoir);
+            let drum_vent = self
+                .column_off_gas(column)
+                .is_some_and(|vent| self.endpoints(vent.valve.line[1]).1 == reservoir);
             let (supply, flare) = self
                 .column_make_up_gas(column)
                 .map_or((false, false), |gas| {
@@ -3965,7 +4035,7 @@ impl PlantGraph {
                         self.endpoints(gas.vent.line[1]).1 == reservoir,
                     )
                 });
-            if !(relief || supply || flare) {
+            if !(relief || drum_vent || supply || flare) {
                 continue;
             }
             let NodeKind::Column {
@@ -3980,6 +4050,9 @@ impl PlantGraph {
             };
             if let Some(declared) = condenser.relief.as_mut().filter(|_| relief) {
                 declared.flare_pressure = pressure;
+            }
+            if let Some(vent) = condenser.off_gas.as_mut().filter(|_| drum_vent) {
+                vent.flare_pressure = pressure;
             }
             if let Some(gas) = condenser.make_up_gas.as_mut() {
                 if supply {

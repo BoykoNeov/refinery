@@ -899,10 +899,25 @@ pub struct Separation {
     /// docs/DESIGN.md §80.5), wherever the column declares one — a shut
     /// valve venting nothing. `None` from every other column.
     pub relief: Option<ReliefVent>,
+    /// What a column's reflux drum vented this pass (M95.1, docs/DESIGN.md
+    /// §94), wherever the column declares its vent, a shut valve venting
+    /// nothing. `None` from every other column.
+    pub off_gas: Option<ReliefVent>,
 }
 
-/// The vapour a column's relief vented this pass (M75.3, docs/DESIGN.md
-/// §80.5): off the top before the condenser, on no pipe.
+impl Separation {
+    /// What the column's vent of `kind` passed, where it has one.
+    pub fn vented(&self, kind: crate::graph::ColumnVentKind) -> Option<&ReliefVent> {
+        match kind {
+            crate::graph::ColumnVentKind::Relief => self.relief.as_ref(),
+            crate::graph::ColumnVentKind::Drum => self.off_gas.as_ref(),
+        }
+    }
+}
+
+/// The vapour a column's vent passed: its relief's (M75.3, docs/DESIGN.md
+/// §80.5), off the top before the condenser, or its reflux drum's (M95.1, §94),
+/// the equilibrium vapour over the drum's liquid at the drum's temperature.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReliefVent {
     /// The valve's opening [-], 0 (shut) to 1 (full lift).

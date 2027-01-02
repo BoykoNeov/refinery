@@ -60,6 +60,7 @@ impl SeparationModel for ShortSplitter {
             draw_flows: Vec::new(),
             slop: Vec::new(),
             relief: None,
+            off_gas: None,
         })
     }
 }
@@ -255,6 +256,7 @@ fn a_short_draw_list_is_refused_by_the_composition_reader() {
             draw_flows: Vec::new(),
             slop: Vec::new(),
             relief: None,
+            off_gas: None,
         },
     );
 
@@ -326,6 +328,7 @@ impl SeparationModel for Recorder {
             draw_flows: Vec::new(),
             slop: Vec::new(),
             relief: None,
+            off_gas: None,
         })
     }
 }
@@ -416,6 +419,7 @@ impl SeparationModel for RunningRecorder {
             draw_flows: Vec::new(),
             slop: Vec::new(),
             relief: None,
+            off_gas: None,
         })
     }
 }

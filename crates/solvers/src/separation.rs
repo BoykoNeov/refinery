@@ -151,6 +151,7 @@ impl SeparationModel for CutPointSplitter {
             draw_flows: Vec::new(),
             slop: Vec::new(),
             relief: None,
+            off_gas: None,
         })
     }
 }

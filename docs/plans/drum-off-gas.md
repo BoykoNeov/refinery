@@ -4,7 +4,7 @@ Written 2027-01-02, after the study M95.0 (DESIGN §93,
 `tools/steptime/prototypes/m95_0/FINDINGS.md`). The user picked this over the light crude
 as a fault on today's engine ("go with your recommendations"). It is Level 2 of
 `column-pressure-from-physics.md`, whose fork C falls the other way than it leaned.
-Nothing here is built yet.
+M95.1 is built.
 
 **What a player gets.** The crude turns lighter. The condenser runs out, the drum's pressure
 climbs, and a vent opens to the flare: the pressure holds, and the cost is light gas and
@@ -72,7 +72,7 @@ Today's vent (Kv 100) is too small for that: about 0.7 kg/s. The plant slice siz
 
 Each is one commit, tests first, both solvers, every shipped plant byte-identical.
 
-- [ ] **M95.1 the drum lets vapour go.** The step, the heat, the curve stopped early, the vent in
+- [x] *(2027-01-02, DESIGN §94)* **M95.1 the drum lets vapour go.** The step, the heat, the curve stopped early, the vent in
   the pressure search; the key, its refusals by name, the faceplate's reading and the vent's two
   pipes. On a column without nitrogen; the two together are refused until M95.2.
   *First failing test*: the drum plant with a light cut and the key inline; the crude turned

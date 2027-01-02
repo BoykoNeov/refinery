@@ -1532,9 +1532,10 @@ pub(crate) fn validate_topology(graph: &PlantGraph, slate: &Slate) -> Result<(),
             if graph.loop_draw(eid).is_some() {
                 continue;
             }
-            // Its relief line's pipe out (M75.3.2, docs/DESIGN.md §80.6): its
-            // line was resolved and checked whole (`resolve_column_reliefs`).
-            if graph.relief_line_column(eid).is_some() {
+            // A vapour vent's pipe out, its relief's (M75.3.2, docs/DESIGN.md
+            // §80.6) or its drum's (M95.1, §94): its line was resolved and
+            // checked whole (`resolve_column_reliefs`, `resolve_drum_vents`).
+            if graph.vent_line(eid).is_some() {
                 continue;
             }
             // Its make-up gas's vent (M94, §92), checked whole too
@@ -1800,7 +1801,7 @@ pub(crate) fn require_gas_valve_x_t(
         // A column's relief vents a vapour whatever the plant around it
         // carries, and its `x_t` was checked with its line (M75.3.2,
         // `resolve_column_reliefs`): never compiled by `compile_edge`.
-        if graph.relief_valve_column(nid).is_some() {
+        if graph.vent_valve_column(nid).is_some() {
             continue;
         }
         // Nor its make-up gas's two valves (M94, `resolve_make_up_gas`).

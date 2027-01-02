@@ -891,16 +891,22 @@ pub struct ColumnOperation {
     /// not serialized, on every other column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relief: Option<ReliefOperation>,
+    /// The vapour its reflux drum vented (M95.1, docs/DESIGN.md §94), on a
+    /// column that declares the vent; shut, nothing. Absent, and not
+    /// serialized, on every other column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_gas: Option<ReliefOperation>,
 }
 
-/// A column's relief as it ran — see `ColumnOperation::relief`.
+/// A column's vent as it ran — see `ColumnOperation::relief` and
+/// `ColumnOperation::off_gas`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReliefOperation {
     /// The valve's opening [-], 0 (shut) to 1 (full lift).
     pub opening: f64,
     /// What it vented [kg/s].
     pub flow_kg_s: f64,
-    /// The temperature it vented at [K], the top stage's.
+    /// The temperature it vented at [K], the top stage's or the drum's.
     pub temperature_k: f64,
     /// The heat it carried out of the column [W], on the column's own
     /// enthalpy datum.

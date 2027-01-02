@@ -153,6 +153,12 @@ pub(crate) struct ColumnStep<'a> {
     /// shut. What it takes past the top stage's vapour flashes off the
     /// drum's liquid.
     pub(crate) vent: f64,
+    /// The vapour its reflux drum's vent takes off the drum (M95.1,
+    /// docs/DESIGN.md §94), each component's rate [mol/s], and the heat it
+    /// carries [W]: the equilibrium vapour over the start-of-tick drum, so a
+    /// known rate. Empty and zero without one.
+    pub(crate) off_gas: &'a [f64],
+    pub(crate) off_gas_heat: f64,
     /// The most each draw's line delivers [kg/s], by the plan's draw, or
     /// empty where no line is short (M86.2, docs/DESIGN.md §84.2): a draw
     /// runs at no more, and what it cannot take stays — on its tray, in the
@@ -843,7 +849,9 @@ impl ColumnStep<'_> {
         let condenser_duty = at.into_drum * at.top_vapour_enthalpy
             - at.flashed * at.top_vapour_enthalpy
             - (set.reflux + set.distillate) * at.reflux_enthalpy
-            - (at.drum_next * at.reflux_enthalpy - at.drum_held * set.drum_enthalpy) / dt;
+            - (at.drum_next * at.reflux_enthalpy - at.drum_held * set.drum_enthalpy) / dt
+            // Nor does it condense what the drum vents (M95.1, §94).
+            - self.off_gas_heat;
         let (k, dh_vap) = at
             .rows
             .into_iter()
@@ -955,7 +963,10 @@ impl ColumnStep<'_> {
         // both are zero and the drum's balance is as before, to the bit.
         let flashed = (self.vent - vapour[0]).max(0.0);
         let into_drum = vapour[0] - self.vent.min(vapour[0]);
-        let mut drum_next = drum_held + dt * (into_drum - flashed - set.reflux - set.distillate);
+        // The drum's vent takes its off-gas at a known rate (M95.1, §94).
+        let off_gas: f64 = self.off_gas.iter().sum();
+        let mut drum_next =
+            drum_held + dt * (into_drum - flashed - set.reflux - set.distillate - off_gas);
         // A stage or the drum may end the tick holding exactly nothing
         // (M74.6); below it, by more than `slack`, it ran out.
         if let Some(j) = held_next.iter().position(|h| h.is_nan() || *h < -slack) {
@@ -1024,7 +1035,7 @@ impl ColumnStep<'_> {
             let diagonal = drum_next / dt + set.reflux + set.distillate + flashed;
             for c in 0..nc {
                 let upper = -into_drum * rows[0].k[c];
-                let rhs = drum[c] / dt;
+                let rhs = drum[c] / dt - self.off_gas.get(c).copied().unwrap_or(0.0);
                 let pivot = pivot_of(0.0, diagonal, upper, rhs);
                 singular |= pivot == 0.0;
                 over[c] = upper / pivot;

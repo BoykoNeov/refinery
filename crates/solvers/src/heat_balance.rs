@@ -31,8 +31,8 @@ use refinery_core::components::{Composition, Slate};
 use refinery_core::energy::{COOLING_WATER_BOILING, COOLING_WATER_CP, T_REF};
 use refinery_core::error::SimError;
 use refinery_core::graph::{
-    CascadeSpec, ColumnCondenser, ColumnHoldup, ColumnRelief, GasValve, HoldupState, MakeUpGas,
-    MakeUpGasState, Pumparound,
+    CascadeSpec, ColumnCondenser, ColumnHoldup, ColumnRelief, DrumVent, GasValve, HoldupState,
+    MakeUpGas, MakeUpGasState, Pumparound,
 };
 use refinery_core::traits::{
     CascadeProfile, ColumnPass, ColumnPressureLevel, ColumnPressureModel, CondenserRating,
@@ -861,6 +861,7 @@ impl HeatBalanceCascade {
                 draw_flows: Vec::new(),
                 slop: Vec::new(),
                 relief: None,
+                off_gas: None,
             });
         }
 
@@ -1205,6 +1206,8 @@ impl HeatBalanceCascade {
                         x: &x,
                         pressure: setup.condenser_pressure,
                         bubble: condenser_t,
+                        // Sized condensing everything (M95.1, §94).
+                        off_gas: None,
                     };
                     let ua = condenser_ua(
                         condenser,
@@ -1333,6 +1336,7 @@ impl HeatBalanceCascade {
             draw_flows: Vec::new(),
             slop: Vec::new(),
             relief: None,
+            off_gas: None,
         })
     }
 }
@@ -1500,6 +1504,8 @@ pub struct DrumSide<'s> {
     x: &'s MoleFractions,
     pressure: Pascal,
     bubble: Kelvin,
+    /// What leaves the drum as vapour (M95.1, §94), where its vent is open.
+    off_gas: Option<OffGasShare>,
 }
 
 impl<'s> DrumSide<'s> {
@@ -1518,7 +1524,47 @@ impl<'s> DrumSide<'s> {
             x,
             pressure,
             bubble,
+            off_gas: None,
         }
+    }
+}
+
+/// The vapour a partial condenser leaves uncondensed (M95.1, docs/DESIGN.md
+/// §94): its share of what arrives, and the whole that arrives.
+struct OffGasShare {
+    /// Of the moles that arrive [-].
+    share: f64,
+    /// The off-gas's mole fractions, and the arriving vapour's: the condensate
+    /// and the off-gas together.
+    y: Vec<f64>,
+    arriving: MoleFractions,
+}
+
+/// The largest share of what arrives the condensing curve is read with left as
+/// vapour (M95.1): past it, for the moments a vent takes more than the column
+/// sends up, the curve has next to nothing left to condense and no shape.
+const MOST_UNCONDENSED: f64 = 0.5;
+
+impl OffGasShare {
+    /// The condensate `x` and the off-gas `y`, `vented` of the `arriving`
+    /// moles [mol/s].
+    fn new(x: &MoleFractions, y: Vec<f64>, vented: f64, arriving: f64) -> Result<Self, SimError> {
+        let share = if arriving > 0.0 {
+            (vented / arriving).min(MOST_UNCONDENSED)
+        } else {
+            MOST_UNCONDENSED
+        };
+        let whole: Vec<f64> = x
+            .fractions()
+            .iter()
+            .zip(&y)
+            .map(|(x, y)| (1.0 - share) * x + share * y)
+            .collect();
+        Ok(Self {
+            share,
+            y,
+            arriving: MoleFractions::from_amounts(&whole)?,
+        })
     }
 }
 
@@ -1535,20 +1581,30 @@ impl CondensingSide for DrumSide<'_> {
     /// `q = (H(T_d) − H(T))/H(T_d)`. `β` and `y` from an isothermal flash of
     /// `x` at each interior point; the ends are exact (all vapour of `x`, all
     /// liquid).
+    ///
+    /// With an off-gas (M95.1, §94) the vapour that arrives is the condensate
+    /// and the off-gas together, and the curve stops at the drum, the off-gas
+    /// still vapour: the heat its latent part would give is never given up.
     fn curve(&self, zones: usize) -> Result<Vec<(f64, Kelvin)>, SimError> {
+        let arriving = self.off_gas.as_ref().map_or(self.x, |gas| &gas.arriving);
         let dew = dew_temperature(
             self.slate,
             self.thermo,
-            self.x,
+            arriving,
             self.pressure,
             "the column's condensate",
         )?;
         let (top, bottom) = (dew.value(), self.bubble.value());
-        let cp = mixture_molar_cp(self.slate, self.x.fractions());
+        let cp = mixture_molar_cp(self.slate, arriving.fractions());
         let enthalpy = |t: f64, vapour: f64, y: &[f64]| -> Result<f64, SimError> {
             Ok(cp * (t - bottom) + vapour * mixture_dh_vap(self.slate, self.thermo, y, Kelvin(t))?)
         };
-        let at_dew = enthalpy(top, 1.0, self.x.fractions())?;
+        let at_drum = match &self.off_gas {
+            Some(gas) => enthalpy(bottom, gas.share, &gas.y)?,
+            None => 0.0,
+        };
+        // What it gives up in all, and what it still has to at a point.
+        let at_dew = enthalpy(top, 1.0, arriving.fractions())? - at_drum;
         if !(at_dew.is_finite() && at_dew > 0.0 && top >= bottom) {
             return Err(SimError::Numerical(format!(
                 "the column's condensing curve cannot be read: dew point {:.2} °C, bubble point                  {:.2} °C, {at_dew:.4e} J/mol to condense (docs/DESIGN.md §86.2)",
@@ -1566,8 +1622,9 @@ impl CondensingSide for DrumSide<'_> {
                 1.0
             } else {
                 let flash =
-                    flash_isothermal(self.x, self.slate, self.thermo, Kelvin(t), self.pressure)?;
-                (at_dew - enthalpy(t, flash.vapour_fraction, flash.vapour.fractions())?) / at_dew
+                    flash_isothermal(arriving, self.slate, self.thermo, Kelvin(t), self.pressure)?;
+                (at_dew - (enthalpy(t, flash.vapour_fraction, flash.vapour.fractions())? - at_drum))
+                    / at_dew
             };
             if !(share.is_finite() && share >= last && share <= 1.0) {
                 return Err(SimError::Numerical(format!(
@@ -1701,6 +1758,10 @@ struct Balance {
 /// into, its drain shut (M75.2, docs/DESIGN.md §80.3): the capacity is the
 /// rest's, `C(P)·(1 − flooded)`. Read off the start-of-tick drum, the same
 /// on every trial of a tick.
+///
+/// `relieved` [mol/s] left by the relief before the condenser. What the drum
+/// vents (M95.1, docs/DESIGN.md §94) leaves it as vapour, so its curve stops
+/// there ([`OffGasShare`]).
 #[allow(clippy::too_many_arguments)]
 fn condenser_balance(
     slate: &Slate,
@@ -1714,6 +1775,7 @@ fn condenser_balance(
     previous: Pascal,
     tick: Seconds,
     gas: Option<&OverheadGas>,
+    relieved: f64,
 ) -> Result<Balance, SimError> {
     let (Some(next), Some(profile), Some(duty)) = (
         separation.holdup.as_ref(),
@@ -1728,12 +1790,24 @@ fn condenser_balance(
     };
     let x = MoleFractions::from_mass(&next.drum_composition, slate)?;
     let bubble = bubble_temperature(slate, thermo, &x, pressure, "the column's condensate")?;
+    let vented = separation
+        .off_gas
+        .as_ref()
+        .map_or(0.0, |vent| vent.flow.value());
+    let off_gas = if vented > 0.0 {
+        let (over, y) = vapour_over(slate, thermo, &next.drum_composition, bubble, pressure)?;
+        let arriving = profile.vapour.first().copied().unwrap_or(0.0) - relieved;
+        Some(OffGasShare::new(&x, y, vented / over.molar_mass, arriving)?)
+    } else {
+        None
+    };
     let side = DrumSide {
         slate,
         thermo,
         x: &x,
         pressure,
         bubble,
+        off_gas,
     };
     let (mut capacity, mut boiling) = tube_capacity(condenser, ua, rating, &side)?;
     if condenser.coolant_lost {
@@ -2009,7 +2083,7 @@ fn stepped_pass(
     feed_vapour_fraction: f64,
 ) -> Result<Separation, SimError> {
     let (Some(condenser), Some(ua)) = (&holdup.condenser, state.condenser_ua) else {
-        return stepped_pass_at(setup, holdup, state, feed_vapour_fraction, None);
+        return stepped_pass_at(setup, holdup, state, feed_vapour_fraction, None, None);
     };
     let set = condenser.set_pressure.value();
     let design = condenser.design_pressure.value();
@@ -2047,6 +2121,18 @@ fn stepped_pass(
         )?),
         _ => None,
     };
+    // Its drum's vent, and the vapour it may take (M95.1, §94).
+    let off_gas = match &condenser.off_gas {
+        Some(vent) => Some(OffGas::new(
+            setup.pass.slate,
+            setup.thermo,
+            vent,
+            state,
+            Pascal(line.map_or(previous, |(_, drum)| drum)),
+            holdup.tick,
+        )?),
+        None => None,
+    };
     let mut trials = ColumnTrials {
         setup,
         holdup,
@@ -2060,6 +2146,7 @@ fn stepped_pass(
         upper,
         line,
         gas,
+        off_gas,
         tried: Vec::new(),
     };
     let solved = pressure.top_pressure(&mut trials)?.value();
@@ -2192,6 +2279,8 @@ struct ColumnTrials<'s, 'a> {
     line: Option<(PerMeter4, f64)>,
     /// The make-up gas in its overhead, where it declares some (M94, §92).
     gas: Option<OverheadGas>,
+    /// What its drum's vent may take, where it declares one (M95.1, §94).
+    off_gas: Option<OffGas<'s>>,
     /// Each trial: its top pressure [Pa], its step, its balance and, with a
     /// drop, its overhead line.
     tried: Vec<(f64, Separation, Balance, Option<OverheadReading>)>,
@@ -2228,7 +2317,13 @@ impl ColumnTrials<'_, '_> {
             self.state,
             self.feed_vapour_fraction,
             venting,
+            self.venting_drum(drum),
         )
+    }
+
+    /// Its drum's vent with the drum at `drum` [Pa] (M95.1, §94).
+    fn venting_drum(&self, drum: f64) -> Option<(&OffGas<'_>, Venting)> {
+        self.off_gas.as_ref().map(|gas| (gas, gas.at(drum)))
     }
 
     /// The step at top pressure `pressure` [Pa] with its drum settled
@@ -2473,6 +2568,7 @@ impl PressureTrials for ColumnTrials<'_, '_> {
                         self.state,
                         self.feed_vapour_fraction,
                         venting,
+                        self.venting_drum(pressure),
                     )?
                 } else {
                     self.step_at(pressure, pressure, venting)?
@@ -2507,6 +2603,7 @@ impl PressureTrials for ColumnTrials<'_, '_> {
             Pascal(drum_before),
             self.holdup.tick,
             self.gas.as_ref(),
+            venting.map_or(0.0, |venting| venting.mol_s),
         )?;
         let reading = PressureBalance {
             residual: Watt(balance.residual),
@@ -2525,6 +2622,7 @@ fn stepped_pass_at(
     state: &HoldupState,
     feed_vapour_fraction: f64,
     venting: Option<Venting>,
+    off_gas: Option<(&OffGas<'_>, Venting)>,
 ) -> Result<Separation, SimError> {
     let pass = setup.pass;
     let slate = pass.slate;
@@ -2558,6 +2656,11 @@ fn stepped_pass_at(
             })
             .collect()
     };
+    // The drum's off-gas (M95.1, docs/DESIGN.md §94), each component's rate.
+    let off_moles: Vec<f64> = off_gas.map_or_else(Vec::new, |(gas, venting)| {
+        gas.y.iter().map(|y| y * venting.mol_s).collect()
+    });
+    let off_heat = off_gas.map_or(0.0, |(gas, venting)| gas.enthalpy * venting.mol_s);
     let step = ColumnStep {
         plan,
         spec,
@@ -2574,6 +2677,8 @@ fn stepped_pass_at(
         energy_scale,
         tolerance: setup.tolerance,
         vent: venting.map_or(0.0, |venting| venting.mol_s),
+        off_gas: &off_moles,
+        off_gas_heat: off_heat,
         limits: &limits,
     };
     // The last tick's answer is where Newton starts — a hint; failing one,
@@ -2715,6 +2820,16 @@ fn stepped_pass_at(
             })
         }
     };
+    let off_gas = match off_gas {
+        None => None,
+        Some((gas, venting)) => Some(ReliefVent {
+            opening: venting.opening,
+            flow: KgPerSec(venting.mol_s * gas.vapour.molar_mass),
+            composition: MoleFractions::from_amounts(&gas.y)?.to_mass(slate)?,
+            temperature: Kelvin(gas.vapour.temperature),
+            heat: Watt(off_heat),
+        }),
+    };
     let profile = Profile {
         temperatures: stepped.temperatures,
         liquid: stepped.liquid,
@@ -2786,6 +2901,7 @@ fn stepped_pass_at(
         draw_flows,
         slop,
         relief,
+        off_gas,
     })
 }
 
@@ -2826,7 +2942,7 @@ fn overhead_line(
                 .into(),
         ));
     };
-    let over = vapour_over(slate, thermo, liquid, temperature, top)?;
+    let (over, _) = vapour_over(slate, thermo, liquid, temperature, top)?;
     Ok(OverheadLine {
         flow: (vapour - vent).max(0.0) * over.molar_mass,
         density: top.value() * over.molar_mass / (R_GAS * over.temperature),
@@ -2868,21 +2984,21 @@ fn top_vapour(
                 .into(),
         ));
     };
-    vapour_over(slate, thermo, liquid, temperature, pressure)
+    Ok(vapour_over(slate, thermo, liquid, temperature, pressure)?.0)
 }
 
 /// The equilibrium vapour over `liquid` (mass fractions) at `temperature`
-/// and `pressure` ([`TopVapour`]).
+/// and `pressure` ([`TopVapour`]), and its mole fractions.
 fn vapour_over(
     slate: &Slate,
     thermo: &dyn ThermoModel,
     liquid: &Composition,
     temperature: Kelvin,
     pressure: Pascal,
-) -> Result<TopVapour, SimError> {
+) -> Result<(TopVapour, Vec<f64>), SimError> {
     let refused = |what: &str| {
         SimError::Numerical(format!(
-            "the column's top vapour {what}: its relief cannot be sized (docs/DESIGN.md §80.5)."
+            "the column's vapour {what}: its vent cannot be sized (docs/DESIGN.md §80.5)."
         ))
     };
     let x = MoleFractions::from_mass(liquid, slate)?;
@@ -2903,11 +3019,14 @@ fn vapour_over(
     if !gamma.is_finite() || gamma <= 1.0 {
         return Err(refused(&format!("reads cp/cv = {gamma:.4}, not above 1")));
     }
-    Ok(TopVapour {
-        molar_mass,
-        temperature: temperature.value(),
-        gamma,
-    })
+    Ok((
+        TopVapour {
+            molar_mass,
+            temperature: temperature.value(),
+            gamma,
+        },
+        y,
+    ))
 }
 
 /// A column's relief at top pressure `pressure` [Pa] (M75.3, docs/DESIGN.md
@@ -2918,12 +3037,28 @@ fn vapour_over(
 /// the line's loss to it neglected — against the flare. Below the engine's
 /// least opening (`network::OPEN_EPS`) it is shut, as every valve.
 fn relief_vent(relief: &ColumnRelief, top: &TopVapour, pressure: f64) -> Venting {
-    let opening = crate::elements::relief_opening(
+    spring_vent(
+        relief.cv_max,
+        relief.x_t,
+        (relief.set_pressure, relief.accumulation),
+        relief.flare_pressure,
+        top,
         pressure,
-        relief.set_pressure.value(),
-        relief.accumulation.value(),
-    );
-    let flare = relief.flare_pressure.value();
+    )
+}
+
+/// A spring valve's vent of `top`'s vapour at its inlet's `pressure` [Pa], its
+/// set and its band to full lift in `spring` (see [`relief_vent`]).
+fn spring_vent(
+    cv_max: f64,
+    x_t: f64,
+    spring: (Pascal, Pascal),
+    flare: Pascal,
+    top: &TopVapour,
+    pressure: f64,
+) -> Venting {
+    let opening = crate::elements::relief_opening(pressure, spring.0.value(), spring.1.value());
+    let flare = flare.value();
     if opening < crate::network::OPEN_EPS {
         return Venting {
             opening: 0.0,
@@ -2938,13 +3073,91 @@ fn relief_vent(relief: &ColumnRelief, top: &TopVapour, pressure: f64) -> Venting
     }
     // Ideal gas at the inlet: ρ = P·M/(R·T).
     let density = pressure * top.molar_mass / (R_GAS * top.temperature);
-    let cv = relief.cv_max * opening;
+    let cv = cv_max * opening;
     let alpha = (density / crate::network::RHO_WATER_REF) / (cv * cv);
-    let x_choke = crate::elements::specific_heat_ratio_factor(top.gamma) * relief.x_t;
+    let x_choke = crate::elements::specific_heat_ratio_factor(top.gamma) * x_t;
     let volume = crate::elements::gas_valve_flow(alpha, pressure - flare, pressure, x_choke, 0.0);
     Venting {
         opening,
         mol_s: density * volume / top.molar_mass,
+    }
+}
+
+/// What a column's reflux drum's vent may take this tick (M95.1,
+/// docs/DESIGN.md §94), read once off the start-of-tick drum and the same at
+/// every trial pressure: the equilibrium vapour over its liquid, `y = K·x`
+/// normalised at the drum's temperature and pressure. The liquid of a drum
+/// with vapour over it stands at its bubble point, which is where the step puts
+/// it, so the gas leaving needs no temperature of its own.
+struct OffGas<'s> {
+    vent: &'s DrumVent,
+    vapour: TopVapour,
+    /// Its mole fractions.
+    y: Vec<f64>,
+    /// Its enthalpy on the engine's datum [J/mol]: as liquid, and the latent
+    /// heat.
+    enthalpy: f64,
+    /// The most the drum gives [mol/s]: no component more than
+    /// [`OFF_GAS_SHARE`] of what the drum holds of it in the tick.
+    most: f64,
+}
+
+/// The most of any component its drum gives up to its vent within a tick
+/// (M95.1): a backstop for a drum running empty, far past what a vent sized
+/// for its column takes.
+const OFF_GAS_SHARE: f64 = 0.5;
+
+/// The most vapour of mole fractions `y` a drum holding `held` of `liquid`
+/// gives up over `tick` [mol/s] ([`OFF_GAS_SHARE`]); none off an empty drum.
+fn most_off_gas(slate: &Slate, held: Kg, liquid: &Composition, y: &[f64], tick: Seconds) -> f64 {
+    let scarcest = liquid
+        .fractions()
+        .iter()
+        .zip(y)
+        .enumerate()
+        .filter(|(_, (_, y))| **y > 0.0)
+        .map(|(c, (w, y))| held.value() * w / slate.get(c).molar_mass.value() / y)
+        .fold(f64::INFINITY, f64::min);
+    scarcest * OFF_GAS_SHARE / tick.value()
+}
+
+impl<'s> OffGas<'s> {
+    fn new(
+        slate: &Slate,
+        thermo: &dyn ThermoModel,
+        vent: &'s DrumVent,
+        state: &HoldupState,
+        drum: Pascal,
+        tick: Seconds,
+    ) -> Result<Self, SimError> {
+        let temperature = state.drum_temperature;
+        let (vapour, y) = vapour_over(slate, thermo, &state.drum_composition, temperature, drum)?;
+        let enthalpy = liquid_enthalpy(slate, &y, temperature)
+            + mixture_dh_vap(slate, thermo, &y, temperature)?;
+        let most = most_off_gas(slate, state.drum_liquid, &state.drum_composition, &y, tick);
+        Ok(Self {
+            vent,
+            vapour,
+            y,
+            enthalpy,
+            most,
+        })
+    }
+
+    /// The vent with the drum at `pressure` [Pa].
+    fn at(&self, pressure: f64) -> Venting {
+        let venting = spring_vent(
+            self.vent.valve.cv_max,
+            self.vent.valve.x_t,
+            (self.vent.set_pressure, self.vent.accumulation),
+            self.vent.flare_pressure,
+            &self.vapour,
+            pressure,
+        );
+        Venting {
+            mol_s: venting.mol_s.min(self.most),
+            ..venting
+        }
     }
 }
 
@@ -4458,6 +4671,7 @@ fn oil_free_feed(
         draw_flows: Vec::new(),
         slop: Vec::new(),
         relief: None,
+        off_gas: None,
     })
 }
 
@@ -4658,6 +4872,7 @@ fn flooded_pass_through(
             draw_flows: Vec::new(),
             slop: Vec::new(),
             relief: None,
+            off_gas: None,
         });
     }
     let mut draws: Vec<DrawSeparation> = (0..plan.mass_ratios.len())
@@ -4701,6 +4916,7 @@ fn flooded_pass_through(
         draw_flows: Vec::new(),
         slop: Vec::new(),
         relief: None,
+        off_gas: None,
     })
 }
 
@@ -4940,6 +5156,7 @@ fn water_only_inflow(
         draw_flows: Vec::new(),
         slop: Vec::new(),
         relief: None,
+        off_gas: None,
     })
 }
 
@@ -8351,18 +8568,15 @@ mod relief_tests {
         }
     }
 
-    /// The top vapour by hand: three cuts at one `cp` (no vapour `cp` of
-    /// their own, so the liquid's), `K = (3, 1, 0.25)` at 400 K; `y ∝ K·x`,
-    /// `M = Σ y·M_c`, `γ = cp/(cp − Σ w_c·R/M_c)`, `w` the vapour's mass
-    /// fractions — the network's rule (`vapour_gamma`), not air's 1.4.
-    #[test]
-    fn the_top_vapour_by_hand() {
+    const MOLAR: [f64; 3] = [0.100, 0.150, 0.250];
+
+    /// Three cuts at one `cp`, `K = (3, 1, 0.25)` at 400 K.
+    fn three_cuts() -> (Slate, crate::ConstantAlphaThermo) {
         use crate::ConstantAlphaThermo;
         use refinery_core::components::{Phase, PseudoComponent};
         use refinery_core::units::{JPerKgK, KgPerM3, KgPerMol};
-        let molar = [0.100, 0.150, 0.250];
         let slate = Slate::new(
-            molar
+            MOLAR
                 .iter()
                 .enumerate()
                 .map(|(i, m)| PseudoComponent {
@@ -8386,10 +8600,23 @@ mod relief_tests {
             Kelvin(400.0),
             10.0,
         )
+        .unwrap()
+        .with_dh_vap(&slate, vec![30.0e3, 37.0e3, 43.0e3])
         .unwrap();
+        (slate, thermo)
+    }
+
+    /// The top vapour by hand: three cuts at one `cp` (no vapour `cp` of
+    /// their own, so the liquid's), `K = (3, 1, 0.25)` at 400 K; `y ∝ K·x`,
+    /// `M = Σ y·M_c`, `γ = cp/(cp − Σ w_c·R/M_c)`, `w` the vapour's mass
+    /// fractions — the network's rule (`vapour_gamma`), not air's 1.4.
+    #[test]
+    fn the_top_vapour_by_hand() {
+        let molar = MOLAR;
+        let (slate, thermo) = three_cuts();
         let w = [0.3, 0.3, 0.4];
         let liquid = Composition::from_weights(&w).unwrap();
-        let top = vapour_over(&slate, &thermo, &liquid, Kelvin(400.0), Pascal(2.0e5)).unwrap();
+        let (top, _) = vapour_over(&slate, &thermo, &liquid, Kelvin(400.0), Pascal(2.0e5)).unwrap();
         let x: Vec<f64> = w.iter().zip(&molar).map(|(w, m)| w / m).collect();
         let y: Vec<f64> = x.iter().zip([3.0, 1.0, 0.25]).map(|(x, k)| x * k).collect();
         let total: f64 = y.iter().sum();
@@ -8406,5 +8633,78 @@ mod relief_tests {
         assert!((top.gamma / gamma - 1.0).abs() < 1e-12, "{top:?} {gamma}");
         assert!(top.gamma < 1.05, "{top:?}");
         assert_eq!(top.temperature, 400.0);
+    }
+
+    /// **A drum's off-gas ends the condensing curve early** (M95.1,
+    /// docs/DESIGN.md §94): the vapour that arrives, condensate and off-gas
+    /// together, flashed at each of the curve's points, the share of the heat
+    /// it gives up between its dew point and the drum. At the drum the flash
+    /// gives back the off-gas itself, its share and its composition: the drum's
+    /// liquid at its bubble point is the partial condenser's. With none the
+    /// curve is the total condenser's, to the bit.
+    #[test]
+    fn the_curve_stops_at_the_drum_by_hand() {
+        let (slate, thermo) = three_cuts();
+        let pressure = Pascal(1.0e5);
+        let liquid = Composition::from_weights(&[0.3, 0.3, 0.4]).unwrap();
+        let x = MoleFractions::from_mass(&liquid, &slate).unwrap();
+        let bubble = bubble_temperature(&slate, &thermo, &x, pressure, "the test's").unwrap();
+        let (_, y) = vapour_over(&slate, &thermo, &liquid, bubble, pressure).unwrap();
+        let side = |vented: f64| DrumSide {
+            off_gas: Some(OffGasShare::new(&x, y.clone(), vented, 100.0).unwrap()),
+            ..DrumSide::new(&slate, &thermo, &x, pressure, bubble)
+        };
+        let partial = side(20.0);
+        let whole = &partial.off_gas.as_ref().unwrap().arriving;
+        let flash = |t: Kelvin| flash_isothermal(whole, &slate, &thermo, t, pressure).unwrap();
+        let at_drum = flash(bubble);
+        assert!((at_drum.vapour_fraction - 0.2).abs() < 1e-6);
+        for (got, want) in at_drum.vapour.fractions().iter().zip(&y) {
+            assert!((got - want).abs() < 1e-6, "{got} {want}");
+        }
+        let cp: f64 = whole
+            .fractions()
+            .iter()
+            .zip(MOLAR)
+            .map(|(z, m)| z * m * 2400.0)
+            .sum();
+        let heat = |t: Kelvin| {
+            let split = flash(t);
+            let latent = mixture_dh_vap(&slate, &thermo, split.vapour.fractions(), t).unwrap();
+            cp * t.value() + split.vapour_fraction * latent
+        };
+        let curve = partial.curve(10).unwrap();
+        let (dew, last) = (curve[0].1, curve[10]);
+        assert!(flash(Kelvin(dew.value() - 1e-3)).vapour_fraction < 1.0);
+        assert!(flash(Kelvin(dew.value() + 1e-3)).vapour_fraction >= 1.0);
+        assert_eq!(last, (1.0, bubble));
+        let given = heat(dew) - heat(bubble);
+        for (q, t) in &curve[1..10] {
+            let by_hand = (heat(dew) - heat(*t)) / given;
+            assert!((q - by_hand).abs() < 1e-5, "{q} {by_hand}");
+        }
+        let total = DrumSide::new(&slate, &thermo, &x, pressure, bubble)
+            .curve(10)
+            .unwrap();
+        assert_eq!(side(0.0).curve(10).unwrap(), total);
+        assert!(total[5].0 != curve[5].0);
+        // A vent taking more than arrives, or nothing arriving, still reads.
+        for arriving in [10.0, 0.0] {
+            let gas = OffGasShare::new(&x, y.clone(), 20.0, arriving).unwrap();
+            assert_eq!(gas.share, MOST_UNCONDENSED);
+        }
+    }
+
+    /// **A drum gives up no more than half of any cut it holds in a tick**, and
+    /// an empty one nothing: 100 kg, a hundredth of it the light cut, 10 mol;
+    /// the gas half light, so 5 mol of the cut in 10 mol of gas over 0.5 s.
+    #[test]
+    fn an_emptying_drum_gives_no_more_than_it_holds() {
+        let (slate, _) = three_cuts();
+        let liquid = Composition::from_weights(&[0.01, 0.39, 0.60]).unwrap();
+        let most =
+            |held: f64| most_off_gas(&slate, Kg(held), &liquid, &[0.5, 0.5, 0.0], Seconds(0.5));
+        assert!((most(100.0) - 20.0).abs() < 1e-9, "{}", most(100.0));
+        assert_eq!(most(0.0), 0.0);
     }
 }

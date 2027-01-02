@@ -20,7 +20,8 @@ use refinery_core::components::{Composition, Phase, Slate};
 use refinery_core::energy::{boundary_temperature, leaving_vapour, upwind_end, NodeStates};
 use refinery_core::error::SimError;
 use refinery_core::graph::{
-    Blowdown, EdgeId, LeakRole, Node, NodeId, NodeKind, Pipe, PlantGraph, PumpSuction, TankState,
+    Blowdown, ColumnVentKind, EdgeId, LeakRole, Node, NodeId, NodeKind, Pipe, PlantGraph,
+    PumpSuction, TankState,
 };
 use refinery_core::traits::{
     CompressorSuctionState, EnthalpyModel, HydraulicSolution, LineFlashModel, PumpSuctionState,
@@ -928,19 +929,20 @@ pub fn validate_degrees(graph: &PlantGraph) -> Result<(), SimError> {
             // and each draw OUT of it (the loader enforces the direction), so the
             // graph-direction in/out counts are exactly (1, N).
             // A pumparound loop adds a pipe out and one back (M72.2), a
-            // relief its line's pipe out (M75.3.2).
+            // relief its line's pipe out (M75.3.2), a drum's vent its own
+            // (M95.1).
             NodeKind::Column { draws, cascade, .. } => {
                 let loops = cascade
                     .as_ref()
                     .map_or(0, |spec| spec.loops.iter().filter(|l| !l.line.is_empty()).count());
-                let relief = usize::from(graph.column_relief(nid).is_some());
+                let vents = graph.vents_of(nid).count();
                 // Its make-up gas's supply in and vent out (M94, §92).
                 let gas = usize::from(graph.column_make_up_gas(nid).is_some());
                 Some((
                     1 + usize::from(cascade.as_ref().is_some_and(|spec| spec.steam.is_some()))
                         + loops
                         + gas,
-                    draws.len() + loops + relief + gas,
+                    draws.len() + loops + vents + gas,
                 ))
             }
             _ => None,
@@ -4091,7 +4093,7 @@ fn relief_states(graph: &PlantGraph, pressures: &BTreeMap<NodeId, f64>) -> BTree
             relief_opening_at(kind, 0.0)?;
             // A column's relief opens on the column's pressure solve, never
             // on the network's (M75.3.2, docs/DESIGN.md §80.6).
-            if graph.relief_valve_column(nid).is_some() || graph.gas_valve_column(nid).is_some() {
+            if graph.vent_valve_column(nid).is_some() || graph.gas_valve_column(nid).is_some() {
                 return None;
             }
             let open = pressures
@@ -5962,37 +5964,52 @@ pub fn march_draw_lines(
     // §80.5). Not marched: its line carries a vapour, and the back pressure
     // it builds is neglected (DEFERRED C34) — the valve is choked across
     // nearly all its band, where back pressure moves nothing.
-    for (column, relief) in graph.column_reliefs() {
-        pins.pressure.insert(
-            relief.valve,
-            line_stage_pressure(graph, previous_states, column, None)?,
-        );
+    // Its drum's vent the same way, at the drum's (M95.1, §94).
+    for vent in graph.column_vents() {
+        let inlet = match vent.kind {
+            ColumnVentKind::Relief => {
+                line_stage_pressure(graph, previous_states, vent.column, None)?
+            }
+            ColumnVentKind::Drum => drum_pressure(graph, previous_states, vent.column)?,
+        };
+        pins.pressure.insert(vent.valve, inlet);
     }
     // Its make-up gas's two valves the same way (M94, docs/DESIGN.md §92):
     // each pinned at its inlet, the supply's pressure and the drum's.
     for (column, gas) in graph.make_up_gases() {
         pins.pressure
             .insert(gas.supply.valve, gas.supply_pressure.value());
-        let drum = match &graph.node(column).kind {
-            NodeKind::Column {
-                cascade: Some(spec),
-                ..
-            } => spec
-                .holdup
-                .as_ref()
-                .and_then(|holdup| holdup.state.as_ref())
-                .and_then(|state| state.drum_pressure),
-            _ => None,
-        };
         pins.pressure.insert(
             gas.vent.valve,
-            match drum {
-                Some(drum) => drum.value(),
-                None => line_stage_pressure(graph, previous_states, column, None)?,
-            },
+            drum_pressure(graph, previous_states, column)?,
         );
     }
     Ok(pins)
+}
+
+/// The pressure `column`'s reflux drum stood at last tick [Pa] (M90.1,
+/// docs/DESIGN.md §87): its top's where it runs no overhead drop, or before
+/// its first tick.
+fn drum_pressure(
+    graph: &PlantGraph,
+    previous_states: &NodeStates,
+    column: NodeId,
+) -> Result<f64, SimError> {
+    let drum = match &graph.node(column).kind {
+        NodeKind::Column {
+            cascade: Some(spec),
+            ..
+        } => spec
+            .holdup
+            .as_ref()
+            .and_then(|holdup| holdup.state.as_ref())
+            .and_then(|state| state.drum_pressure),
+        _ => None,
+    };
+    match drum {
+        Some(drum) => Ok(drum.value()),
+        None => line_stage_pressure(graph, previous_states, column, None),
+    }
 }
 
 /// Where a line marches from, and the pressure it must arrive at where that

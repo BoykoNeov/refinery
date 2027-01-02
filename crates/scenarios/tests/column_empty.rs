@@ -194,6 +194,9 @@ pub(crate) struct Books {
     /// The column's relief line's pipe into the flare, where it has one
     /// (M75.3.2, docs/DESIGN.md §80.6): the vent counted off it.
     flare: Option<EdgeId>,
+    /// Its drum's vent's pipe into the flare (M95.1, §94), where a test names
+    /// it.
+    drum_vent: Option<EdgeId>,
 }
 
 /// The name of a column relief line's pipe into its flare in the fixtures
@@ -223,7 +226,14 @@ impl Books {
                 .iter()
                 .find(|e| e.name == FLARE_PIPE)
                 .map(|e| e.id),
+            drum_vent: None,
         }
+    }
+
+    /// And its drum's off-gas, counted off the pipe `name` (M95.1).
+    pub(crate) fn with_drum_vent(mut self, engine: &Engine, name: &str) -> Self {
+        self.drum_vent = Some(edge(engine, name));
+        self
     }
 
     /// The worst component's imbalance [kg/s] and the heat's [W].
@@ -267,6 +277,10 @@ impl Books {
                 }
                 (None, None) => {}
             }
+            if let Some(vent) = self.drum_vent {
+                let (vented, w) = flow(vent);
+                balance -= vented * w[c];
+            }
             worst = worst.max(balance.abs());
         }
 
@@ -300,13 +314,16 @@ impl Books {
         // The vent's heat: its pipe's whole enthalpy, the latent heat it
         // carries included (M75.3.2), else the column's own figure for it
         // (the top's vapour, M75.3).
+        let vapour = |id: EdgeId| {
+            let e = snapshot.edges.iter().find(|e| e.id == id).unwrap();
+            let latent = e.stream.latent.map_or(0.0, |l| l.value());
+            carried(id, e.stream.temperature.value()) + e.stream.mass_flow.value() * latent
+        };
+        if let Some(vent) = self.drum_vent {
+            heat -= vapour(vent);
+        }
         match (self.flare, &op.relief) {
-            (Some(flare), _) => {
-                let e = snapshot.edges.iter().find(|e| e.id == flare).unwrap();
-                let latent = e.stream.latent.map_or(0.0, |l| l.value());
-                heat -= carried(flare, e.stream.temperature.value())
-                    + e.stream.mass_flow.value() * latent;
-            }
+            (Some(flare), _) => heat -= vapour(flare),
             (None, Some(relief)) => heat -= relief.heat_w,
             (None, None) => {}
         }

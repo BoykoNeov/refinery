@@ -36150,3 +36150,69 @@ Plan Level 2.0. No engine change; tables, sources and method in
 
 Open, the user's choice: a drum that lets vapour go (closes C46), or the light crude as a
 fault on today's engine.
+
+## 94. A reflux drum that lets vapour go (M95.1, 2027-01-02)
+
+The first slice of `docs/plans/drum-off-gas.md`, chosen after the study (§93). Until now a
+column's condenser condensed all it was sent (§5, fork 0): a crude turned lighter ran it out of
+surface and the drum climbed with nothing to hold it. Now a vent on the drum can.
+
+**What is declared.** `condenser_limit.off_gas = { valve = "drum_vent" }`, a `relief_valve` on
+the map, one pipe from the column, one to a flare. As the relief's (§80.6) the node is the
+datasheet, the column owns the flow, both pipes are prescribed. It reads the drum. Refused, each
+by name, where M94's vent is refused (one check, `build::drum_vent`, for both), and beside
+`make_up_gas`: one vent passing the two mixed is M95.2's (C46). The pressure loop needs nothing
+new: it floods tubes below its set, the vent opens on its spring above it.
+
+**The model.**
+
+```text
+y    = K·x / Σ K·x          over the start-of-tick drum's liquid, at its T and P
+ṅ    = the vent's law at the trial's drum pressure, its density and γ those of y
+drum : n'_c = … − dt·ṅ·y_c
+Q    = (top vapour in − liquid out − liquid kept) − ṅ·(h_L(y) + Σ y·Δh_c)
+C    : the condensing curve of z = (1 − β)·x + β·y, from z's dew point to the drum, where β is
+       still vapour; β = ṅ / what reaches the condenser
+```
+
+- **No new temperature.** A liquid with its own vapour over it stands at its bubble point, which
+  is where the step already puts the drum. A flash of `z` at the drum gives back `β`, `x` and
+  `y` (a unit test).
+- **The flow is found inside the pressure search**, at each trial's drum, as the relief's is:
+  the drum rang when its drop was held a tick behind (§87.1). Its composition is the
+  start-of-tick drum's, a known rate, so each cut's mass closes exactly.
+- **An emptying drum** gives up at most half of any cut in a tick (`OFF_GAS_SHARE`).
+- **The condenser is sized condensing everything**, on the first tick: a plant's first crude is
+  the one its condenser was built for. The curve is read with at most half left as vapour
+  (`MOST_UNCONDENSED`), for the moments a vent takes more than the column sends up.
+
+**In the code.** A column now has up to two vapour vents, its relief and its drum's:
+`PlantGraph::column_vents`, `vents_of`, `vent_line` and `vent_valve_column` answer for both and
+replace the relief's own three. `Separation::off_gas` and `ColumnOperation::off_gas` are
+`relief`'s kind, off the wire where no vent is declared.
+
+**What it does** (the drum plant on a 1 % crude, its vent Kv 400 from 1.25 bar to 1.35; the crude
+turned to 3 % in one tick; both solvers the same to the printed digit):
+
+| | without the vent | with it |
+|---|---|---|
+| the drum's highest, 20 min | 2.295 bar | 1.331 bar |
+| off-gas, at most | | 2.60 kg/s |
+| at steady state (50 min) | | 1.321 bar, 51.3 °C, 2.23 kg/s, 1.59 of it light gas |
+| back on 1 %, ten minutes on | | vent shut, 1.230 bar |
+
+About half of the light gas leaves by the flare, the rest in the naphtha. The plan's hand
+estimate for the joined plant was 2.47 kg/s at 54 °C. Tray 1 stands at 0.90 of its flood.
+
+**Not modelled**: the nitrogen's share of the drum's pressure (M95.2), gas cracked in the
+furnace, the flare line's back pressure (C34).
+
+Tests, `column_off_gas.rs`: refusals; at rest shut and the plant unmoved; every tick for twenty
+minutes the flow, the gas and its latent heat by hand and every balance closed; at steady state
+the light gas in is the light gas out, and the area the condenser needs by hand (Rachford–Rice, ten
+zones) is the one it has; the relief and the vent open together with the cooling lost; the flare's
+pressure. Two unit tests: the curve stopped at the drum, the emptying drum.
+Mutations: eleven, all caught. One survived at first, the relief's vapour still counted as
+reaching the condenser; the cooling put back with the relief open was added for it.
+
+Gates: 84 shipped plants byte-identical on both solvers.

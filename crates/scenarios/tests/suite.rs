@@ -47,6 +47,8 @@ mod column_empty;
 mod column_holdup;
 #[path = "column_make_up_gas.rs"]
 mod column_make_up_gas;
+#[path = "column_off_gas.rs"]
+mod column_off_gas;
 #[path = "column_overfill.rs"]
 mod column_overfill;
 #[path = "column_overhead_drop.rs"]

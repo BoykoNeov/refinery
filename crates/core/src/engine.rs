@@ -2369,9 +2369,13 @@ impl Engine {
                 if self.graph.loop_draw(eid).is_some() || self.graph.loop_return(eid).is_some() {
                     continue;
                 }
-                // Nor is its relief line's pipe out (M75.3.2, docs/DESIGN.md
-                // §80.6): written below.
-                if self.graph.relief_line_column(eid) == Some(nid) {
+                // Nor is a vapour vent's pipe out, its relief's or its drum's
+                // (M75.3.2, docs/DESIGN.md §80.6; M95.1, §94): written below.
+                if self
+                    .graph
+                    .vent_line(eid)
+                    .is_some_and(|vent| vent.column == nid)
+                {
                     continue;
                 }
                 // Nor its make-up gas's, in or out (M94, §92): written below.
@@ -2451,14 +2455,13 @@ impl Engine {
                     .map_or(0.0, |run| run.flow.value());
                 draw_writes.extend(line.iter().map(|&edge| (edge, flow)));
             }
-            // Its relief line carries the vent on both its pipes — the flow
-            // the sweep carried on them, to the bit (M75.3.2, §80.6).
-            if let Some(relief) = self.graph.column_relief(nid) {
+            // Each vapour vent's line carries the vent on both its pipes — the
+            // flow the sweep carried on them, to the bit (M75.3.2, §80.6).
+            for vent in self.graph.vents_of(nid) {
                 let flow = separation
-                    .relief
-                    .as_ref()
-                    .map_or(0.0, |vent| vent.flow.value());
-                draw_writes.extend(relief.line.iter().map(|&edge| (edge, flow)));
+                    .vented(vent.kind)
+                    .map_or(0.0, |vented| vented.flow.value());
+                draw_writes.extend(vent.line.iter().map(|&edge| (edge, flow)));
             }
         }
         // Every column's make-up gas, in and out: the flows the sweep carried
@@ -3411,18 +3414,19 @@ impl Engine {
         for (nid, drum) in held_drums {
             self.graph.node_mut(nid).kind = NodeKind::Separator(Box::new(drum));
         }
-        // 3b′. A column's relief line carries a vapour (M75.3.2, docs/DESIGN.md
-        //      §80.6): its latent heat per kilogram, `heat/ṁ − cp·(T − T_REF)`,
+        // 3b′. A column's vent line, its relief's or its drum's (M95.1, §94),
+        //      carries a vapour (M75.3.2, docs/DESIGN.md §80.6): its latent
+        //      heat per kilogram, `heat/ṁ − cp·(T − T_REF)`,
         //      so the stream's enthalpy flux on the engine's datum
         //      (`stream_enthalpy_flux`) is the heat the column booked leaving
         //      by it, `ReliefVent::heat`. `None` while it vents nothing, as an
         //      idle boil-off vent's. No line flash runs on such a plant (the
         //      loader's refusal), so nothing else writes these two fields.
-        for (column, relief) in self.graph.column_reliefs() {
+        for vent in self.graph.column_vents() {
             let latent = match node_states
                 .column_separation
-                .get(&column)
-                .and_then(|separation| separation.relief.as_ref())
+                .get(&vent.column)
+                .and_then(|separation| separation.vented(vent.kind))
                 .filter(|vent| vent.flow.value() > 0.0)
             {
                 None => None,
@@ -3437,7 +3441,7 @@ impl Engine {
                     ))
                 }
             };
-            for edge in relief.line {
+            for edge in vent.line {
                 self.graph.pipe_mut(edge).stream.latent = latent;
             }
         }
@@ -3510,7 +3514,7 @@ impl Engine {
             // A column's relief carries the column's vapour, which this
             // criterion — reading the slate's declared phases — would call a
             // boiling liquid (M75.3.2, docs/DESIGN.md §80.6).
-            if self.graph.relief_valve_column(nid).is_some() {
+            if self.graph.vent_valve_column(nid).is_some() {
                 continue;
             }
             // Nor does its make-up gas (M94, §92), before its first flow.
@@ -5092,13 +5096,9 @@ impl Engine {
                                 })
                                 .collect(),
                             // What its relief vented (M75.3, §80.5).
-                            relief: s.relief.as_ref().map(|vent| ReliefOperation {
-                                opening: vent.opening,
-                                flow_kg_s: vent.flow.value(),
-                                temperature_k: vent.temperature.value(),
-                                heat_w: vent.heat.value(),
-                                composition: vent.composition.clone(),
-                            }),
+                            relief: s.relief.as_ref().map(vent_operation),
+                            // And its reflux drum (M95.1, §94).
+                            off_gas: s.off_gas.as_ref().map(vent_operation),
                         })
                     }),
                     // Absent wherever the criterion does not apply, which is
@@ -5942,6 +5942,17 @@ fn reading_text(value: ControlledValue) -> String {
         ControlledValue::Pressure { pa } => format!("{:.3} bar", pa.value() / 1.0e5),
         ControlledValue::Level { m } => format!("{:.3} m", m.value()),
         ControlledValue::Flow { kg_per_s } => format!("{:.3} kg/s", kg_per_s.value()),
+    }
+}
+
+/// A column's vent on its faceplate.
+fn vent_operation(vent: &crate::traits::ReliefVent) -> ReliefOperation {
+    ReliefOperation {
+        opening: vent.opening,
+        flow_kg_s: vent.flow.value(),
+        temperature_k: vent.temperature.value(),
+        heat_w: vent.heat.value(),
+        composition: vent.composition.clone(),
     }
 }
 
