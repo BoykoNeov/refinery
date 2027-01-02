@@ -12302,5 +12302,9 @@ Taken 2026-12-28, the user's choice after M94 (plan `docs/plans/column-pressure-
 
 - [x] **M95.0** the study (DESIGN §93): how much, whether it can be a gas that never
   condenses (no), what the plant does with it today, what a vent would pass.
-- [ ] What follows is the user's choice: a drum that lets vapour go, or the light crude as a
-  fault on today's engine.
+- [x] What follows, chosen 2027-01-02: a drum that lets vapour go (plan
+  `docs/plans/drum-off-gas.md`).
+- [ ] **M95.1** the drum lets vapour go, through a vent in the pressure search.
+- [ ] **M95.2** nitrogen and vapour in one vent, and the `[fidelity]` switch (closes C46).
+- [ ] **M95.3** the plant: the joined one on a 1 % crude, its key range.
+- [ ] **M95.4** the screens.

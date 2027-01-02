@@ -252,4 +252,4 @@ which CLAUDE.md requires anyway.
 - [x] 2.0 the light-ends probe (M95.0, 2026-12-28, `tools/steptime/prototypes/m95_0/FINDINGS.md`,
   DESIGN §93): light gas is propane and butane, which mostly dissolve, so fork C's leaning
   (vent a gas that never condenses) does not hold; put to the user
-- [ ] 2.x vented control (sliced after 2.0)
+- [ ] 2.x vented control: sliced 2027-01-02 in [drum-off-gas.md](drum-off-gas.md) (M95.1–M95.4)
